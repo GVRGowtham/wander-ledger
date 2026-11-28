@@ -1,12 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Animated,
   Dimensions,
+  GestureResponderEvent,
   Image,
   Modal,
-  PanResponder,
   ScrollView,
   StyleSheet,
   Text,
@@ -43,9 +43,21 @@ function guessImageMime(uri: string): { mimeType: string; uti: string } {
   return { mimeType: 'image/jpeg', uti: 'public.jpeg' };
 }
 
+function getTouchXY(touch: {
+  pageX?: number;
+  pageY?: number;
+  locationX?: number;
+  locationY?: number;
+}): { x: number; y: number } {
+  const x = Number.isFinite(touch.pageX) ? (touch.pageX as number) : (touch.locationX ?? 0);
+  const y = Number.isFinite(touch.pageY) ? (touch.pageY as number) : (touch.locationY ?? 0);
+  return { x, y };
+}
+
 /**
  * Full-screen dark lightbox for inspecting uploaded receipts & bills in full resolution.
- * Supports 2-finger pinch-to-zoom, double-tap zoom, 1-finger pan when zoomed,
+ * Uses direct multi-touch tracking (onTouchStart/Move/End) for reliable Android Fabric
+ * 2-finger pinch-to-zoom, simultaneous 2-finger pan, double-tap zoom, 1-finger pan when zoomed,
  * one-handed +/- zoom controls, optional OCR text sheet, and 1-tap share.
  */
 export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
@@ -69,11 +81,18 @@ export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
   stageRef.current = stageSize;
 
   const gestureRef = useRef({
-    isPinching: false,
-    pinchStartDist: 0,
+    mode: 'none' as 'none' | 'pan' | 'pinch',
+    hadMultiTouch: false,
+    pinchStartDist: 1,
     pinchStartScale: 1,
+    pinchStartMidX: 0,
+    pinchStartMidY: 0,
+    pinchStartTx: 0,
+    pinchStartTy: 0,
     panStartX: 0,
     panStartY: 0,
+    panOriginTx: 0,
+    panOriginTy: 0,
     moved: false,
     lastTapAt: 0,
   });
@@ -127,118 +146,161 @@ export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
     scaleAnim.setValue(1);
     txAnim.setValue(0);
     tyAnim.setValue(0);
+    gestureRef.current.mode = 'none';
+    gestureRef.current.hadMultiTouch = false;
+    gestureRef.current.moved = false;
     setZoomDisplay(1);
     setShowOcrText(false);
     setSharing(false);
   }, [item?.receiptUri, Boolean(item), scaleAnim, txAnim, tyAnim]);
 
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: (_, gs) =>
-          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
-        onPanResponderGrant: (evt) => {
-          const touches = evt.nativeEvent.touches;
-          gestureRef.current.moved = false;
-          if (touches.length >= 2) {
-            const dx = touches[0].pageX - touches[1].pageX;
-            const dy = touches[0].pageY - touches[1].pageY;
-            gestureRef.current.isPinching = true;
-            gestureRef.current.pinchStartDist = Math.max(10, Math.hypot(dx, dy));
-            gestureRef.current.pinchStartScale = scaleRef.current;
-          } else {
-            gestureRef.current.isPinching = false;
-            gestureRef.current.panStartX = txRef.current;
-            gestureRef.current.panStartY = tyRef.current;
-          }
-        },
-        onPanResponderMove: (evt, gs) => {
-          const touches = evt.nativeEvent.touches;
-          if (touches.length >= 2) {
-            const dx = touches[0].pageX - touches[1].pageX;
-            const dy = touches[0].pageY - touches[1].pageY;
-            const dist = Math.max(10, Math.hypot(dx, dy));
-            if (!gestureRef.current.isPinching) {
-              gestureRef.current.isPinching = true;
-              gestureRef.current.pinchStartDist = dist;
-              gestureRef.current.pinchStartScale = scaleRef.current;
-            }
-            gestureRef.current.moved = true;
-            const rawScale =
-              gestureRef.current.pinchStartScale *
-              (dist / gestureRef.current.pinchStartDist);
-            const nextScale = clamp(rawScale, 0.9, MAX_ZOOM);
-            scaleRef.current = nextScale;
-            scaleAnim.setValue(nextScale);
+  const beginPinch = (
+    t0: { pageX?: number; pageY?: number; locationX?: number; locationY?: number },
+    t1: { pageX?: number; pageY?: number; locationX?: number; locationY?: number }
+  ) => {
+    const p0 = getTouchXY(t0);
+    const p1 = getTouchXY(t1);
+    const dist = Math.max(12, Math.hypot(p0.x - p1.x, p0.y - p1.y));
+    gestureRef.current.mode = 'pinch';
+    gestureRef.current.hadMultiTouch = true;
+    gestureRef.current.moved = true;
+    gestureRef.current.pinchStartDist = dist;
+    gestureRef.current.pinchStartScale = scaleRef.current;
+    gestureRef.current.pinchStartMidX = (p0.x + p1.x) / 2;
+    gestureRef.current.pinchStartMidY = (p0.y + p1.y) / 2;
+    gestureRef.current.pinchStartTx = txRef.current;
+    gestureRef.current.pinchStartTy = tyRef.current;
+  };
 
-            const clampedPos = clampPan(txRef.current, tyRef.current, Math.max(1, nextScale));
-            txRef.current = clampedPos.x;
-            tyRef.current = clampedPos.y;
-            txAnim.setValue(clampedPos.x);
-            tyAnim.setValue(clampedPos.y);
-            return;
-          }
+  const beginPan = (
+    t0: { pageX?: number; pageY?: number; locationX?: number; locationY?: number },
+    resetFlags: boolean
+  ) => {
+    const p0 = getTouchXY(t0);
+    gestureRef.current.mode = 'pan';
+    if (resetFlags) {
+      gestureRef.current.hadMultiTouch = false;
+      gestureRef.current.moved = false;
+    }
+    gestureRef.current.panStartX = p0.x;
+    gestureRef.current.panStartY = p0.y;
+    gestureRef.current.panOriginTx = txRef.current;
+    gestureRef.current.panOriginTy = tyRef.current;
+  };
 
-          if (gestureRef.current.isPinching) {
-            // Finger lifted mid-pinch: re-anchor pan origin cleanly
-            gestureRef.current.isPinching = false;
-            gestureRef.current.panStartX = txRef.current - gs.dx;
-            gestureRef.current.panStartY = tyRef.current - gs.dy;
-            return;
-          }
+  const handleTouchStart = (evt: GestureResponderEvent) => {
+    const touches = evt.nativeEvent.touches;
+    if (touches.length >= 2) {
+      beginPinch(touches[0], touches[1]);
+    } else if (touches.length === 1) {
+      beginPan(touches[0], true);
+    }
+  };
 
-          if (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4) {
-            gestureRef.current.moved = true;
-          }
+  const handleTouchMove = (evt: GestureResponderEvent) => {
+    const touches = evt.nativeEvent.touches;
+    if (touches.length >= 2) {
+      if (gestureRef.current.mode !== 'pinch') {
+        beginPinch(touches[0], touches[1]);
+        return;
+      }
+      const p0 = getTouchXY(touches[0]);
+      const p1 = getTouchXY(touches[1]);
+      const dist = Math.max(12, Math.hypot(p0.x - p1.x, p0.y - p1.y));
+      const midX = (p0.x + p1.x) / 2;
+      const midY = (p0.y + p1.y) / 2;
 
-          if (scaleRef.current > 1.02) {
-            const next = clampPan(
-              gestureRef.current.panStartX + gs.dx,
-              gestureRef.current.panStartY + gs.dy,
-              scaleRef.current
-            );
-            txRef.current = next.x;
-            tyRef.current = next.y;
-            txAnim.setValue(next.x);
-            tyAnim.setValue(next.y);
-          }
-        },
-        onPanResponderRelease: () => {
-          const wasPinching = gestureRef.current.isPinching;
-          const moved = gestureRef.current.moved;
-          gestureRef.current.isPinching = false;
+      const rawScale =
+        gestureRef.current.pinchStartScale * (dist / gestureRef.current.pinchStartDist);
+      const nextScale = clamp(rawScale, 0.9, MAX_ZOOM);
+      scaleRef.current = nextScale;
+      scaleAnim.setValue(nextScale);
 
-          if (wasPinching) {
-            if (scaleRef.current < 1.08) {
-              animateTo(1, 0, 0);
-            } else {
-              const clamped = clampPan(txRef.current, tyRef.current, scaleRef.current);
-              animateTo(scaleRef.current, clamped.x, clamped.y);
-            }
-            return;
-          }
+      const dxMid = midX - gestureRef.current.pinchStartMidX;
+      const dyMid = midY - gestureRef.current.pinchStartMidY;
+      const clampedPos = clampPan(
+        gestureRef.current.pinchStartTx + dxMid,
+        gestureRef.current.pinchStartTy + dyMid,
+        Math.max(1, nextScale)
+      );
+      txRef.current = clampedPos.x;
+      tyRef.current = clampedPos.y;
+      txAnim.setValue(clampedPos.x);
+      tyAnim.setValue(clampedPos.y);
+      return;
+    }
 
-          // Detect double-tap to smoothly toggle 1x <-> 2.4x
-          if (!moved) {
-            const now = Date.now();
-            if (now - gestureRef.current.lastTapAt < 280) {
-              gestureRef.current.lastTapAt = 0;
-              if (scaleRef.current > 1.15) {
-                animateTo(1, 0, 0);
-              } else {
-                animateTo(2.4, 0, 0);
-              }
-            } else {
-              gestureRef.current.lastTapAt = now;
-            }
-          } else {
-            setZoomDisplay(Math.round(scaleRef.current * 10) / 10);
-          }
-        },
-      }),
-    []
-  );
+    if (touches.length === 1) {
+      if (gestureRef.current.mode !== 'pan') {
+        // Transitioned from 2 fingers -> 1 finger: re-anchor cleanly without jumping
+        beginPan(touches[0], false);
+        return;
+      }
+      const p0 = getTouchXY(touches[0]);
+      const dx = p0.x - gestureRef.current.panStartX;
+      const dy = p0.y - gestureRef.current.panStartY;
+      if (Math.hypot(dx, dy) > 5) {
+        gestureRef.current.moved = true;
+      }
+      if (scaleRef.current > 1.02) {
+        const next = clampPan(
+          gestureRef.current.panOriginTx + dx,
+          gestureRef.current.panOriginTy + dy,
+          scaleRef.current
+        );
+        txRef.current = next.x;
+        tyRef.current = next.y;
+        txAnim.setValue(next.x);
+        tyAnim.setValue(next.y);
+      }
+    }
+  };
+
+  const handleTouchEnd = (evt: GestureResponderEvent) => {
+    const remaining = evt.nativeEvent.touches;
+    if (remaining.length >= 2) {
+      beginPinch(remaining[0], remaining[1]);
+      return;
+    }
+    if (remaining.length === 1) {
+      beginPan(remaining[0], false);
+      setZoomDisplay(Math.round(clamp(scaleRef.current, MIN_ZOOM, MAX_ZOOM) * 10) / 10);
+      return;
+    }
+
+    // All fingers lifted
+    const hadMulti = gestureRef.current.hadMultiTouch;
+    const moved = gestureRef.current.moved;
+    gestureRef.current.mode = 'none';
+    gestureRef.current.hadMultiTouch = false;
+
+    if (hadMulti) {
+      if (scaleRef.current < 1.08) {
+        animateTo(1, 0, 0);
+      } else {
+        const clamped = clampPan(txRef.current, tyRef.current, scaleRef.current);
+        animateTo(scaleRef.current, clamped.x, clamped.y);
+      }
+      return;
+    }
+
+    // Single tap / double-tap toggle (1x <-> 2.4x)
+    if (!moved) {
+      const now = Date.now();
+      if (now - gestureRef.current.lastTapAt < 280) {
+        gestureRef.current.lastTapAt = 0;
+        if (scaleRef.current > 1.15) {
+          animateTo(1, 0, 0);
+        } else {
+          animateTo(2.4, 0, 0);
+        }
+      } else {
+        gestureRef.current.lastTapAt = now;
+      }
+    } else {
+      setZoomDisplay(Math.round(clamp(scaleRef.current, MIN_ZOOM, MAX_ZOOM) * 10) / 10);
+    }
+  };
 
   const handleShareReceipt = async () => {
     if (!item?.receiptUri || sharing) return;
@@ -308,6 +370,7 @@ export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
 
         {/* Full-screen Zoomable & Pannable Stage */}
         <View
+          collapsable={false}
           style={styles.stage}
           onLayout={(e) => {
             const { width, height } = e.nativeEvent.layout;
@@ -315,9 +378,13 @@ export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
               setStageSize({ width, height });
             }
           }}
-          {...panResponder.panHandlers}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
         >
           <Animated.View
+            pointerEvents="none"
             style={[
               styles.imageWrap,
               {

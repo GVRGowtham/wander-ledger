@@ -143,7 +143,7 @@ function parseNumber(numStr: string): number {
 
 const CURRENCY_TOKEN =
   '(?:INR|USD|EUR|GBP|JPY|CHF|SFr\\.?|SGD|AUD|CAD|NZD|HKD|AED|DHS\\.?|QAR|SAR|THB|KRW|MYR|MXN|RS\\.?)';
-const AMOUNT_TOKEN = "([\\d,.'’]+(?:[.,]\\d{1,3})?)";
+const AMOUNT_TOKEN = "(\\d[\\d,.'’]*(?:[.,]\\d{1,3})?)";
 
 const NON_MONEY_LINE_RX =
   /\b(?:baggage|luggage|checked\s*bag|cabin\s*bag|carry[\s-]?on|weight|allowance|duration|flying\s*time|flight\s*time|travel\s*time|layover|transit\s*time|stops?|passengers?|guests?|adults?|children|infants?|pieces?|terminal|gate|ticket\s*(?:no\.?|number)|e-?ticket\s*(?:no\.?|number)|frequent\s*flyer|membership|tier\s*miles|guest\s*miles|distance|kilometers?|miles)\b/i;
@@ -252,6 +252,71 @@ function inferMoneyLabelFromLine(line: string): string | undefined {
   return undefined;
 }
 
+function isTaxPercentOrGstLine(line: string): boolean {
+  return (
+    /(?:\d+(?:\.\d+)?\s*%|\b(?:cgst|sgst|igst|utgst|gst|vat|cess|tax)\b)/i.test(line) &&
+    !INCLUSIVE_GRAND_TOTAL_RX.test(line)
+  );
+}
+
+/**
+ * Some Indian thermal slips print `NET AMT. 42.37` *before* CGST/SGST percentage lines,
+ * followed by an unlabeled bold `₹ 50.00` (or bare `50.00` when OCR drops `₹`) right above
+ * `THANK YOU`. When a standalone 2-decimal total sits below those tax lines and is plausibly
+ * larger than `netAmount` (up to +60% for taxes/service), promote it as the Final Total.
+ */
+function findPostTaxBottomDecimal(
+  lines: string[],
+  netLineIdx: number,
+  netAmount: number
+): { amount: number; currency: string | null } | null {
+  let sawTaxLine = false;
+  for (let j = netLineIdx + 1; j < Math.min(lines.length, netLineIdx + 6); j++) {
+    const l = lines[j];
+    if (isTaxPercentOrGstLine(l)) {
+      sawTaxLine = true;
+      continue;
+    }
+    if (!sawTaxLine) {
+      // Allow a bare currency glyph or divider between net and tax lines
+      if (/^[₹$€£¥\-=*.\s]+$/.test(l)) continue;
+      break;
+    }
+    const standalone = l.match(/^(?:([¥$€£₹₩฿])|RS\.?\s*|INR\s*)?\s*(\d[\d,]*\.\d{2})\s*$/i);
+    if (standalone) {
+      const val = parseNumber(standalone[2]);
+      if (val > netAmount && val <= netAmount * 1.6) {
+        return {
+          amount: val,
+          currency: standalone[1] ? detectCurrency(standalone[1], '') || null : null,
+        };
+      }
+    }
+    // Stop scanning once we hit footer greetings
+    if (/\b(?:thank\s*you|[vu]isit\s*again)\b/i.test(l)) break;
+  }
+  return null;
+}
+
+function extractBareDecimalAmountsFromLine(line: string): number[] {
+  if (NON_MONEY_LINE_RX.test(line) || FEE_PENALTY_LINE_RX.test(line)) return [];
+  if (isTaxOrSubtotalOnlyLine(line) || isTaxPercentOrGstLine(line)) return [];
+  // Skip phone / bill-number / GSTIN / date header lines
+  if (/\b(?:gstin|phone|ph[\s.:-]|mob|tel|bill\s*no|invoice\s*no)\b/i.test(line)) return [];
+  const found: number[] = [];
+  const rx = /(?:^|[\s(])(\d[\d,]*\.\d{2})(?=$|[\s),])/g;
+  for (const m of line.matchAll(rx)) {
+    const rawNum = m[1];
+    const endIdx = (m.index ?? 0) + m[0].length;
+    const trailing = line.slice(endIdx);
+    if (/^\s*%/.test(trailing)) continue;
+    if (!isPlausibleMoneyToken(rawNum, trailing)) continue;
+    const val = parseNumber(rawNum);
+    if (val > 0) found.push(val);
+  }
+  return found;
+}
+
 export function extractTotalWithCurrency(
   text: string,
   defaultCurrency = 'USD'
@@ -269,7 +334,7 @@ export function extractTotalWithCurrency(
     'grand\\s*total|final\\s*total|net\\s*(?:payable|amt|amount|total|bill)|\\bnet\\b|bill\\s*(?:amt|amount|total)|to\\s*pay|total\\s*(?:calculated\\s*)?fare(?:\\s*paid)?|calculated\\s*fare|fare\\s*total|total\\s*airfare|airfare\\s*total|total\\s*ticket(?:\\s*price|\\s*cost|\\s*fare)?|ticket\\s*total|total\\s*(?:amount\\s*)?paid|total\\s*payment|total\\s*price|total\\s*cost|total\\s*charges|total\\s*stay|total\\s*due|total\\s*charged|total\\s*billed|amount\\s*paid|amount\\s*charged|total\\s*amount(?:\\s*paid)?|balance\\s*due|payable(?:\\s*(?:amt|amount))?|total\\s*\\(?tax\\s*incl\\.?\\)?|total\\s*incl\\.?[^\\d]*|total\\s*ttc|gesamt(?:betrag)?|合計';
 
   const strongHeaderOnlyRx =
-    /^(?:grand\s*total|final\s*total|net\s*(?:payable|amt|amount|total|bill)|net|bill\s*(?:amt|amount|total)|to\s*pay|total\s*(?:calculated\s*)?fare(?:\s*paid)?|calculated\s*fare|fare\s*total|total\s*airfare|ticket\s*total|total\s*(?:amount\s*)?paid|total\s*payment|total\s*price|total\s*cost|total\s*charges|total\s*stay|total\s*due|amount\s*paid|total\s*amount(?:\s*paid)?|balance\s*due|payable(?:\s*(?:amt|amount))?|total\s*ttc|gesamt(?:betrag)?)(?:\s*\([^)]*\))?[:\s-]*$/i;
+    /^(?:grand\s*total|final\s*total|net\s*(?:payable|amt|amount|total|bill)|net|bill\s*(?:amt|amount|total)|to\s*pay|total\s*(?:calculated\s*)?fare(?:\s*paid)?|calculated\s*fare|fare\s*total|total\s*airfare|ticket\s*total|total\s*(?:amount\s*)?paid|total\s*payment|total\s*price|total\s*cost|total\s*charges|total\s*stay|total\s*due|amount\s*paid|total\s*amount(?:\s*paid)?|balance\s*due|payable(?:\s*(?:amt|amount))?|total\s*ttc|gesamt(?:betrag)?)(?:\s*\([^)]*\))?[:.\s-]*$/i;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -279,10 +344,23 @@ export function extractTotalWithCurrency(
 
     const hit = matchAmountOnLine(line, strongTotalLabels);
     if (hit) {
+      const label = inferMoneyLabelFromLine(line);
+      // If `NET AMT.` is followed below by % tax lines + a larger standalone decimal total (e.g. 42.37 -> 9% + 9% -> 50.00),
+      // prefer the true post-tax bottom total while keeping `Net` available in suggestion chips.
+      if (label === 'Net') {
+        const postTax = findPostTaxBottomDecimal(lines, i, hit.amount);
+        if (postTax) {
+          return {
+            amount: postTax.amount,
+            currency: postTax.currency ?? hit.currency ?? fallbackCurrency,
+            label: 'Final Total',
+          };
+        }
+      }
       return {
         amount: hit.amount,
         currency: hit.currency ?? fallbackCurrency,
-        label: inferMoneyLabelFromLine(line),
+        label,
       };
     }
 
@@ -296,10 +374,21 @@ export function extractTotalWithCurrency(
         if (offset === 2 && !/^\(?incl|tax|fee|all\b/i.test(lines[i + 1])) break;
         const nextHit = matchStandaloneMoneyLine(nextLine);
         if (nextHit) {
+          const label = inferMoneyLabelFromLine(line);
+          if (label === 'Net') {
+            const postTax = findPostTaxBottomDecimal(lines, i + offset, nextHit.amount);
+            if (postTax) {
+              return {
+                amount: postTax.amount,
+                currency: postTax.currency ?? nextHit.currency ?? (detectCurrency(line, '') || fallbackCurrency),
+                label: 'Final Total',
+              };
+            }
+          }
           return {
             amount: nextHit.amount,
             currency: nextHit.currency ?? (detectCurrency(line, '') || fallbackCurrency),
-            label: inferMoneyLabelFromLine(line),
+            label,
           };
         }
       }
@@ -307,7 +396,7 @@ export function extractTotalWithCurrency(
   }
 
   // 2. Generic TOTAL / SUM lines (strictly skipping baggage/duration/stops/penalty/tax/subtotal lines)
-  const genericTotalHeaderRx = /^(?:total|sum)(?:\s*\([^)]*\))?[:\s-]*$/i;
+  const genericTotalHeaderRx = /^(?:total|sum)(?:\s*\([^)]*\))?[:.\s-]*$/i;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (NON_MONEY_LINE_RX.test(line) || FEE_PENALTY_LINE_RX.test(line)) continue;
@@ -367,6 +456,19 @@ export function extractTotalWithCurrency(
     if (maxVal > 0) break;
   }
 
+  // 4. Last-resort bare 2-decimal fallback (e.g. thermal receipts where OCR drops `₹` or `GRAND TOTAL` line)
+  if (maxVal === 0) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const vals = extractBareDecimalAmountsFromLine(lines[i]);
+      for (const val of vals) {
+        if (val > maxVal) {
+          maxVal = val;
+          maxLabel = inferMoneyLabelFromLine(lines[i]);
+        }
+      }
+    }
+  }
+
   return {
     amount: maxVal,
     currency: maxCurrency ?? fallbackCurrency,
@@ -376,8 +478,8 @@ export function extractTotalWithCurrency(
 
 /**
  * Extracts up to 4 distinct plausible monetary amounts (with crisp labels like
- * "Net", "Total", "Subtotal", "Base Fare") from OCR text so users can 1-tap swap
- * totals on restaurant bills, hotel folios, and multi-number airline e-tickets.
+ * "Final Total", "Net", "Total", "Subtotal", "Base Fare") from OCR text so users can 1-tap swap
+ * totals on restaurant bills, parking slips, hotel folios, and multi-number airline e-tickets.
  */
 export function extractMoneyCandidates(
   text: string,
@@ -453,6 +555,22 @@ export function extractMoneyCandidates(
     }
   }
 
+  // If few labeled/tagged amounts were found (e.g. OCR dropped ₹ or GRAND TOTAL on a thermal slip),
+  // include distinct clean bare 2-decimal amounts so the user can 1-tap swap (e.g. ₹100.00 vs ₹50.00).
+  if (results.length < 2) {
+    const bareVals: number[] = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      for (const v of extractBareDecimalAmountsFromLine(lines[i])) {
+        bareVals.push(v);
+      }
+    }
+    bareVals.sort((a, b) => b - a);
+    for (const v of bareVals) {
+      pushCandidate(v, fallbackCurrency);
+      if (results.length >= maxCount) break;
+    }
+  }
+
   return results;
 }
 
@@ -513,6 +631,28 @@ export function parseDateFromString(text: string): string | null {
     const month = b > 12 ? a : b;
     if (isValidDayMonth(day, month)) {
       return `${dmy[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // DD/MM/YY or DD-MM-YY (common on thermal receipts & parking slips, e.g. 28/11/26)
+  const dmyShortYr = text.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](2\d|3\d)\b/);
+  if (dmyShortYr) {
+    const a = parseInt(dmyShortYr[1], 10);
+    const b = parseInt(dmyShortYr[2], 10);
+    const day = b > 12 ? b : a;
+    const month = b > 12 ? a : b;
+    if (isValidDayMonth(day, month)) {
+      return `20${dmyShortYr[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // OCR slash-as-1 glitch on thermal receipts: e.g. "28/11/26" misread as "28/11126"
+  const dmyGlitch = text.match(/\b(\d{2})\/(0[1-9]|1[0-2])1(2\d|3\d)\b/);
+  if (dmyGlitch) {
+    const day = parseInt(dmyGlitch[1], 10);
+    const month = parseInt(dmyGlitch[2], 10);
+    if (isValidDayMonth(day, month)) {
+      return `20${dmyGlitch[3]}-${dmyGlitch[2]}-${dmyGlitch[1]}`;
     }
   }
 
@@ -620,27 +760,44 @@ export function mergeOcrTexts(pages: string[]): string {
   return out.join('\n');
 }
 
+export function isParkingReceiptText(text: string): boolean {
+  const q = text.toLowerCase();
+  if (/\b(?:car\s*park|valet\s*parking|parking(?:\s*(?:fee|ticket|slip|bill|charges?|lot|pass|receipt))?)\b/.test(q)) {
+    return true;
+  }
+  if (/\b(?:four|two|three|2|3|4)[\s-]?wheeler\b/.test(q)) {
+    return true;
+  }
+  if (/\b[vu]ehicle\s*type\b/.test(q) && /\bin\s*(?:dt|date|tm|time)\b/.test(q)) {
+    return true;
+  }
+  return false;
+}
+
 export function inferExpenseCategory(text: string): ExpenseCategory {
   const q = text.toLowerCase();
   if (
-    /(petrol|diesel|unleaded|gas\s*station|fuel|shell\b|\bbp\b|indianoil|indian\s*oil|hpcl|bpcl|bharat\s*petroleum|hindustan\s*petroleum|chevron|exxon|mobil|texaco|supercharger|ev\s*charging|fastag|highway\s*toll|toll\s*plaza|\blitres?\b|\bliters?\b|\bgallons?\b)/.test(
+    isParkingReceiptText(text) ||
+    /(petrol|diesel|unleaded|gas\s*station|\bfuel\b|\bshell\b|\bbp\b|indianoil|indian\s*oil|hpcl|bpcl|bharat\s*petroleum|hindustan\s*petroleum|chevron|exxon|mobil|texaco|supercharger|ev\s*charging|fastag|highway\s*toll|toll\s*plaza|\blitres?\b|\bliters?\b|\bgallons?\b)/.test(
       q
     )
   ) {
     return 'fuel';
   }
-  if (/(hotel|resort|inn|suites|ryokan|airbnb|check-in|nights|homestay|villa)/.test(q)) return 'lodging';
-  if (/(ramen|cafe|coffee|matcha|restaurant|bistro|bar|pizza|sushi|burger|bakery|dining|kitchen|grill|tavern|tea|gyoza)/.test(q)) {
+  if (/(\bhotel\b|\bresort\b|\binn\b|\bsuites\b|ryokan|airbnb|check[\s-]?in|\bnights?\b|homestay|\bvilla\b)/.test(q)) {
+    return 'lodging';
+  }
+  if (/(ramen|cafe|coffee|matcha|restaurant|bistro|\bbar\b|pizza|sushi|burger|bakery|dining|kitchen|grill|tavern|\btea\b|gyoza)/.test(q)) {
     return 'dining';
   }
-  if (/(shinkansen|train|metro|subway|uber|taxi|lyft|rail|transit|bus|jr\s|suica|pass|ferry)/.test(q)) {
+  if (/(shinkansen|\btrain\b|metro|subway|\buber\b|\btaxi\b|\blyft\b|\brail\b|transit|\bbus\b|\bjr\s|suica|\bpass\b|\bferry\b)/.test(q)) {
     return 'transit';
   }
-  if (/(airline|flight|airways|boarding|airport|pnr|e-?ticket)/.test(q)) return 'flights';
-  if (/(museum|temple|shrine|ticket|tour|cruise|park|aquarium|entry|admission)/.test(q)) {
+  if (/(airline|flight|airways|boarding|airport|\bpnr\b|e-?ticket)/.test(q)) return 'flights';
+  if (/(museum|temple|shrine|\bticket\b|\btour\b|\bcruise\b|\bpark\b|aquarium|\bentry\b|admission)/.test(q)) {
     return 'activities';
   }
-  if (/(shop|store|mart|souvenir|boutique|uniqlo|mall|duty\s*free)/.test(q)) {
+  if (/(\bshop\b|\bstore\b|\bmart\b|souvenir|boutique|uniqlo|\bmall\b|duty\s*free)/.test(q)) {
     return 'shopping';
   }
   return 'dining';
@@ -1995,16 +2152,33 @@ export function parseDocumentOcrText(
     return parsed;
   }
 
+  const GENERIC_RECEIPT_HEADER_RX =
+    /^(?:bill|cash\s*bill|tax\s*invoice|invoice|receipt|cash\s*memo|memo|estimate|quotation|token|duplicate|original|customer\s*copy|merchant\s*copy|welcome|gstin|gst\s*no|cin|fssai|thank\s*you|[vu]isit\s*again)\b[:.\s#-]*$/i;
+  const RECEIPT_NOISE_LINE_RX =
+    /^(?:[-=*._\s]+|\d{4}[-/]|(?:ph|phone|tel|mob|mobile|bill\s*no|inv(?:oice)?\s*no|receipt\s*no|gstin|gst\s*no|date|time|in\s*dt|in\s*tm|item\s+qty|iteh\s+qty)[\s.:#-])/i;
+
   const merchantLine =
+    lines.find(
+      (l) =>
+        /[A-Za-z]{2,}/.test(l) &&
+        !GENERIC_RECEIPT_HEADER_RX.test(l) &&
+        !RECEIPT_NOISE_LINE_RX.test(l)
+    ) ??
     lines.find((l) => /[A-Za-z]/.test(l) && !/^\d{4}[-/]/.test(l) && !/^receipt$/i.test(l)) ??
     'Scanned Expense';
+
+  const baseMerchant = toTitleCaseIfUpper(merchantLine);
+  const merchant =
+    isParkingReceiptText(rawText) && !/\bpark(?:ing)?\b/i.test(baseMerchant)
+      ? `${baseMerchant} · Parking`
+      : baseMerchant;
 
   const date = parseDateFromString(rawText) ?? today;
   const category = inferExpenseCategory(rawText);
 
   const receipt: ParsedReceipt = {
     kind: 'receipt',
-    merchant: toTitleCaseIfUpper(merchantLine),
+    merchant,
     amount: totalAmount,
     currency,
     date,

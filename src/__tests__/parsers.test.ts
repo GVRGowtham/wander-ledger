@@ -2539,6 +2539,66 @@ Total 8.00`;
     expect(searchCurrencies('pol', ['EUR', 'PLN']).map((c) => c.code)).toContain('PLN');
     expect(searchCurrencies('baht').map((c) => c.code)).toContain('THB');
   });
+
+  it('parses Coorg Golden Temple parking thermal slip (NET AMT. dot bug, post-tax 50.00 total, DD/MM/YY date, fuel category)', () => {
+    const parkingSlip = `BILL
+PALJOR DHARGEYLING
+6OLDEN TEMPLE
+GSTIN
+29AAAIPL177D12M
+BILL NO, : 0731 CCC 0000000
+UEHICLE TYPE: FOUR WHEELER(CAR)
+U. No :
+IN DT: 28/11/26
+IN TM: 15:56
+NET AMT. 42.37
+09. 00 % 3.81
+09.00 % 381
+50.00
+THANK YOU
+UISIT AGAIN`;
+
+    const parsed = parseDocumentOcrText(parkingSlip, 'USD');
+    expect(parsed.kind).toBe('receipt');
+    if (parsed.kind === 'receipt') {
+      expect(parsed.merchant).toBe('Paljor Dhargeyling · Parking');
+      expect(parsed.amount).toBe(50);
+      expect(parsed.currency).toBe('INR');
+      expect(parsed.date).toBe('2026-11-28');
+      expect(parsed.category).toBe('fuel');
+    }
+
+    const cands = extractMoneyCandidates(parkingSlip, 'INR', 4);
+    expect(cands.length).toBeGreaterThanOrEqual(2);
+    expect(cands[0].amount).toBe(50);
+    expect(cands[1].amount).toBe(42.37);
+    expect(cands.some((c) => c.amount === 3.81)).toBe(false);
+  });
+
+  it('parses Coorg Bird Park entry ticket (bare 2-decimal fallback, OCR slash-as-1 date, merchant & activities category)', () => {
+    const birdParkTicket = `BIRD PARK
+NISARGDHANA. KUSHALNAGAR
+NISARGADHAMA. KUSHALNAGAR
+PH-8105060123
+BILL NO: 429 28/11126 17: 08
+ITEH QTY PRICE AMOUNT
+BIRO PARK ENTRY
+2NO 50.00 100.00
+ITEM: 1 QT: 2`;
+
+    const parsed = parseDocumentOcrText(birdParkTicket, 'INR');
+    expect(parsed.kind).toBe('receipt');
+    if (parsed.kind === 'receipt') {
+      expect(parsed.merchant).toBe('Bird Park');
+      expect(parsed.amount).toBe(100);
+      expect(parsed.currency).toBe('INR');
+      expect(parsed.date).toBe('2026-11-28');
+      expect(parsed.category).toBe('activities');
+    }
+
+    const cands = extractMoneyCandidates(birdParkTicket, 'INR', 4);
+    expect(cands.map((c) => c.amount)).toEqual([100, 50]);
+  });
 });
 
 

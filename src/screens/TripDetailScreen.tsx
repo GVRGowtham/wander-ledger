@@ -115,6 +115,7 @@ import {
 import {
   CoTravelerRole,
   DistanceUnit,
+  Expense,
   ExpenseCategory,
   Flight,
   Memory,
@@ -293,8 +294,9 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [stayPayLater, setStayPayLater] = useState(false);
   const [stayNotes, setStayNotes] = useState('');
 
-  // Quick Expense Modal (defaults to Personal; 1-tap toggle to Shared on collaborative trips)
+  // Quick Expense Modal (defaults to Personal; 1-tap toggle to Shared on collaborative trips; also supports editing any Spend expense)
   const [expenseModal, setExpenseModal] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [expMerchant, setExpMerchant] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [expCurrency, setExpCurrency] = useState(trip?.homeCurrency || 'USD');
@@ -701,12 +703,24 @@ export const TripDetailScreen: React.FC<Props> = ({
 
   // --- EXPENSES ---
   const openExpenseModal = (presetCategory: ExpenseCategory = 'dining') => {
+    setEditingExpense(null);
     setExpMerchant('');
     setExpAmount('');
     setExpCurrency(defaultManualCurrency);
     setExpDate(new Date().toISOString().slice(0, 10));
     setExpCategory(presetCategory);
     setExpIsShared(false);
+    setExpenseModal(true);
+  };
+
+  const openEditExpenseModal = (expense: Expense) => {
+    setEditingExpense(expense);
+    setExpMerchant(expense.merchant);
+    setExpAmount(String(expense.localAmount));
+    setExpCurrency((expense.localCurrency || preferredCurrency).toUpperCase());
+    setExpDate(expense.expenseDate || new Date().toISOString().slice(0, 10));
+    setExpCategory(expense.category);
+    setExpIsShared(Boolean(expense.isShared));
     setExpenseModal(true);
   };
 
@@ -723,9 +737,15 @@ export const TripDetailScreen: React.FC<Props> = ({
     }
     const cleanExpDate = expDate.trim() || new Date().toISOString().slice(0, 10);
     const { converted, rate } = convertCurrency(amt, cleanCurr, preferredCurrency, fxRates);
+    const existing = editingExpense;
+    const nextFxDate =
+      existing && cleanExpDate === existing.expenseDate && existing.fxDate
+        ? existing.fxDate
+        : resolveDefaultFxDate(cleanExpDate);
+
     addExpense({
-      id: generateId('exp'),
-      tripId: trip.id,
+      id: existing ? existing.id : generateId('exp'),
+      tripId: existing ? existing.tripId : trip.id,
       merchant: expMerchant.trim(),
       category: expCategory,
       localAmount: amt,
@@ -734,13 +754,20 @@ export const TripDetailScreen: React.FC<Props> = ({
       homeCurrency: preferredCurrency,
       fxRateUsed: rate,
       expenseDate: cleanExpDate,
-      fxDate: resolveDefaultFxDate(cleanExpDate),
-      isShared: isCollab ? expIsShared : false,
-      authorId: profile?.id,
-      authorName: profile?.displayName,
-      createdAt: new Date().toISOString(),
+      fxDate: existing?.payLater ? undefined : nextFxDate,
+      payLater: existing?.payLater,
+      paymentMethod: existing?.paymentMethod,
+      pointsEarned: existing?.pointsEarned,
+      receiptUri: existing?.receiptUri,
+      receiptRawText: existing?.receiptRawText,
+      notes: existing?.notes,
+      isShared: isCollab ? expIsShared : Boolean(existing?.isShared),
+      authorId: existing ? existing.authorId : profile?.id,
+      authorName: existing ? existing.authorName : profile?.displayName,
+      createdAt: existing ? existing.createdAt : new Date().toISOString(),
     });
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setEditingExpense(null);
     setExpMerchant('');
     setExpAmount('');
     setExpIsShared(false);
@@ -2421,7 +2448,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                               {isOpen ? 'Hide ▲' : 'Peek 🧾'}
                             </Text>
                           )}
-                          {!isViewer && (item.source === 'transport' || item.source === 'stay') && (
+                          {!isViewer && (
                             <TouchableOpacity
                               onPress={() => {
                                 if (item.source === 'transport') {
@@ -2430,6 +2457,9 @@ export const TripDetailScreen: React.FC<Props> = ({
                                 } else if (item.source === 'stay') {
                                   const found = stays.find((st) => st.id === item.id);
                                   if (found) openEditStayModal(found);
+                                } else {
+                                  const found = expenses.find((ex) => ex.id === item.id);
+                                  if (found) openEditExpenseModal(found);
                                 }
                               }}
                               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -2784,14 +2814,19 @@ export const TripDetailScreen: React.FC<Props> = ({
         </ScrollView>
       </BottomSheetModal>
 
-      {/* QUICK MANUAL EXPENSE MODAL */}
+      {/* QUICK MANUAL / EDIT EXPENSE MODAL */}
       <BottomSheetModal
         visible={expenseModal}
-        title="🧾 Add Quick Expense"
-        onClose={() => setExpenseModal(false)}
+        title={editingExpense ? '✏️ Edit Expense' : '🧾 Add Quick Expense'}
+        onClose={() => {
+          setEditingExpense(null);
+          setExpenseModal(false);
+        }}
         footer={
           <TouchableOpacity onPress={handleSaveExpense} style={styles.modalPrimaryBtn} activeOpacity={0.9}>
-            <Text style={styles.modalPrimaryText}>Save to Spend Ledger</Text>
+            <Text style={styles.modalPrimaryText}>
+              {editingExpense ? 'Save Changes' : 'Save to Spend Ledger'}
+            </Text>
           </TouchableOpacity>
         }
       >
