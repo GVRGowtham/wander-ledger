@@ -358,4 +358,69 @@ Mode of Txn cash`;
     expect(crop!.originX + crop!.width).toBeLessThanOrEqual(3000);
     expect(crop!.originY + crop!.height).toBeLessThanOrEqual(4000);
   });
+
+  it('v0.9.3: drops 90-degree rotated sideways strips (Avoid Diaso / SBI Payments) at OCR source and prefers merchant directly above address', () => {
+    const { reconstructSpatialTextFromBlocks } = require('../services/nativeOcr');
+    const { parseDocumentOcrText, pickReceiptMerchantName } = require('../services/ocrParser');
+
+    // 1. Spatial OCR reconstruction with horizontal bill + vertical sideways strips
+    const spatial = reconstructSpatialTextFromBlocks([
+      {
+        lines: [
+          { text: 'Avoid Diaso', frame: { top: 20, left: 95, width: 32, height: 145 } },
+          { text: 'State Bank of India', frame: { top: 25, left: 40, width: 28, height: 190 } },
+          { text: 'SBI Payments', frame: { top: 60, left: 720, width: 36, height: 220 } },
+          { text: 'Saffron', frame: { top: 45, left: 260, width: 170, height: 34 } },
+          { text: 'Masinagudi ,, TAMIL NADU', frame: { top: 90, left: 210, width: 340, height: 28 } },
+          { text: 'Phone: 6381989059', frame: { top: 130, left: 220, width: 300, height: 28 } },
+          { text: 'Bill No: INV_2552', frame: { top: 170, left: 150, width: 260, height: 28 } },
+          { text: '06/12/26 07:46 PM', frame: { top: 210, left: 150, width: 280, height: 28 } },
+          { text: 'Dal Fry', frame: { top: 280, left: 140, width: 130, height: 26 } },
+          { text: '1', frame: { top: 280, left: 420, width: 18, height: 26 } },
+          { text: '350', frame: { top: 280, left: 500, width: 62, height: 26 } },
+          { text: 'Total : 1045', frame: { top: 420, left: 240, width: 210, height: 34 } },
+        ],
+      },
+    ]);
+
+    expect(spatial).not.toContain('Avoid Diaso');
+    expect(spatial).not.toContain('State Bank of India');
+    expect(spatial).not.toContain('SBI Payments');
+    expect(spatial).toContain('Saffron');
+    expect(spatial).toContain('1'); // single-digit Qty preserved!
+    expect(spatial).toContain('Total : 1045');
+
+    const parsedFromSpatial = parseDocumentOcrText(spatial, 'USD');
+    expect(parsedFromSpatial.kind).toBe('receipt');
+    if (parsedFromSpatial.kind === 'receipt') {
+      expect(parsedFromSpatial.merchant).toBe('Saffron');
+      expect(parsedFromSpatial.amount).toBe(1045);
+      expect(parsedFromSpatial.currency).toBe('INR');
+      expect(parsedFromSpatial.date).toBe('2026-12-06');
+      expect(parsedFromSpatial.category).toBe('dining');
+    }
+
+    // 2. Even if Avoid Diaso somehow survived as horizontal text, bottom-up address anchor still picks Saffron!
+    const rawFallbackLines = [
+      'Avoid Diaso',
+      'Saffron',
+      'Masinagudi ,, TAMIL NADU',
+      'Phone: 6381989059',
+      'Bill No: INV_2552',
+    ];
+    expect(pickReceiptMerchantName(rawFallbackLines)).toBe('Saffron');
+
+    // 3. Full sideways photo (majority vertical lines) must NOT drop lines!
+    const sidewaysFullReceipt = reconstructSpatialTextFromBlocks([
+      {
+        lines: [
+          { text: 'Saffron', frame: { top: 40, left: 100, width: 32, height: 160 } },
+          { text: 'Total : 1045', frame: { top: 40, left: 220, width: 32, height: 200 } },
+          { text: 'Phone: 6381989059', frame: { top: 40, left: 160, width: 28, height: 260 } },
+        ],
+      },
+    ]);
+    expect(sidewaysFullReceipt).toContain('Saffron');
+    expect(sidewaysFullReceipt).toContain('Total : 1045');
+  });
 });

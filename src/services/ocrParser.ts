@@ -2201,7 +2201,7 @@ const RECEIPT_NOISE_LINE_RX =
 
 // Bank thermal-roll ads, toll-free promos, and payment-roll margin text
 const RECEIPT_AD_OR_PROMO_RX =
-  /\b(?:sbi\s*payments?|sbi\s*home|home\s*loans?|for\s*detai?l\w*|sms\w*\s+[a-z0-9]{4,}|toll[\s-]*free|call\s*1800|1800[\s-]*\d{3}|helpline|customer\s*care|powered\s*by|visit\s*us|www\.|https?:|t\s*&\s*c\s*apply|cashback|download\s*(?:the\s*)?app|scan\s*(?:to|qr)\s*pay)\b/i;
+  /\b(?:sbi\s*payments?|sbi\s*home|state\s*bank\s*of\s*india|home\s*loans?|for\s*detai?l\w*|sms\w*\s+[a-z0-9]{4,}|toll[\s-]*free|call\s*1800|1800[\s-]*\d{3}|helpline|customer\s*care|powered\s*by|visit\s*us|www\.|https?:|t\s*&\s*c\s*apply|cashback|download\s*(?:the\s*)?app|scan\s*(?:to|qr)\s*pay)\b/i;
 
 // Structural receipt anchors that typically appear immediately below the merchant name
 const RECEIPT_HEADER_ANCHOR_RX =
@@ -2264,6 +2264,18 @@ export function pickReceiptMerchantName(lines: string[]): string {
   if (firstAnchorIdx > 0) {
     const windowStart = Math.max(0, firstAnchorIdx - 4);
     const windowLines = lines.slice(windowStart, firstAnchorIdx);
+
+    // If an explicit state/address line sits inside the header window (e.g. "Masinagudi ,, TAMIL NADU"),
+    // prefer the clean line IMMEDIATELY above it (bottom-up) so stray edge text higher up is ignored!
+    const addrIdx = windowLines.findIndex((l) => RECEIPT_ADDRESS_ONLY_RX.test(l));
+    if (addrIdx > 0) {
+      for (let i = addrIdx - 1; i >= 0; i--) {
+        if (isCleanCandidate(windowLines[i]) && !RECEIPT_ADDRESS_ONLY_RX.test(windowLines[i])) {
+          return windowLines[i];
+        }
+      }
+    }
+
     const nonAddress = windowLines.find(
       (l) => isCleanCandidate(l) && !RECEIPT_ADDRESS_ONLY_RX.test(l)
     );

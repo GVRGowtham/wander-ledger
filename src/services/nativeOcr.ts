@@ -41,12 +41,15 @@ export interface OcrBlockBox {
  * Reconstructs true visual reading rows from ML Kit's block/line bounding boxes.
  * Fixes 2-column PDF fare tables, hotel folios, and receipts where ML Kit's raw
  * `result.text` otherwise dumps all left-column labels above all right-column numbers.
+ * Also filters 90°-rotated sideways margin/background text (e.g. vertical "SBI Payments",
+ * "State Bank of India", or folded-over stapled strips) when the document is horizontal.
  */
 export function reconstructSpatialTextFromBlocks(blocks: OcrBlockBox[]): string {
-  const items: Array<{
+  const rawItems: Array<{
     text: string;
     top: number;
     left: number;
+    width: number;
     height: number;
     cy: number;
   }> = [];
@@ -55,12 +58,30 @@ export function reconstructSpatialTextFromBlocks(blocks: OcrBlockBox[]): string 
     for (const line of block.lines ?? []) {
       const clean = line.text?.trim();
       if (!clean || !line.frame) continue;
-      const { top, left, height } = line.frame;
+      const { top, left, width, height } = line.frame;
       if (!Number.isFinite(top) || !Number.isFinite(left)) continue;
+      const w = Number.isFinite(width) && width > 0 ? width : 0;
       const h = Number.isFinite(height) && height > 0 ? height : 20;
-      items.push({ text: clean, top, left, height: h, cy: top + h / 2 });
+      rawItems.push({ text: clean, top, left, width: w, height: h, cy: top + h / 2 });
     }
   }
+
+  if (rawItems.length === 0) return '';
+
+  // Detect whether the captured document is predominantly horizontal (normal upright scan).
+  // If so, drop 3+ character lines whose bounding box is rotated vertically (h > w * 1.35),
+  // which eliminates sideways thermal-roll watermarks & folded stapled edges without ever
+  // touching 1-2 char Qty digits or genuinely sideways full-page photos.
+  const multiCharSized = rawItems.filter((it) => it.text.length >= 3 && it.width > 0 && it.height > 0);
+  const horizontalCount = multiCharSized.filter((it) => it.width >= it.height).length;
+  const isMostlyHorizontal =
+    multiCharSized.length >= 3 && horizontalCount / multiCharSized.length >= 0.6;
+
+  const items = isMostlyHorizontal
+    ? rawItems.filter(
+        (it) => !(it.text.length >= 3 && it.width > 0 && it.height > it.width * 1.35)
+      )
+    : rawItems;
 
   if (items.length === 0) return '';
 
