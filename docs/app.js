@@ -74,7 +74,7 @@ const EARLY_ACCESS_CONFIG = {
 })();
 
 /* --------------------------------------------------------------------------
-   3. Interactive 6-Tab Feature Explorer
+   3. Interactive 7-Tab Feature Explorer
    -------------------------------------------------------------------------- */
 (function initFeatureTabs() {
   const FEATURES = {
@@ -83,19 +83,40 @@ const EARLY_ACCESS_CONFIG = {
       alt: "Wanderer's Ledger Smart Magic Scan multi-leg review screen",
       heading: 'Share one PDF. Every leg falls into place.',
       summary:
-        'Forward multi-page airline e-tickets, hotel vouchers, train tickets, or restaurant receipts straight from Gmail or WhatsApp. Built-in offline scanning reads routes, times, hotel locations, and totals right on your phone — with every field editable before you save.',
+        'Forward multi-page airline e-tickets, hotel vouchers, train tickets, or restaurant receipts straight from Gmail or WhatsApp — or frame any paper bill inside the dimmed Precision Scan Frame for auto-cropped, clutter-free offline OCR.',
       points: [
         [
           'Multi-City & Connecting Flight PDFs',
           'Splits 4-flight itineraries — even flying into one city and home from another — into clean chronological flights while creating only one combined Spend entry.',
         ],
         [
-          'Clean Hotel Names & One-Click Google Maps Navigation',
-          'Pulls out real property names and locations without email clutter, ready for one-click Google Maps navigation.',
+          'Precision Scan Frame & Ad-Free Merchant Detection',
+          'A dimmed border highlights the exact scan window and crops out stapled bills or clutter automatically, while smart receipt parsing skips thermal-roll ads and locks onto the real merchant name.',
         ],
         [
-          'One-Tap Amount & Currency Picker',
-          'Switch between labeled totals like Net vs. Subtotal or Base Fare vs. Grand Total in one tap, with smart trip currency chips and live search across 44 currencies.',
+          'One-Tap Amount & Smart Trip Currency Picker',
+          'Switch between labeled totals like Final vs. Net or Base Fare vs. Grand Total in one tap, with smart trip-currency fallback and live search across 44 currencies.',
+        ],
+      ],
+    },
+    bulk: {
+      img: 'assets/screen-bulk-scan.webp',
+      alt: "Wanderer's Ledger Bulk Bill Scanner review queue showing 4 receipts with EXIF photo date, duplicate guard, and 1-tap category apply",
+      heading: 'Came home with a stack of bills? Scan 20 in under a minute.',
+      summary:
+        'Snap receipts back-to-back in Batch Shoot mode while offline OCR reads in the background, pick up to 20 bill photos from your Gallery, or share a stack straight from Photos — then review and save the whole trip in one tap.',
+      points: [
+        [
+          'Batch Camera Shoot, Gallery & Share Sheet (Up to 20 Bills)',
+          'Keep shooting without leaving the camera or share up to 20 bill photos from Photos at once. Choosing 2–3 photos lets you pick Separate Bills or Pages of 1 Booking in one tap.',
+        ],
+        [
+          'Photo Date Fallback & Smart Duplicate Guard',
+          'When a crumpled thermal bill’s date isn’t readable, Wanderer’s Ledger falls back to the photo’s original capture date — and flags possible duplicates already logged in your trip.',
+        ],
+        [
+          'Auto Categories + Optional Apply-to-All',
+          'Every receipt gets its own auto-detected category (Food & Drink, Fuel & Tolls, Experiences) with a 1-tap shortcut to apply one category across the whole batch whenever you like.',
         ],
       ],
     },
@@ -146,11 +167,11 @@ const EARLY_ACCESS_CONFIG = {
       alt: "Wanderer's Ledger multi-currency spend ledger locked to payment date exchange rates",
       heading: 'Private multi-currency spend, locked to the day you paid.',
       summary:
-        'Log meals, trains, hotels, and tickets across 44 global currencies with 1-tap trip currency chips and live search. Wanderer’s Ledger converts everything into your Home Currency using the exchange rate from the day you paid — saved right on your phone.',
+        'Log meals, parking, trains, hotels, and tickets across 44 global currencies with 1-tap trip currency chips and live search. Edit any spend entry anytime while keeping its scanned receipt photo and OCR text intact.',
       points: [
         [
-          'Full-Screen Zoomable Bill Viewer & 1-Tap Share',
-          'Tap any saved receipt in Spend → Peek to inspect the full bill with pinch & double-tap zoom, pan, scanned bill text view, and 1-tap sharing.',
+          'Pinch-Zoomable Bill Viewer & Full Spend Editing',
+          'Tap any saved receipt in Spend → Peek for smooth 2-finger pinch & double-tap zoom, drag-to-pan, scanned text view, and 1-tap sharing — or tap Edit on any bill, hotel, or transit entry anytime.',
         ],
         [
           'Date-Locked Rates & Optional Pay Later',
@@ -158,7 +179,7 @@ const EARLY_ACCESS_CONFIG = {
         ],
         [
           'Smart Multi-Currency Chips & CSV Export',
-          'Trip currencies stay one tap away across scanning and manual entry, change Home Currency anytime to recalculate live, or export clean CSV spreadsheets.',
+          'Always honors your trip’s currency when a destination isn’t recognized, change Home Currency anytime to recalculate live, or export clean CSV spreadsheets.',
         ],
       ],
     },

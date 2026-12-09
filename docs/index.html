@@ -59,7 +59,7 @@
     <section class="hero" id="story">
       <div class="container hero-grid">
         <div>
-          <p class="hero-eyebrow">Offline-First Pocket Travelogue · v0.8.3</p>
+          <p class="hero-eyebrow">Offline-First Pocket Travelogue · v0.9.2</p>
           <h1>Every mile, every stamp, every memory — kept offline.</h1>
           <p class="hero-lead">
             Trips fade faster than we think — from your first boarding pass to the last sunset photo, Wanderer's Ledger holds your entire journey in one quiet place: private, crafted for day or night, and built to stay with you even at 35,000 feet.
@@ -153,6 +153,7 @@
 
         <div class="feature-tabs" role="tablist" aria-label="App feature walkthrough tabs">
           <button type="button" class="feature-tab is-active" role="tab" aria-selected="true" data-feature="scan" id="tab-scan">Smart Magic Scan</button>
+          <button type="button" class="feature-tab" role="tab" aria-selected="false" data-feature="bulk" id="tab-bulk">Bulk Bill Scanner</button>
           <button type="button" class="feature-tab" role="tab" aria-selected="false" data-feature="drive" id="tab-drive">Google Drive Backup</button>
           <button type="button" class="feature-tab" role="tab" aria-selected="false" data-feature="passport" id="tab-passport">Map &amp; Ink Stamps</button>
           <button type="button" class="feature-tab" role="tab" aria-selected="false" data-feature="spend" id="tab-spend">Multi-Currency Spend</button>
@@ -170,7 +171,7 @@
           <div class="feature-copy">
             <h3 id="feature-heading">Share one PDF. Every leg falls into place.</h3>
             <p id="feature-summary">
-              Forward multi-page airline e-tickets, hotel vouchers, train tickets, or restaurant receipts straight from Gmail or WhatsApp. Built-in offline scanning reads routes, times, hotel locations, and totals right on your phone — with every field editable before you save.
+              Forward multi-page airline e-tickets, hotel vouchers, train tickets, or restaurant receipts straight from Gmail or WhatsApp — or frame any paper bill inside the dimmed Precision Scan Frame for auto-cropped, clutter-free offline OCR.
             </p>
             <ul class="feature-points" id="feature-points">
               <li>
@@ -183,15 +184,15 @@
               <li>
                 <span class="pt-num">02</span>
                 <div>
-                  <strong>Clean Hotel Names &amp; One-Click Google Maps Navigation</strong>
-                  <span>Pulls out real property names and locations without email clutter, ready for one-click Google Maps navigation.</span>
+                  <strong>Precision Scan Frame &amp; Ad-Free Merchant Detection</strong>
+                  <span>A dimmed border highlights the exact scan window and crops out stapled bills or clutter automatically, while smart receipt parsing skips thermal-roll ads and locks onto the real merchant name.</span>
                 </div>
               </li>
               <li>
                 <span class="pt-num">03</span>
                 <div>
-                  <strong>One-Tap Amount &amp; Currency Picker</strong>
-                  <span>Switch between labeled totals like Net vs. Subtotal or Base Fare vs. Grand Total in one tap, with smart trip currency chips and live search across 44 currencies.</span>
+                  <strong>One-Tap Amount &amp; Smart Trip Currency Picker</strong>
+                  <span>Switch between labeled totals like Final vs. Net or Base Fare vs. Grand Total in one tap, with smart trip-currency fallback and live search across 44 currencies.</span>
                 </div>
               </li>
             </ul>
@@ -366,7 +367,7 @@ Logged offline with Wanderer's Ledger.
             Android Closed Beta is open on Google Play right now, and our iOS TestFlight waitlist is open too. Drop your details and we'll send your personal invite link directly.
           </p>
           <ul class="access-perks">
-            <li>Private access to the latest Google Play Early Access builds (currently <strong>v0.8.3</strong>).</li>
+            <li>Private access to the latest Google Play Early Access builds (currently <strong>v0.9.2</strong>).</li>
             <li>Shape upcoming features — founding traveler feedback directly guides what ships next.</li>
             <li>100% free during Early Access with full offline ownership and private Google Drive backup.</li>
           </ul>
@@ -375,7 +376,7 @@ Logged offline with Wanderer's Ledger.
         <div class="boarding-card">
           <div class="boarding-top">
             <span>EARLY ACCESS PASS</span>
-            <strong>BUILD v0.8.3</strong>
+            <strong>BUILD v0.9.2</strong>
           </div>
 
           <div class="boarding-body">
@@ -477,24 +478,38 @@ Logged offline with Wanderer's Ledger.
 
           <div class="changelog-list">
             <div class="release-row">
+              <span class="release-tag">v0.9.2</span>
+              <div class="release-info">
+                <strong>Precision Scan Frame Auto-Crop &amp; Ad-Free Merchant Detection</strong>
+                <p>A dimmed mask around the live camera highlights the bright scan box and automatically crops out stapled neighbor bills and background clutter before scanning and saving. Gallery and shared bills also filter out thermal-roll bank ads and lock onto the real merchant name.</p>
+              </div>
+            </div>
+            <div class="release-row">
+              <span class="release-tag">v0.9.1</span>
+              <div class="release-info">
+                <strong>Smarter Trip-Currency Fallback &amp; Indian State / UPI Bill Recognition</strong>
+                <p>Whenever a trip's country isn't recognized, Wanderer's Ledger now honors the trip's own currency instead of defaulting to USD — and automatically detects Indian state names, SBI Payments, UPI, and FSSAI cues as INR.</p>
+              </div>
+            </div>
+            <div class="release-row">
+              <span class="release-tag">v0.9.0</span>
+              <div class="release-info">
+                <strong>Bulk Bill Scanner (Up to 20 Bills at Once)</strong>
+                <p>Snap receipts back-to-back in Batch Shoot mode while offline OCR reads in the background, pick up to 20 bill photos from Gallery, or share a stack straight from Photos — complete with photo EXIF date fallback, smart duplicate detection, and optional 1-tap apply-category-to-all.</p>
+              </div>
+            </div>
+            <div class="release-row">
+              <span class="release-tag">v0.8.4</span>
+              <div class="release-info">
+                <strong>Edit Any Spend Item, Smooth 2-Finger Pinch Zoom &amp; Thermal Receipt Upgrades</strong>
+                <p>Edit any scanned bill or manual expense anytime while keeping its receipt photo and OCR text intact, enjoy smooth 2-finger pinch-to-zoom &amp; pan in the full-screen bill viewer, and get cleaner reading on short thermal parking slips and entry tickets.</p>
+              </div>
+            </div>
+            <div class="release-row">
               <span class="release-tag">v0.8.3</span>
               <div class="release-info">
                 <strong>Full-Screen Zoomable Bill Viewer &amp; Complete Currency Picker</strong>
                 <p>Tap any saved receipt in Spend → Peek to inspect the full bill edge-to-edge with pinch &amp; double-tap zoom, drag-to-pan, scanned text view, and 1-tap sharing. Plus 1-tap currency chips on every manual entry screen and an app version readout in Passport.</p>
-              </div>
-            </div>
-            <div class="release-row">
-              <span class="release-tag">v0.8.2</span>
-              <div class="release-info">
-                <strong>Smarter Bill Scanning, Labeled Totals &amp; 1-Tap Currency Chips</strong>
-                <p>Cleaner restaurant bill scanning that favors final post-tax Net totals over subtotals and prevents date misreads from flipping currencies. Switch between detected totals in one tap, pick trip currencies or search 44 global currencies live, and get smart prompts on multi-currency trips.</p>
-              </div>
-            </div>
-            <div class="release-row">
-              <span class="release-tag">v0.8.1</span>
-              <div class="release-info">
-                <strong>Multi-Date Layovers &amp; Editable Trip Stops</strong>
-                <p>Round-trip itineraries passing through the same hub on different dates now track each stopover separately, with date-aware connecting flights and tap-to-edit Trip Stops.</p>
               </div>
             </div>
             <div class="release-row">
@@ -509,13 +524,6 @@ Logged offline with Wanderer's Ledger.
               <div class="release-info">
                 <strong>Private Google Drive Backup, Auto-Sync &amp; Dedicated Studio Tab</strong>
                 <p>Back up and restore your entire travelogue (trips, bookings, spend &amp; full photos) straight to Google Drive's private hidden app folder with Auto Daily Backup, Wi-Fi-only photo uploads, 1-tap restore on Welcome, and a dedicated Studio tab for Keepsake PDFs, IG collages &amp; postcards.</p>
-              </div>
-            </div>
-            <div class="release-row">
-              <span class="release-tag">v0.6.9</span>
-              <div class="release-info">
-                <strong>Editable Trains, Buses &amp; Cars, Year Map Filters &amp; Crisp Passport Stamps</strong>
-                <p>Edit any train, bus, ferry, or car booking (with instant Spend sync), filter your World Map by year with quick trip summaries, and enjoy clearer Passport ink stamps.</p>
               </div>
             </div>
             <div class="release-row">
