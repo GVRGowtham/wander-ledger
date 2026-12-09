@@ -35,7 +35,7 @@ type OverlayRoute =
   | { name: 'trip'; tripId: string }
   | { name: 'ig_studio'; tripId: string; returnTo?: 'trip' | 'studio' }
   | { name: 'new_trip' }
-  | { name: 'scanner'; incomingShare?: IncomingSharePayload | null }
+  | { name: 'scanner'; incomingShare?: IncomingSharePayload | null; defaultTripId?: string }
   | { name: 'welcome' };
 
 const MainShell: React.FC = () => {
@@ -94,6 +94,7 @@ const MainShell: React.FC = () => {
     lastShareSigRef.current = sig;
 
     const imageUris: string[] = [];
+    const imageFileNames: (string | undefined)[] = [];
     let pdfUri: string | undefined;
     let fileName: string | undefined;
     const textParts: string[] = [];
@@ -108,6 +109,7 @@ const MainShell: React.FC = () => {
         fileName = origName || undefined;
       } else if (uri && (payload.contentType === 'image' || mime.startsWith('image/'))) {
         imageUris.push(uri);
+        imageFileNames.push(origName || undefined);
       } else if (payload.value && payload.value.trim().length > 0 && (payload.contentType === 'text' || payload.shareType === 'text')) {
         textParts.push(payload.value.trim());
       }
@@ -118,7 +120,8 @@ const MainShell: React.FC = () => {
         name: 'scanner',
         incomingShare: {
           id: `share_${Date.now()}`,
-          imageUris: imageUris.slice(0, 3),
+          imageUris: imageUris.slice(0, 20),
+          imageFileNames: imageFileNames.slice(0, 20),
           pdfUri,
           text: textParts.length > 0 ? textParts.join('\n') : undefined,
           fileName,
@@ -139,6 +142,10 @@ const MainShell: React.FC = () => {
         } else {
           setOverlay({ name: 'trip', tripId: overlay.tripId });
         }
+        return true;
+      }
+      if (overlay.name === 'scanner' && overlay.defaultTripId) {
+        setOverlay({ name: 'trip', tripId: overlay.defaultTripId });
         return true;
       }
       if (overlay.name !== 'none') {
@@ -176,7 +183,8 @@ const MainShell: React.FC = () => {
     setOverlay({ name: 'ig_studio', tripId, returnTo: 'trip' });
   const openIgStudioFromHub = (tripId: string) =>
     setOverlay({ name: 'ig_studio', tripId, returnTo: 'studio' });
-  const openScanner = () => setOverlay({ name: 'scanner' });
+  const openScanner = (defaultTripId?: string) =>
+    setOverlay({ name: 'scanner', defaultTripId });
   const openNewTrip = () => setOverlay({ name: 'new_trip' });
   const openWelcome = () => setOverlay({ name: 'welcome' });
 
@@ -190,13 +198,19 @@ const MainShell: React.FC = () => {
       return <WelcomeScreen isRevisit onDone={() => setOverlay({ name: 'none' })} />;
     }
     if (overlay.name === 'scanner') {
+      const returnTripId = overlay.defaultTripId;
       return (
         <ScannerScreen
           incomingShare={overlay.incomingShare}
+          defaultTripId={returnTripId}
           onIncomingShareConsumed={handleIncomingShareConsumed}
           onClose={() => {
             handleIncomingShareConsumed();
-            setOverlay({ name: 'none' });
+            if (returnTripId) {
+              setOverlay({ name: 'trip', tripId: returnTripId });
+            } else {
+              setOverlay({ name: 'none' });
+            }
           }}
           onSavedToTrip={(tripId) => {
             handleIncomingShareConsumed();
@@ -210,7 +224,7 @@ const MainShell: React.FC = () => {
         <NewTripScreen
           onBack={() => setOverlay({ name: 'none' })}
           onCreated={(tripId) => setOverlay({ name: 'trip', tripId })}
-          onOpenScanner={openScanner}
+          onOpenScanner={() => openScanner()}
         />
       );
     }
@@ -242,7 +256,7 @@ const MainShell: React.FC = () => {
           tripId={overlay.tripId}
           backLabel={backLabel}
           onBack={() => setOverlay({ name: 'none' })}
-          onOpenScanner={openScanner}
+          onOpenScanner={() => openScanner(overlay.tripId)}
           onOpenIgStudio={openIgStudio}
         />
       );
@@ -277,7 +291,7 @@ const MainShell: React.FC = () => {
           <TripsHubScreen
             onOpenTrip={openTrip}
             onNewTrip={openNewTrip}
-            onOpenScanner={openScanner}
+            onOpenScanner={() => openScanner()}
             onOpenPassport={() => setActiveTab('passport')}
           />
         );
@@ -321,7 +335,7 @@ const MainShell: React.FC = () => {
 
           {/* Center Glowing Smart Camera FAB */}
           <View style={styles.fabSlot}>
-            <TouchableOpacity onPress={openScanner} activeOpacity={0.9}>
+            <TouchableOpacity onPress={() => openScanner()} activeOpacity={0.9}>
               <LinearGradient
                 colors={['#FBBF24', '#F97316', '#F43F5E']}
                 start={{ x: 0, y: 0 }}

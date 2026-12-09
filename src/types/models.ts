@@ -296,6 +296,7 @@ export type ScanResult =
 export interface IncomingSharePayload {
   id: string;
   imageUris: string[];
+  imageFileNames?: (string | undefined)[];
   pdfUri?: string;
   text?: string;
   fileName?: string;

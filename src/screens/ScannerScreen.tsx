@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,6 +17,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { DatePickerField } from '../components/forms/DatePickerField';
 import { PlaceAddressHelper } from '../components/forms/PlaceAddressHelper';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
+import { BulkBillReviewView } from '../components/scanner/BulkBillReviewView';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
@@ -31,7 +33,18 @@ import { generateId } from '../db/database';
 import { extractDocumentWithAi } from '../services/aiDocumentExtractor';
 import { parseIataBcbp } from '../services/bcbpParser';
 import {
-  pickMultipleDocumentImages,
+  applyOcrToBulkDraft,
+  BulkBillDraft,
+  createQueuedBulkDraft,
+  isDraftReadyToSave,
+  MAX_BULK_BILLS,
+  pickBestTripForBatch,
+  reconcileBatchDrafts,
+} from '../services/bulkReceiptScanner';
+import {
+  copySharedImagesToTempCache,
+  PickedImageWithMeta,
+  pickMultipleDocumentImagesWithMeta,
   pickPdfOrImageFile,
   renderPdfPagesToJpegs,
   runMultiImageOcrAndSave,
@@ -44,6 +57,8 @@ import {
 import { enrichFlightDetails, FlightEnrichmentResult } from '../services/flightEnricher';
 import { formatFlightDistance } from '../services/distanceUtils';
 import { convertCurrency } from '../services/fxService';
+import { compressAndSaveReceiptUri } from '../services/mediaService';
+import { recognizeTextWithDiagnostics } from '../services/nativeOcr';
 import {
   detectCurrencyWithConfidence,
   DetectedMoneyCandidate,
@@ -62,6 +77,7 @@ import {
 } from '../theme/tokens';
 import {
   DistanceUnit,
+  Expense,
   ExpenseCategory,
   IncomingSharePayload,
   ParsedBoardingPass,
@@ -79,6 +95,7 @@ interface Props {
   onSavedToTrip: (tripId: string) => void;
   incomingShare?: IncomingSharePayload | null;
   onIncomingShareConsumed?: () => void;
+  defaultTripId?: string;
 }
 
 type CameraMode = 'document' | 'boarding_pass';
@@ -88,6 +105,7 @@ export const ScannerScreen: React.FC<Props> = ({
   onSavedToTrip,
   incomingShare,
   onIncomingShareConsumed,
+  defaultTripId,
 }) => {
   const {
     profile,
@@ -98,9 +116,11 @@ export const ScannerScreen: React.FC<Props> = ({
     addTransport,
     addStay,
     addExpense,
+    addExpensesBatch,
     getFlightsForTrip,
     getTransportsForTrip,
     getStopsForTrip,
+    getExpensesForTrip,
   } = useApp();
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -139,8 +159,44 @@ export const ScannerScreen: React.FC<Props> = ({
   const [destinationChoice, setDestinationChoice] = useState<'existing' | 'new'>(
     trips.length > 0 ? 'existing' : 'new'
   );
-  const [selectedTripId, setSelectedTripId] = useState<string>(trips[0]?.id ?? '');
+  const [selectedTripId, setSelectedTripId] = useState<string>(
+    defaultTripId || trips[0]?.id || ''
+  );
   const [receiptIsShared, setReceiptIsShared] = useState(false);
+
+  // --- BULK BILL SCANNER STATE (up to 20 bills from Camera Batch, Gallery, or Share Sheet) ---
+  const [captureBatchMode, setCaptureBatchMode] = useState(false);
+  const [batchSnapping, setBatchSnapping] = useState(false);
+  const [bulkReviewOpen, setBulkReviewOpen] = useState(false);
+  const [bulkDrafts, setBulkDrafts] = useState<BulkBillDraft[]>([]);
+  const [bulkTripId, setBulkTripId] = useState<string>(
+    defaultTripId || trips[0]?.id || ''
+  );
+  const [bulkAllShared, setBulkAllShared] = useState(false);
+  const [appliedBatchCategory, setAppliedBatchCategory] = useState<ExpenseCategory | 'auto'>('auto');
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkSaveProgress, setBulkSaveProgress] = useState('');
+  const [pendingMultiChoice, setPendingMultiChoice] = useState<{
+    images: PickedImageWithMeta[];
+    sourceLabel: string;
+  } | null>(null);
+
+  const bulkDraftsRef = useRef<BulkBillDraft[]>([]);
+  bulkDraftsRef.current = bulkDrafts;
+  const bulkTripIdRef = useRef<string>(bulkTripId);
+  bulkTripIdRef.current = bulkTripId;
+  const bulkTripUserPickedRef = useRef<boolean>(Boolean(defaultTripId));
+  const appliedBatchCategoryRef = useRef<ExpenseCategory | 'auto'>(appliedBatchCategory);
+  appliedBatchCategoryRef.current = appliedBatchCategory;
+  const bulkOcrWorkerRef = useRef(false);
+  const unmountedRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   const targetTripForShare =
     destinationChoice === 'existing' ? trips.find((t) => t.id === selectedTripId) : undefined;
@@ -290,13 +346,305 @@ export const ScannerScreen: React.FC<Props> = ({
     );
   };
 
+  // --- BULK BILL QUEUE ENGINE (serialized offline ML Kit OCR + live duplicate & trip reconciliation) ---
+  const bulkTripCurrencies = useMemo(() => {
+    if (!bulkTripId) return [];
+    return getTripCurrenciesById(bulkTripId);
+  }, [bulkTripId, trips]);
+
+  const bulkTargetTrip = trips.find((t) => t.id === bulkTripId);
+  const bulkTargetTripIsCollab =
+    FEATURE_FLAGS.CLOUD_COLLAB_ENABLED && bulkTargetTrip
+      ? isCollaborativeTrip(bulkTargetTrip, profile)
+      : false;
+
+  const drainBulkOcrQueue = async () => {
+    if (bulkOcrWorkerRef.current) return;
+    bulkOcrWorkerRef.current = true;
+
+    try {
+      while (!unmountedRef.current) {
+        const nextDraft = bulkDraftsRef.current.find((d) => d.status === 'queued');
+        if (!nextDraft) break;
+
+        setBulkDrafts((prev) =>
+          prev.map((d) => (d.id === nextDraft.id ? { ...d, status: 'scanning' } : d))
+        );
+
+        const ocr = await recognizeTextWithDiagnostics(nextDraft.sourceUri);
+        if (unmountedRef.current) break;
+
+        const currentTripId = bulkTripIdRef.current;
+        const tripCurr = getTripCurrenciesById(currentTripId);
+        const existingExps = currentTripId ? getExpensesForTrip(currentTripId) : [];
+
+        setBulkDrafts((prev) => {
+          const withParsed = prev.map((d) => {
+            if (d.id !== nextDraft.id) return d;
+            const parsedDraft = applyOcrToBulkDraft(d, ocr.text ?? '', {
+              tripCurrencies: tripCurr,
+              homeCurrency,
+              ocrError: ocr.error,
+            });
+            const overrideCat = appliedBatchCategoryRef.current;
+            return overrideCat !== 'auto'
+              ? { ...parsedDraft, category: overrideCat }
+              : parsedDraft;
+          });
+
+          // Auto-match best trip by bill dates if user hasn't manually picked a trip yet
+          let activeTripId = currentTripId;
+          if (!bulkTripUserPickedRef.current && trips.length > 0) {
+            const best = pickBestTripForBatch(withParsed, trips);
+            if (best && best.id !== activeTripId) {
+              activeTripId = best.id;
+              bulkTripIdRef.current = best.id;
+              setBulkTripId(best.id);
+            }
+          }
+
+          const finalTripCurr = getTripCurrenciesById(activeTripId);
+          const finalExisting = activeTripId ? getExpensesForTrip(activeTripId) : existingExps;
+
+          return reconcileBatchDrafts(withParsed, {
+            existingTripExpenses: finalExisting,
+            tripCurrencies: finalTripCurr,
+            homeCurrency,
+            resetCurrencyForUnconfident: activeTripId !== currentTripId,
+          });
+        });
+      }
+    } finally {
+      bulkOcrWorkerRef.current = false;
+      // Double-check if another item arrived just as worker exited
+      if (!unmountedRef.current && bulkDraftsRef.current.some((d) => d.status === 'queued')) {
+        drainBulkOcrQueue();
+      }
+    }
+  };
+
+  const enqueueBulkImages = (items: PickedImageWithMeta[], openReviewImmediately: boolean) => {
+    const remainingSlots = MAX_BULK_BILLS - bulkDraftsRef.current.length;
+    if (remainingSlots <= 0) {
+      Alert.alert(
+        'Batch Limit Reached',
+        `You can scan up to ${MAX_BULK_BILLS} bills in one batch. Save or remove bills before adding more.`
+      );
+      if (openReviewImmediately) setBulkReviewOpen(true);
+      return;
+    }
+
+    const accepted = items.slice(0, remainingSlots);
+    if (items.length > remainingSlots) {
+      Alert.alert(
+        'Added First ' + accepted.length + ' Bills',
+        `Each batch supports up to ${MAX_BULK_BILLS} bills to keep scanning fast and smooth.`
+      );
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const activeTripCurr = getTripCurrenciesById(bulkTripIdRef.current);
+    const defaultCurr = activeTripCurr.length === 1 ? activeTripCurr[0] : homeCurrency;
+
+    const newDrafts: BulkBillDraft[] = accepted.map((item, idx) =>
+      createQueuedBulkDraft({
+        id: `bulk_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
+        sourceUri: item.uri,
+        fileName: item.fileName,
+        exifDate: item.exifDate,
+        defaultCurrency: defaultCurr,
+        fallbackDate: today,
+      })
+    );
+
+    setBulkDrafts((prev) => [...prev, ...newDrafts]);
+    if (openReviewImmediately) {
+      setBulkReviewOpen(true);
+    }
+    setTimeout(() => {
+      drainBulkOcrQueue();
+    }, 30);
+  };
+
+  const handleSelectBulkTrip = (nextTripId: string) => {
+    bulkTripUserPickedRef.current = true;
+    bulkTripIdRef.current = nextTripId;
+    setBulkTripId(nextTripId);
+    const nextCurrencies = getTripCurrenciesById(nextTripId);
+    const nextExisting = nextTripId ? getExpensesForTrip(nextTripId) : [];
+    setBulkDrafts((prev) =>
+      reconcileBatchDrafts(prev, {
+        existingTripExpenses: nextExisting,
+        tripCurrencies: nextCurrencies,
+        homeCurrency,
+        resetCurrencyForUnconfident: true,
+      })
+    );
+  };
+
+  const handleApplyBatchCategory = (cat: ExpenseCategory | 'auto') => {
+    setAppliedBatchCategory(cat);
+    appliedBatchCategoryRef.current = cat;
+    setBulkDrafts((prev) =>
+      prev.map((d) => ({
+        ...d,
+        category: cat === 'auto' ? d.autoCategory : cat,
+      }))
+    );
+  };
+
+  const handleUpdateBulkDraft = (id: string, patch: Partial<BulkBillDraft>) => {
+    const activeTripId = bulkTripIdRef.current;
+    const tripCurr = getTripCurrenciesById(activeTripId);
+    const existingExps = activeTripId ? getExpensesForTrip(activeTripId) : [];
+    setBulkDrafts((prev) => {
+      const nextList = prev.map((d) => {
+        if (d.id !== id) return d;
+        const merged = { ...d, ...patch };
+        if (merged.status !== 'queued' && merged.status !== 'scanning') {
+          merged.status = isDraftReadyToSave(merged) ? 'ready' : 'needs_review';
+        }
+        return merged;
+      });
+      return reconcileBatchDrafts(nextList, {
+        existingTripExpenses: existingExps,
+        tripCurrencies: tripCurr,
+        homeCurrency,
+      });
+    });
+  };
+
+  const handleRemoveBulkDraft = (id: string) => {
+    const activeTripId = bulkTripIdRef.current;
+    const tripCurr = getTripCurrenciesById(activeTripId);
+    const existingExps = activeTripId ? getExpensesForTrip(activeTripId) : [];
+    setBulkDrafts((prev) => {
+      const remaining = prev.filter((d) => d.id !== id);
+      if (remaining.length === 0) {
+        setBulkReviewOpen(false);
+      }
+      return reconcileBatchDrafts(remaining, {
+        existingTripExpenses: existingExps,
+        tripCurrencies: tripCurr,
+        homeCurrency,
+      });
+    });
+  };
+
+  const handleSaveBulkBills = async () => {
+    if (bulkSaving) return;
+    const toSave = bulkDrafts.filter((d) => d.selected && isDraftReadyToSave(d));
+    if (toSave.length === 0) {
+      Alert.alert('No Ready Bills Selected', 'Select at least one bill with a valid amount and currency.');
+      return;
+    }
+
+    setBulkSaving(true);
+    setBulkSaveProgress(`Saving 1 of ${toSave.length} bills…`);
+
+    try {
+      let finalTripId = bulkTripId;
+      if (!finalTripId || !trips.some((t) => t.id === finalTripId)) {
+        const sortedDates = toSave.map((d) => d.date).filter(Boolean).sort();
+        const startDate = sortedDates[0] || new Date().toISOString().slice(0, 10);
+        const endDate = sortedDates[sortedDates.length - 1] || startDate;
+        const newTripId = generateId('trip');
+        const createdNow = new Date().toISOString();
+        addTrip({
+          id: newTripId,
+          ownerId: profile?.id ?? 'local_user',
+          title: 'Recent Trip Bills',
+          destinationCity: 'Trip Ledger',
+          destinationCountry: '',
+          countryCode: '',
+          flagEmoji: '🧾',
+          startDate,
+          endDate,
+          homeCurrency,
+          budget: 0,
+          vibe: 'city',
+          isShared: false,
+          coTravelers: [],
+          lat: 0,
+          lng: 0,
+          createdAt: createdNow,
+          updatedAt: createdNow,
+        });
+        finalTripId = newTripId;
+      }
+
+      const targetTrip = trips.find((t) => t.id === finalTripId);
+      const preferredCurrency = targetTrip?.homeCurrency || homeCurrency;
+      const isCollab =
+        FEATURE_FLAGS.CLOUD_COLLAB_ENABLED && targetTrip
+          ? isCollaborativeTrip(targetTrip, profile)
+          : false;
+
+      const expensesToInsert: Expense[] = [];
+      const nowIso = new Date().toISOString();
+
+      for (let i = 0; i < toSave.length; i++) {
+        const draft = toSave[i];
+        setBulkSaveProgress(`Saving ${i + 1} of ${toSave.length} bills…`);
+
+        let savedReceiptUri: string | undefined;
+        try {
+          savedReceiptUri = await compressAndSaveReceiptUri(draft.sourceUri, finalTripId);
+        } catch {
+          savedReceiptUri = draft.sourceUri;
+        }
+
+        const localAmt = parseFloat(draft.amount);
+        const cleanCurr = draft.currency.trim().toUpperCase() || preferredCurrency;
+        const { converted, rate } = convertCurrency(
+          localAmt,
+          cleanCurr,
+          preferredCurrency,
+          fxRates
+        );
+
+        expensesToInsert.push({
+          id: generateId('exp'),
+          tripId: finalTripId,
+          merchant: draft.merchant.trim() || 'Travel Expense',
+          category: draft.category,
+          localAmount: localAmt,
+          localCurrency: cleanCurr,
+          homeAmount: converted,
+          homeCurrency: preferredCurrency,
+          fxRateUsed: rate,
+          expenseDate: draft.date,
+          fxDate: resolveDefaultFxDate(draft.date),
+          receiptUri: savedReceiptUri,
+          receiptRawText: draft.rawOcrText,
+          isShared: isCollab ? bulkAllShared : false,
+          authorId: profile?.id,
+          authorName: profile?.displayName,
+          createdAt: nowIso,
+        });
+      }
+
+      addExpensesBatch(expensesToInsert);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setBulkDrafts([]);
+      setBulkReviewOpen(false);
+      onSavedToTrip(finalTripId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save bills.';
+      Alert.alert('Save Error', msg);
+    } finally {
+      setBulkSaving(false);
+      setBulkSaveProgress('');
+    }
+  };
+
   // Auto-process files/images/text shared directly from Gmail, WhatsApp, Drive, or Gallery!
   useEffect(() => {
     if (!incomingShare || handledShareIdRef.current === incomingShare.id) return;
     handledShareIdRef.current = incomingShare.id;
 
     (async () => {
-      setBusy(true, 'Reading shared booking…');
+      setBusy(true, 'Reading shared files…');
       try {
         if (incomingShare.pdfUri) {
           setStatusMessage('Rendering shared PDF pages…');
@@ -314,10 +662,26 @@ export const ScannerScreen: React.FC<Props> = ({
 
         if (incomingShare.imageUris.length > 0) {
           const count = incomingShare.imageUris.length;
-          await processImageBatch(
+          if (count === 1) {
+            await processImageBatch(incomingShare.imageUris, 'SHARED IMAGE');
+            return;
+          }
+
+          // Copy shared images into our own cache BEFORE clearSharedPayloads deletes them!
+          setStatusMessage(`Preparing ${count} shared photos…`);
+          const copied = await copySharedImagesToTempCache(
             incomingShare.imageUris,
-            count > 1 ? `${count} SHARED SCREENSHOTS` : 'SHARED IMAGE'
+            incomingShare.imageFileNames
           );
+
+          if (copied.length >= 4) {
+            enqueueBulkImages(copied, true);
+          } else {
+            setPendingMultiChoice({
+              images: copied,
+              sourceLabel: `${copied.length} SHARED SCREENSHOTS`,
+            });
+          }
           return;
         }
 
@@ -373,13 +737,64 @@ export const ScannerScreen: React.FC<Props> = ({
   };
 
   const handleSnapLiveCamera = async () => {
-    if (processingRef.current) return;
+    if (processingRef.current || batchSnapping) return;
     if (!permission?.granted) {
       const perm = await requestPermission();
       if (!perm.granted) return;
     }
     if (!cameraRef.current) {
       Alert.alert('Camera Starting', 'Wait a moment for the live camera preview to load, then tap Snap again.');
+      return;
+    }
+
+    // BATCH CAMERA SHOOT MODE: snap instantly, keep camera open, run offline OCR in background!
+    if (captureBatchMode && cameraMode === 'document' && !appendingPage) {
+      if (bulkDraftsRef.current.length >= MAX_BULK_BILLS) {
+        Alert.alert(
+          'Batch Full (20 Bills)',
+          `You've snapped ${MAX_BULK_BILLS} bills. Tap Review to check & save them!`
+        );
+        return;
+      }
+
+      setBatchSnapping(true);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      try {
+        let photo = null;
+        try {
+          photo = await cameraRef.current.takePictureAsync({
+            quality: 0.85,
+            exif: false,
+          });
+        } catch (firstErr) {
+          if (barcodeEnabled) {
+            setBarcodeEnabled(false);
+            await new Promise((r) => setTimeout(r, 450));
+            if (cameraRef.current) {
+              photo = await cameraRef.current.takePictureAsync({
+                quality: 0.85,
+                exif: false,
+              });
+            }
+          } else {
+            throw firstErr;
+          }
+        }
+
+        if (!photo?.uri) {
+          Alert.alert('Capture Failed', 'Could not capture this bill photo. Please try again.');
+          return;
+        }
+        enqueueBulkImages(
+          [{ uri: photo.uri, exifDate: new Date().toISOString().slice(0, 10) }],
+          false
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unexpected camera error';
+        Alert.alert('Camera Error', msg);
+      } finally {
+        setBatchSnapping(false);
+      }
       return;
     }
 
@@ -422,18 +837,45 @@ export const ScannerScreen: React.FC<Props> = ({
     }
   };
 
-  const handlePickScreenshots = async () => {
+  const handlePickScreenshots = async (forceBulk = false) => {
     if (processingRef.current) return;
+    const limit = forceBulk
+      ? Math.max(1, MAX_BULK_BILLS - bulkDraftsRef.current.length)
+      : appendingPage
+      ? 3
+      : MAX_BULK_BILLS;
     setBusy(true, 'Opening photo library…');
     try {
-      const uris = await pickMultipleDocumentImages(3);
-      if (uris.length === 0) return;
-      const label =
-        uris.length > 1 ? `${uris.length} SCREENSHOTS MERGED` : 'SCREENSHOT OCR';
-      await processImageBatch(uris, label, appendingPage);
+      const picked = await pickMultipleDocumentImagesWithMeta(limit);
+      if (picked.length === 0) return;
+
+      if (appendingPage) {
+        await processImageBatch(
+          picked.map((p) => p.uri),
+          picked.length > 1 ? `${picked.length} SCREENSHOTS MERGED` : 'SCREENSHOT OCR',
+          true
+        );
+        return;
+      }
+
+      if (forceBulk || (captureBatchMode && picked.length >= 1) || picked.length >= 4) {
+        enqueueBulkImages(picked, true);
+        return;
+      }
+
+      if (picked.length === 1) {
+        await processImageBatch([picked[0].uri], 'SCREENSHOT OCR', false);
+        return;
+      }
+
+      // 2-3 images selected: let user pick Separate Bills vs Pages of 1 Booking
+      setPendingMultiChoice({
+        images: picked,
+        sourceLabel: `${picked.length} SCREENSHOTS MERGED`,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected gallery error';
-      Alert.alert('Import Error', `Could not read selected screenshot(s): ${msg}`);
+      Alert.alert('Import Error', `Could not read selected photo(s): ${msg}`);
     } finally {
       setBusy(false);
     }
@@ -1029,6 +1471,41 @@ export const ScannerScreen: React.FC<Props> = ({
   const needsCurrencyPick = !ocrCurrencyConfident && selectedTripCurrencies.length > 1;
   const showCameraStage = !scanResult || appendingPage;
 
+  if (bulkReviewOpen && bulkDrafts.length > 0) {
+    return (
+      <BulkBillReviewView
+        drafts={bulkDrafts}
+        trips={trips}
+        selectedTripId={bulkTripId}
+        onSelectTrip={handleSelectBulkTrip}
+        tripCurrencies={bulkTripCurrencies}
+        homeCurrency={homeCurrency}
+        fxRates={fxRates}
+        isCollabTrip={bulkTargetTripIsCollab}
+        allShared={bulkAllShared}
+        onToggleAllShared={setBulkAllShared}
+        appliedBatchCategory={appliedBatchCategory}
+        onApplyCategoryToAll={handleApplyBatchCategory}
+        onUpdateDraft={handleUpdateBulkDraft}
+        onRemoveDraft={handleRemoveBulkDraft}
+        onAddMoreCamera={() => {
+          setCaptureBatchMode(true);
+          setCameraMode('document');
+          setBulkReviewOpen(false);
+        }}
+        onAddMoreGallery={() => handlePickScreenshots(true)}
+        onBack={() => {
+          setCaptureBatchMode(true);
+          setCameraMode('document');
+          setBulkReviewOpen(false);
+        }}
+        onSaveAll={handleSaveBulkBills}
+        saving={bulkSaving}
+        saveProgress={bulkSaveProgress}
+      />
+    );
+  }
+
   return (
     <View style={styles.root}>
       {/* Top Bar */}
@@ -1099,6 +1576,7 @@ export const ScannerScreen: React.FC<Props> = ({
               <TouchableOpacity
                 onPress={() => {
                   setCameraMode('boarding_pass');
+                  setCaptureBatchMode(false);
                   setBarcodeEnabled(true);
                   Haptics.selectionAsync().catch(() => {});
                 }}
@@ -1119,6 +1597,52 @@ export const ScannerScreen: React.FC<Props> = ({
                 </Text>
               </TouchableOpacity>
             </View>
+
+            {/* Single vs. Batch Shoot Toggle for Receipt / Doc mode */}
+            {cameraMode === 'document' && !appendingPage && (
+              <View style={styles.batchToggleRow}>
+                <TouchableOpacity
+                  onPress={() => {
+                    setCaptureBatchMode(false);
+                    Haptics.selectionAsync().catch(() => {});
+                  }}
+                  style={[
+                    styles.batchTogglePill,
+                    !captureBatchMode && styles.batchTogglePillActive,
+                  ]}
+                  activeOpacity={0.85}
+                >
+                  <Text
+                    style={[
+                      styles.batchToggleText,
+                      !captureBatchMode && styles.batchToggleTextActive,
+                    ]}
+                  >
+                    1️⃣ Single Bill
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    setCaptureBatchMode(true);
+                    Haptics.selectionAsync().catch(() => {});
+                  }}
+                  style={[
+                    styles.batchTogglePill,
+                    captureBatchMode && styles.batchTogglePillActive,
+                  ]}
+                  activeOpacity={0.85}
+                >
+                  <Text
+                    style={[
+                      styles.batchToggleText,
+                      captureBatchMode && styles.batchToggleTextActive,
+                    ]}
+                  >
+                    📚 Batch Shoot (up to {MAX_BULK_BILLS})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
 
             {/* ADAPTIVE LIVE CAMERA VIEWFINDER */}
             <View
@@ -1166,7 +1690,9 @@ export const ScannerScreen: React.FC<Props> = ({
                       <>
                         <View style={styles.docFrame} />
                         <Text style={styles.reticleHint}>
-                          Fill frame vertically with your hotel folio or receipt 🧾
+                          {captureBatchMode
+                            ? `Batch mode: snap bills back-to-back (${bulkDrafts.length}/${MAX_BULK_BILLS}) — reads in background 📚`
+                            : 'Fill frame vertically with your hotel folio or receipt 🧾'}
                         </Text>
                       </>
                     ) : (
@@ -1184,7 +1710,7 @@ export const ScannerScreen: React.FC<Props> = ({
                   <Text style={{ fontSize: 34 }}>📷</Text>
                   <Text style={styles.permTitle}>Camera Permission Needed</Text>
                   <Text style={styles.permSub}>
-                    Snap tall hotel folios, restaurant bills, or live boarding passes—or import PDFs & screenshots below without camera!
+                    Snap tall hotel folios, restaurant bills, or live boarding passes—or import PDFs & bulk gallery photos below without camera!
                   </Text>
                   <TouchableOpacity onPress={requestPermission} style={styles.permBtn}>
                     <Text style={styles.permBtnText}>Enable Camera</Text>
@@ -1196,26 +1722,89 @@ export const ScannerScreen: React.FC<Props> = ({
             {/* Primary Live Snap CTA */}
             <TouchableOpacity
               onPress={handleSnapLiveCamera}
-              disabled={processing || (Boolean(permission?.granted) && !cameraReady)}
+              disabled={processing || batchSnapping || (Boolean(permission?.granted) && !cameraReady)}
               activeOpacity={0.9}
             >
               <LinearGradient
                 colors={['#F97316', '#F43F5E']}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
-                style={[styles.snapPrimaryBtn, processing && { opacity: 0.7 }]}
+                style={[styles.snapPrimaryBtn, (processing || batchSnapping) && { opacity: 0.7 }]}
               >
                 <Text style={styles.snapPrimaryText}>
-                  {processing
+                  {batchSnapping
+                    ? '📸 Capturing bill…'
+                    : processing
                     ? '⏳ Scanning…'
                     : appendingPage
                     ? `📸 Snap Page ${scannedPagesCount + 1} & Merge`
+                    : captureBatchMode && cameraMode === 'document'
+                    ? `📸 Snap Bill #${bulkDrafts.length + 1} (Keep Shooting)`
                     : cameraMode === 'document'
                     ? '📸 Snap Receipt / Document'
                     : '📸 Snap Boarding Pass / Confirmation'}
                 </Text>
               </LinearGradient>
             </TouchableOpacity>
+
+            {/* LIVE BATCH QUEUE TRAY (visible as soon as 1+ bill is queued!) */}
+            {bulkDrafts.length > 0 && (
+              <View style={styles.batchTrayCard}>
+                <View style={styles.batchTrayHeader}>
+                  <Text style={styles.batchTrayTitle}>
+                    📚 {bulkDrafts.length} {bulkDrafts.length === 1 ? 'Bill' : 'Bills'} Queued
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setBulkReviewOpen(true);
+                      Haptics.selectionAsync().catch(() => {});
+                    }}
+                    style={styles.batchReviewBtn}
+                    activeOpacity={0.88}
+                  >
+                    <Text style={styles.batchReviewBtnText}>
+                      Review {bulkDrafts.length} →
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.batchThumbStrip}
+                >
+                  {bulkDrafts.map((d) => {
+                    const isReading = d.status === 'queued' || d.status === 'scanning';
+                    const ready = isDraftReadyToSave(d);
+                    return (
+                      <View key={d.id} style={styles.batchThumbWrap}>
+                        <Image source={{ uri: d.sourceUri }} style={styles.batchThumbImg} />
+                        <TouchableOpacity
+                          onPress={() => handleRemoveBulkDraft(d.id)}
+                          style={styles.batchThumbDel}
+                          hitSlop={6}
+                        >
+                          <Text style={styles.batchThumbDelText}>✕</Text>
+                        </TouchableOpacity>
+                        <View
+                          style={[
+                            styles.batchThumbStatus,
+                            isReading
+                              ? styles.batchStatusReading
+                              : ready
+                              ? styles.batchStatusReady
+                              : styles.batchStatusWarn,
+                          ]}
+                        >
+                          <Text style={styles.batchThumbStatusText}>
+                            {isReading ? '⏳' : ready ? '✓' : '!'}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
 
             {processing && (
               <View style={styles.loadingBanner}>
@@ -1244,15 +1833,15 @@ export const ScannerScreen: React.FC<Props> = ({
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  onPress={handlePickScreenshots}
+                  onPress={() => handlePickScreenshots(false)}
                   disabled={processing}
                   style={styles.importTile}
                   activeOpacity={0.85}
                 >
                   <Text style={styles.importEmoji}>🖼️</Text>
-                  <Text style={styles.importLabel}>Screenshots</Text>
+                  <Text style={styles.importLabel}>Gallery / Bulk</Text>
                   <Text style={styles.importSub} numberOfLines={1}>
-                    Pick 1–3 photos
+                    Pick 1–20 bills
                   </Text>
                 </TouchableOpacity>
 
@@ -1274,7 +1863,7 @@ export const ScannerScreen: React.FC<Props> = ({
             {/* Android Share Sheet Pro Tip */}
             <View style={styles.shareTipBox}>
               <Text style={styles.shareTipText}>
-                💡 <Text style={styles.bold}>Fastest trick:</Text> Open any hotel PDF or flight ticket in Gmail, WhatsApp, or Photos and tap <Text style={styles.bold}>Share → Wanderer's Ledger</Text> to auto-fill instantly!
+                💡 <Text style={styles.bold}>Fastest trick:</Text> Select up to <Text style={styles.bold}>20 bill photos</Text> in Gallery/Photos (or open any hotel/flight PDF) and tap <Text style={styles.bold}>Share → Wanderer's Ledger</Text> to auto-fill in bulk!
               </Text>
             </View>
           </>
@@ -2188,6 +2777,64 @@ export const ScannerScreen: React.FC<Props> = ({
           )}
         </View>
       </BottomSheetModal>
+
+      {/* 2-3 IMAGE SMART CHOICE MODAL: SEPARATE BILLS VS. 1 MULTI-PAGE BOOKING */}
+      <BottomSheetModal
+        visible={Boolean(pendingMultiChoice)}
+        title={`📸 ${pendingMultiChoice?.images.length ?? 2} Photos Selected`}
+        onClose={() => setPendingMultiChoice(null)}
+      >
+        <Text style={styles.pasteHint}>
+          Are these separate bills (e.g. food or parking receipts) or multiple screenshots of one booking confirmation?
+        </Text>
+        <View style={styles.multiChoiceStack}>
+          <TouchableOpacity
+            onPress={() => {
+              const choice = pendingMultiChoice;
+              setPendingMultiChoice(null);
+              if (choice) {
+                enqueueBulkImages(choice.images, true);
+              }
+            }}
+            style={[styles.multiChoiceBtn, styles.multiChoicePrimary]}
+            activeOpacity={0.9}
+          >
+            <Text style={styles.multiChoiceTitlePrimary}>
+              🧾 Separate Bills (Recommended)
+            </Text>
+            <Text style={styles.multiChoiceSubPrimary}>
+              Read each photo as its own expense in the Bulk Review Queue
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={async () => {
+              const choice = pendingMultiChoice;
+              setPendingMultiChoice(null);
+              if (!choice) return;
+              setBusy(true, 'Merging screenshots into one booking…');
+              try {
+                await processImageBatch(
+                  choice.images.map((i) => i.uri),
+                  choice.sourceLabel,
+                  false
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+            style={styles.multiChoiceBtn}
+            activeOpacity={0.9}
+          >
+            <Text style={styles.multiChoiceTitle}>
+              📄 Pages of 1 Booking Confirmation
+            </Text>
+            <Text style={styles.multiChoiceSub}>
+              Merge all screenshots into one hotel or flight itinerary
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </BottomSheetModal>
     </View>
   );
 };
@@ -2863,5 +3510,152 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 12,
       fontWeight: '800',
       color: COLORS.coralDark,
+    },
+    batchToggleRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    batchTogglePill: {
+      flex: 1,
+      paddingVertical: 7,
+      paddingHorizontal: 10,
+      borderRadius: 12,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      alignItems: 'center',
+    },
+    batchTogglePillActive: {
+      backgroundColor: COLORS.coralSoft,
+      borderColor: COLORS.coral,
+    },
+    batchToggleText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    batchToggleTextActive: {
+      color: COLORS.coralDark,
+    },
+    batchTrayCard: {
+      backgroundColor: COLORS.card,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+      padding: 12,
+      gap: 10,
+      ...SHADOWS.card,
+    },
+    batchTrayHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    batchTrayTitle: {
+      fontSize: 13,
+      fontWeight: '900',
+      color: COLORS.ink,
+    },
+    batchReviewBtn: {
+      backgroundColor: COLORS.coral,
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 99,
+    },
+    batchReviewBtnText: {
+      fontSize: 12,
+      fontWeight: '900',
+      color: '#FFFFFF',
+    },
+    batchThumbStrip: {
+      gap: 8,
+      paddingVertical: 2,
+    },
+    batchThumbWrap: {
+      width: 56,
+      height: 70,
+      borderRadius: 10,
+      overflow: 'hidden',
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.surfaceMuted,
+    },
+    batchThumbImg: {
+      width: '100%',
+      height: '100%',
+    },
+    batchThumbDel: {
+      position: 'absolute',
+      top: 2,
+      right: 2,
+      width: 18,
+      height: 18,
+      borderRadius: 9,
+      backgroundColor: 'rgba(0,0,0,0.68)',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    batchThumbDelText: {
+      color: '#FFFFFF',
+      fontSize: 10,
+      fontWeight: '900',
+    },
+    batchThumbStatus: {
+      position: 'absolute',
+      left: 3,
+      bottom: 3,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+      borderRadius: 6,
+    },
+    batchStatusReading: {
+      backgroundColor: 'rgba(15,23,42,0.75)',
+    },
+    batchStatusReady: {
+      backgroundColor: COLORS.emerald,
+    },
+    batchStatusWarn: {
+      backgroundColor: COLORS.amber,
+    },
+    batchThumbStatusText: {
+      fontSize: 9,
+      fontWeight: '900',
+      color: '#FFFFFF',
+    },
+    multiChoiceStack: {
+      gap: 10,
+      marginTop: 4,
+    },
+    multiChoiceBtn: {
+      borderRadius: 16,
+      padding: 14,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      gap: 3,
+    },
+    multiChoicePrimary: {
+      backgroundColor: COLORS.coralSoft,
+      borderColor: COLORS.coral,
+    },
+    multiChoiceTitlePrimary: {
+      fontSize: 14,
+      fontWeight: '900',
+      color: COLORS.coralDark,
+    },
+    multiChoiceSubPrimary: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: COLORS.ink,
+    },
+    multiChoiceTitle: {
+      fontSize: 14,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    multiChoiceSub: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: COLORS.inkMuted,
     },
   });

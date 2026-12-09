@@ -244,6 +244,7 @@ interface AppContextValue {
   editStay: (stay: Stay) => void;
   removeStay: (stayId: string) => Promise<void>;
   addExpense: (expense: Expense) => void;
+  addExpensesBatch: (expenses: Expense[]) => void;
   removeExpense: (expenseId: string) => Promise<void>;
   updateSpendItemFxDate: (
     source: 'expense' | 'transport' | 'stay',
@@ -1191,6 +1192,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [refreshAll]
   );
 
+  const addExpensesBatch = useCallback(
+    (expensesList: Expense[]) => {
+      if (expensesList.length === 0) return;
+      for (const expense of expensesList) {
+        insertExpense(expense);
+      }
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
   const removeExpense = useCallback(
     async (expenseId: string) => {
       const { receiptUri } = deleteExpense(expenseId);
@@ -1325,6 +1337,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         editStay,
         removeStay,
         addExpense,
+        addExpensesBatch,
         removeExpense,
         updateSpendItemFxDate,
         addMemory,
