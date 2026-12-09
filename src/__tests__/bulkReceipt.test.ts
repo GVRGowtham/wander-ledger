@@ -295,4 +295,67 @@ Paid UPI`;
       expect(parsed.category).toBe('dining');
     }
   });
+
+  it('v0.9.2: filters stapled thermal-roll SBI ad gibberish to pick Saffron and accurately maps viewfinder cutout to 3:4 camera pixels', () => {
+    const { parseDocumentOcrText, pickReceiptMerchantName } = require('../services/ocrParser');
+    const {
+      computeViewfinderCropRect,
+      getDocumentMaskFrame,
+    } = require('../services/cameraCropUtils');
+
+    // 1. Exact stapled Saffron bill where flipped-back SBI Home Loans ad was read first!
+    const stapledSaffronBill = `Donsedagte SMEyautelakusocaly For detale SMSio B6767 cal 1000 426 90001
+SBI Payments
+Saffron
+Masinagudi ,, TAMIL NADU
+Phone: 6381989059
+Bill No: INV_2551
+Created On:
+06/12/26 05:41 PM
+Bill To : Room No A7
+Item Name Qty Rate Total
+Onion Bajji 1 175 175
+Tea 2 55 110
+Total Items : 2 Total Quantity : 3
+Sub Total : 285
+Total : 285
+Received Amount 285
+Mode of Txn cash`;
+
+    const lines = stapledSaffronBill.split('\n').map((l) => l.trim()).filter(Boolean);
+    expect(pickReceiptMerchantName(lines)).toBe('Saffron');
+
+    const parsed = parseDocumentOcrText(stapledSaffronBill, 'USD');
+    expect(parsed.kind).toBe('receipt');
+    if (parsed.kind === 'receipt') {
+      expect(parsed.merchant).toBe('Saffron');
+      expect(parsed.amount).toBe(285);
+      expect(parsed.currency).toBe('INR');
+      expect(parsed.date).toBe('2026-12-06');
+      expect(parsed.category).toBe('dining');
+    }
+
+    // 2. Viewfinder cutout crop math on a 3000x4000 (3:4) Android sensor inside a 360x420 preview
+    const mask = getDocumentMaskFrame(360, 420);
+    expect(mask.width).toBeGreaterThan(300);
+    expect(mask.height).toBe(420 - 44 - 44);
+
+    const crop = computeViewfinderCropRect({
+      imageWidth: 3000,
+      imageHeight: 4000,
+      viewWidth: 360,
+      viewHeight: 420,
+      frameX: mask.x,
+      frameY: mask.y,
+      frameWidth: mask.width,
+      frameHeight: mask.height,
+      paddingRatio: 0.04,
+    });
+    expect(crop).not.toBeNull();
+    // Sensor is taller than preview (4000 vs 3500 visible) + topInset 44 -> top ~13%+ cropped off!
+    expect(crop!.originY).toBeGreaterThan(450);
+    expect(crop!.originX).toBeGreaterThan(0);
+    expect(crop!.originX + crop!.width).toBeLessThanOrEqual(3000);
+    expect(crop!.originY + crop!.height).toBeLessThanOrEqual(4000);
+  });
 });

@@ -2169,20 +2169,7 @@ export function parseDocumentOcrText(
     return parsed;
   }
 
-  const GENERIC_RECEIPT_HEADER_RX =
-    /^(?:bill|cash\s*bill|tax\s*invoice|invoice|receipt|cash\s*memo|memo|estimate|quotation|token|duplicate|original|customer\s*copy|merchant\s*copy|welcome|gstin|gst\s*no|cin|fssai|thank\s*you|[vu]isit\s*again)\b[:.\s#-]*$/i;
-  const RECEIPT_NOISE_LINE_RX =
-    /^(?:[-=*._\s]+|\d{4}[-/]|(?:ph|phone|tel|mob|mobile|bill\s*no|inv(?:oice)?\s*no|receipt\s*no|gstin|gst\s*no|date|time|in\s*dt|in\s*tm|item\s+qty|iteh\s+qty)[\s.:#-])/i;
-
-  const merchantLine =
-    lines.find(
-      (l) =>
-        /[A-Za-z]{2,}/.test(l) &&
-        !GENERIC_RECEIPT_HEADER_RX.test(l) &&
-        !RECEIPT_NOISE_LINE_RX.test(l)
-    ) ??
-    lines.find((l) => /[A-Za-z]/.test(l) && !/^\d{4}[-/]/.test(l) && !/^receipt$/i.test(l)) ??
-    'Scanned Expense';
+  const merchantLine = pickReceiptMerchantName(lines);
 
   const baseMerchant = toTitleCaseIfUpper(merchantLine);
   const merchant =
@@ -2204,6 +2191,101 @@ export function parseDocumentOcrText(
     imageUri,
   };
   return receipt;
+}
+
+const GENERIC_RECEIPT_HEADER_RX =
+  /^(?:bill|cash\s*bill|tax\s*invoice|invoice|receipt|cash\s*memo|memo|estimate|quotation|token|duplicate|original|customer\s*copy|merchant\s*copy|welcome|gstin|gst\s*no|cin|fssai|thank\s*you|[vu]isit\s*again)\b[:.\s#-]*$/i;
+
+const RECEIPT_NOISE_LINE_RX =
+  /^(?:[-=*._\s]+|\d{4}[-/]|(?:ph|phone|tel|mob|mobile|bill\s*no|bill\s*to|inv(?:oice)?\s*no|receipt\s*no|order\s*no|gstin|gst\s*no|created\s*on|date|time|in\s*dt|in\s*tm|item\s+name|item\s+qty|iteh\s+qty|sub\s*total|total\s*items|received\s*amount|mode\s*of\s*txn)[\s.:#-])/i;
+
+// Bank thermal-roll ads, toll-free promos, and payment-roll margin text
+const RECEIPT_AD_OR_PROMO_RX =
+  /\b(?:sbi\s*payments?|sbi\s*home|home\s*loans?|for\s*detai?l\w*|sms\w*\s+[a-z0-9]{4,}|toll[\s-]*free|call\s*1800|1800[\s-]*\d{3}|helpline|customer\s*care|powered\s*by|visit\s*us|www\.|https?:|t\s*&\s*c\s*apply|cashback|download\s*(?:the\s*)?app|scan\s*(?:to|qr)\s*pay)\b/i;
+
+// Structural receipt anchors that typically appear immediately below the merchant name
+const RECEIPT_HEADER_ANCHOR_RX =
+  /^(?:(?:ph|phone|tel|mob|mobile|bill\s*no|inv(?:oice)?\s*no|receipt\s*no|gstin|gst\s*no|created\s*on|bill\s*to|in\s*dt)[\s.:#-]?)/i;
+
+// Pure state/address lines sitting between merchant name and Phone/Bill No
+const RECEIPT_ADDRESS_ONLY_RX =
+  /\b(?:tamil\s*nadu|karnataka|kerala|maharashtra|telangana|andhra\s*pradesh|himachal\s*pradesh|uttarakhand|rajasthan|gujarat|west\s*bengal|madhya\s*pradesh|uttar\s*pradesh|puducherry|pondicherry|pin\s*code|\d{6})\b/i;
+
+function isLikelyGarbledOcrLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+
+  // Long digit clusters (phone numbers, SMS shortcodes like 56767 / 1000 426 90001)
+  if (/\d{5,}/.test(trimmed)) return true;
+  if ((trimmed.match(/\b\d{4,}\b/g) || []).length >= 2) return true;
+
+  // Overly long fine-print / ad sentences (real merchant titles are compact)
+  if (trimmed.length > 48 && /\d/.test(trimmed)) return true;
+  if (trimmed.length > 62) return true;
+
+  // Sideways/upside-down OCR blob words with weird mid-word case switches (e.g. "SMEyautelakusocaly")
+  const tokens = trimmed.split(/\s+/);
+  for (const tok of tokens) {
+    const lettersOnly = tok.replace(/[^A-Za-z]/g, '');
+    if (lettersOnly.length >= 13 && /^[A-Z]{2,}[a-z]{6,}/.test(lettersOnly)) {
+      return true;
+    }
+    if (lettersOnly.length >= 16 && /[a-z][A-Z]/.test(lettersOnly)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Picks the cleanest merchant name from receipt OCR lines while ignoring flipped-back
+ * thermal-roll ads (e.g. SBI Home Loans fine print), margin stamps ("SBI Payments"),
+ * toll-free numbers, and sideways OCR gibberish.
+ */
+export function pickReceiptMerchantName(lines: string[]): string {
+  const isCleanCandidate = (l: string) =>
+    /[A-Za-z]{2,}/.test(l) &&
+    !GENERIC_RECEIPT_HEADER_RX.test(l) &&
+    !RECEIPT_NOISE_LINE_RX.test(l) &&
+    !RECEIPT_AD_OR_PROMO_RX.test(l) &&
+    !isLikelyGarbledOcrLine(l);
+
+  // 1. Anchor strategy: locate the first structural header line (Phone, Bill No, GSTIN, Created On)
+  // in the top portion of the receipt and look 1-4 lines immediately above it!
+  const searchLimit = Math.min(lines.length, 14);
+  let firstAnchorIdx = -1;
+  for (let i = 1; i < searchLimit; i++) {
+    if (RECEIPT_HEADER_ANCHOR_RX.test(lines[i])) {
+      firstAnchorIdx = i;
+      break;
+    }
+  }
+
+  if (firstAnchorIdx > 0) {
+    const windowStart = Math.max(0, firstAnchorIdx - 4);
+    const windowLines = lines.slice(windowStart, firstAnchorIdx);
+    const nonAddress = windowLines.find(
+      (l) => isCleanCandidate(l) && !RECEIPT_ADDRESS_ONLY_RX.test(l)
+    );
+    if (nonAddress) return nonAddress;
+
+    const anyClean = windowLines.find(isCleanCandidate);
+    if (anyClean) return anyClean;
+  }
+
+  // 2. General fallback: first clean non-promo, non-garbled line anywhere near top
+  const topClean = lines.find(
+    (l) => isCleanCandidate(l) && !RECEIPT_ADDRESS_ONLY_RX.test(l)
+  );
+  if (topClean) return topClean;
+
+  const fallbackClean = lines.find(isCleanCandidate);
+  if (fallbackClean) return fallbackClean;
+
+  return (
+    lines.find((l) => /[A-Za-z]/.test(l) && !/^\d{4}[-/]/.test(l) && !/^receipt$/i.test(l)) ??
+    'Scanned Expense'
+  );
 }
 
 function addDays(isoDate: string, days: number): string {

@@ -42,6 +42,10 @@ import {
   reconcileBatchDrafts,
 } from '../services/bulkReceiptScanner';
 import {
+  cropPhotoToViewfinderFrame,
+  getDocumentMaskFrame,
+} from '../services/cameraCropUtils';
+import {
   copySharedImagesToTempCache,
   PickedImageWithMeta,
   pickMultipleDocumentImagesWithMeta,
@@ -136,6 +140,9 @@ export const ScannerScreen: React.FC<Props> = ({
   const [torchOn, setTorchOn] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [barcodeEnabled, setBarcodeEnabled] = useState(true);
+  const [cameraViewSize, setCameraViewSize] = useState({ width: 340, height: 420 });
+  const cameraViewSizeRef = useRef(cameraViewSize);
+  cameraViewSizeRef.current = cameraViewSize;
 
   const [processing, setProcessing] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
@@ -785,8 +792,13 @@ export const ScannerScreen: React.FC<Props> = ({
           Alert.alert('Capture Failed', 'Could not capture this bill photo. Please try again.');
           return;
         }
+        const croppedUri = await cropPhotoToViewfinderFrame(
+          photo.uri,
+          cameraViewSizeRef.current.width,
+          cameraViewSizeRef.current.height
+        );
         enqueueBulkImages(
-          [{ uri: photo.uri, exifDate: new Date().toISOString().slice(0, 10) }],
+          [{ uri: croppedUri, exifDate: new Date().toISOString().slice(0, 10) }],
           false
         );
       } catch (err) {
@@ -828,7 +840,18 @@ export const ScannerScreen: React.FC<Props> = ({
         Alert.alert('Capture Failed', 'Could not capture a photo from the live camera. Please try again.');
         return;
       }
-      await processImageBatch([photo.uri], 'CAMERA SCAN', appendingPage);
+
+      let finalPhotoUri = photo.uri;
+      if (cameraMode === 'document') {
+        setStatusMessage('Cropping to scan frame…');
+        finalPhotoUri = await cropPhotoToViewfinderFrame(
+          photo.uri,
+          cameraViewSizeRef.current.width,
+          cameraViewSizeRef.current.height
+        );
+      }
+
+      await processImageBatch([finalPhotoUri], 'CAMERA SCAN', appendingPage);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected camera error';
       Alert.alert('Scan Error', `Could not scan from camera: ${msg}`);
@@ -1654,7 +1677,20 @@ export const ScannerScreen: React.FC<Props> = ({
               ]}
             >
               {permission?.granted ? (
-                <View style={styles.camera}>
+                <View
+                  style={styles.camera}
+                  onLayout={(e) => {
+                    const { width, height } = e.nativeEvent.layout;
+                    if (
+                      width > 0 &&
+                      height > 0 &&
+                      (Math.abs(width - cameraViewSize.width) > 1 ||
+                        Math.abs(height - cameraViewSize.height) > 1)
+                    ) {
+                      setCameraViewSize({ width, height });
+                    }
+                  }}
+                >
                   <CameraView
                     ref={cameraRef}
                     style={StyleSheet.absoluteFill}
@@ -1685,25 +1721,91 @@ export const ScannerScreen: React.FC<Props> = ({
                   </TouchableOpacity>
 
                   {/* Mode-Specific Guide Overlay */}
-                  <View style={styles.reticleWrap} pointerEvents="none">
-                    {cameraMode === 'document' ? (
-                      <>
-                        <View style={styles.docFrame} />
-                        <Text style={styles.reticleHint}>
-                          {captureBatchMode
-                            ? `Batch mode: snap bills back-to-back (${bulkDrafts.length}/${MAX_BULK_BILLS}) — reads in background 📚`
-                            : 'Fill frame vertically with your hotel folio or receipt 🧾'}
-                        </Text>
-                      </>
-                    ) : (
-                      <>
-                        <View style={styles.reticle} />
-                        <Text style={styles.reticleHint}>
-                          Point at boarding pass barcode — auto-scans live ✈️
-                        </Text>
-                      </>
-                    )}
-                  </View>
+                  {cameraMode === 'document' ? (() => {
+                    const mask = getDocumentMaskFrame(
+                      cameraViewSize.width,
+                      cameraViewSize.height
+                    );
+                    return (
+                      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                        {/* Top semi-opaque mask */}
+                        <View
+                          style={[
+                            styles.maskBand,
+                            { top: 0, left: 0, right: 0, height: mask.topInset },
+                          ]}
+                        />
+                        {/* Left semi-opaque mask */}
+                        <View
+                          style={[
+                            styles.maskBand,
+                            {
+                              top: mask.topInset,
+                              left: 0,
+                              width: mask.sideInset,
+                              height: mask.height,
+                            },
+                          ]}
+                        />
+                        {/* Right semi-opaque mask */}
+                        <View
+                          style={[
+                            styles.maskBand,
+                            {
+                              top: mask.topInset,
+                              right: 0,
+                              width: mask.sideInset,
+                              height: mask.height,
+                            },
+                          ]}
+                        />
+                        {/* Bottom semi-opaque mask with framing hint */}
+                        <View
+                          style={[
+                            styles.maskBand,
+                            styles.maskBottomBand,
+                            {
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              height: mask.bottomInset,
+                            },
+                          ]}
+                        >
+                          <Text style={styles.maskHintText} numberOfLines={1}>
+                            {captureBatchMode
+                              ? `Batch (${bulkDrafts.length}/${MAX_BULK_BILLS}) · Only inside bright box is scanned 📚`
+                              : 'Keep bill inside bright box — outside is ignored 🧾'}
+                          </Text>
+                        </View>
+
+                        {/* Bright Cutout Frame + Corner Brackets */}
+                        <View
+                          style={[
+                            styles.docCutoutFrame,
+                            {
+                              top: mask.y,
+                              left: mask.x,
+                              width: mask.width,
+                              height: mask.height,
+                            },
+                          ]}
+                        >
+                          <View style={[styles.cornerBracket, styles.cornerTL]} />
+                          <View style={[styles.cornerBracket, styles.cornerTR]} />
+                          <View style={[styles.cornerBracket, styles.cornerBL]} />
+                          <View style={[styles.cornerBracket, styles.cornerBR]} />
+                        </View>
+                      </View>
+                    );
+                  })() : (
+                    <View style={styles.reticleWrap} pointerEvents="none">
+                      <View style={styles.reticle} />
+                      <Text style={styles.reticleHint}>
+                        Point at boarding pass barcode — auto-scans live ✈️
+                      </Text>
+                    </View>
+                  )}
                 </View>
               ) : (
                 <View style={styles.permBox}>
@@ -3087,12 +3189,12 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       backgroundColor: '#1C1917',
       ...SHADOWS.card,
     },
-    cameraCardTall: { height: 390 },
+    cameraCardTall: { height: 420 },
     cameraCardWide: { height: 248 },
     camera: { flex: 1, position: 'relative' },
     torchBtn: {
       position: 'absolute',
-      top: 12,
+      top: 8,
       right: 12,
       zIndex: 4,
       backgroundColor: 'rgba(15,23,42,0.68)',
@@ -3107,6 +3209,65 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderColor: '#FDE68A',
     },
     torchText: { fontSize: 11, fontWeight: '800', color: '#FFFFFF' },
+
+    maskBand: {
+      position: 'absolute',
+      backgroundColor: 'rgba(0, 0, 0, 0.56)',
+    },
+    maskBottomBand: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 14,
+    },
+    maskHintText: {
+      color: '#FFFFFF',
+      fontSize: 11,
+      fontWeight: '800',
+      textAlign: 'center',
+      letterSpacing: 0.1,
+    },
+    docCutoutFrame: {
+      position: 'absolute',
+      borderWidth: 1.5,
+      borderColor: 'rgba(255, 255, 255, 0.78)',
+      borderStyle: 'dashed',
+      borderRadius: 12,
+      backgroundColor: 'transparent',
+    },
+    cornerBracket: {
+      position: 'absolute',
+      width: 22,
+      height: 22,
+      borderColor: '#F97316',
+    },
+    cornerTL: {
+      top: -2,
+      left: -2,
+      borderTopWidth: 3.5,
+      borderLeftWidth: 3.5,
+      borderTopLeftRadius: 10,
+    },
+    cornerTR: {
+      top: -2,
+      right: -2,
+      borderTopWidth: 3.5,
+      borderRightWidth: 3.5,
+      borderTopRightRadius: 10,
+    },
+    cornerBL: {
+      bottom: -2,
+      left: -2,
+      borderBottomWidth: 3.5,
+      borderLeftWidth: 3.5,
+      borderBottomLeftRadius: 10,
+    },
+    cornerBR: {
+      bottom: -2,
+      right: -2,
+      borderBottomWidth: 3.5,
+      borderRightWidth: 3.5,
+      borderBottomRightRadius: 10,
+    },
 
     reticleWrap: {
       position: 'absolute',
