@@ -85,14 +85,28 @@ const CURRENCY_PATTERNS: Array<{ regex: RegExp; code: string }> = [
   { regex: /\bCNY(?=\b|\d)/i, code: 'CNY' },
   { regex: /\bZAR(?=\b|\d)/i, code: 'ZAR' },
   { regex: /\bBRL(?=\b|\d)|R\$\s*\d/i, code: 'BRL' },
-  { regex: /(?:(?<![A-Z])\$\s*\d|\bUSD(?=\b|\d))/i, code: 'USD' },
+  { regex: /\bUSD(?=\b|\d)/i, code: 'USD' },
 ];
 
-// Unambiguous domestic tax/billing identifiers when thermal receipts omit currency symbols
+// Unambiguous domestic tax, payment, or regional identifiers when thermal receipts omit currency symbols
 const DOMESTIC_BILLING_CURRENCY_CUES: Array<{ regex: RegExp; code: string }> = [
-  { regex: /\b(?:GSTIN|CGST|SGST|IGST|UTGST)\b/i, code: 'INR' },
+  {
+    regex:
+      /\b(?:GSTIN|CGST|SGST|IGST|UTGST|FSSAI|SBI\s+PAYMENTS|BHARATPE|PHONEPE|PAYTM|NPCI|BHIM|UPI)\b/i,
+    code: 'INR',
+  },
+  {
+    regex:
+      /\b(?:TAMIL\s*NADU|KARNATAKA|KERALA|MAHARASHTRA|TELANGANA|ANDHRA\s*PRADESH|HIMACHAL\s*PRADESH|UTTARAKHAND|RAJASTHAN|GUJARAT|WEST\s*BENGAL|MADHYA\s*PRADESH|UTTAR\s*PRADESH|PUDUCHERRY|PONDICHERRY|SIKKIM|MEGHALAYA|ASSAM|LADAKH|CHANDIGARH|NEW\s+DELHI)\b/i,
+    code: 'INR',
+  },
   { regex: /\b(?:NIP\s*[:#]?\s*\d{3}[\s-]?\d{3}|\bPARAGON\s+FISKALNY\b|\bSUMA\s+PLN\b)/i, code: 'PLN' },
 ];
+
+// Bare "$" (without country prefix like S$/A$/C$/R$) is checked AFTER domestic billing cues
+// so an OCR "S -> $" misread on Indian thermal paper (e.g. "SBI Payments" overlapping a price)
+// cannot override unambiguous Indian state/tax/payment identifiers.
+const BARE_DOLLAR_RX = /(?<![A-Z])\$\s*\d/;
 
 export function detectCurrencyWithConfidence(text: string): {
   currency: string | null;
@@ -117,6 +131,9 @@ export function detectCurrencyWithConfidence(text: string): {
     if (cue.regex.test(cleaned)) {
       return { currency: cue.code, confident: true };
     }
+  }
+  if (BARE_DOLLAR_RX.test(cleaned)) {
+    return { currency: 'USD', confident: true };
   }
   return { currency: null, confident: false };
 }

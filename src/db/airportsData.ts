@@ -545,17 +545,29 @@ export function inferDestinationVibe(destinationText: string): {
   if (/(kyoto|tokyo|osaka|japan|fuji|sapporo)/.test(q)) {
     return { vibe: 'japan', flag: '🇯🇵', country: 'Japan', countryCode: 'JP', lat: 35.6762, lng: 139.6503 };
   }
-  if (/(swiss|alps|zurich|nepal|banff|aspen|iceland|mountain|snow|ski)/.test(q)) {
+  if (/(swiss|alps|zurich)/.test(q)) {
     return { vibe: 'alpine', flag: '🇨🇭', country: 'Switzerland', countryCode: 'CH', lat: 46.8182, lng: 8.2275 };
   }
-  if (/(bali|goa|maldives|hawaii|phuket|beach|island|cancun|tropical)/.test(q)) {
-    return { vibe: 'tropical', flag: '🏝️', country: 'Tropical Escape', countryCode: 'ID', lat: -8.4095, lng: 115.1889 };
+  if (/(nepal|banff|aspen|iceland|mountain|snow|ski)/.test(q)) {
+    return { vibe: 'alpine', flag: '🏔️', country: destinationText || 'Alpine Escape', countryCode: '', lat: 0, lng: 0 };
   }
-  if (/(dubai|jaipur|morocco|egypt|desert|doha|india|jordan)/.test(q)) {
-    return { vibe: 'desert', flag: '🐪', country: 'Desert Journey', countryCode: 'AE', lat: 25.2048, lng: 55.2708 };
+  if (/(goa|kerala|andaman|lakshadweep|pondicherry|puducherry)/.test(q)) {
+    return { vibe: 'tropical', flag: '🇮🇳', country: 'India', countryCode: 'IN', lat: 15.2993, lng: 74.124 };
+  }
+  if (/(bali|maldives|hawaii|phuket|beach|island|cancun|tropical)/.test(q)) {
+    return { vibe: 'tropical', flag: '🏝️', country: destinationText || 'Tropical Escape', countryCode: '', lat: 0, lng: 0 };
+  }
+  if (/(jaipur|india|coorg|kodagu|masinagudi|ooty|munnar|ladakh|manali|shimla|udaipur|mysore|mysuru|varanasi|rishikesh|hampi|wayanad|chikmagalur|kodaikanal|darjeeling|gangtok|shillong)/.test(q)) {
+    return { vibe: 'desert', flag: '🇮🇳', country: 'India', countryCode: 'IN', lat: 20.5937, lng: 78.9629 };
+  }
+  if (/(dubai|doha)/.test(q)) {
+    return { vibe: 'desert', flag: '🇦🇪', country: 'United Arab Emirates', countryCode: 'AE', lat: 25.2048, lng: 55.2708 };
+  }
+  if (/(morocco|egypt|desert|jordan)/.test(q)) {
+    return { vibe: 'desert', flag: '🐪', country: destinationText || 'Desert Journey', countryCode: '', lat: 0, lng: 0 };
   }
   if (/(italy|rome|amalfi|lisbon|portugal|greece|santorini|spain|barcelona|coast)/.test(q)) {
-    return { vibe: 'coastal', flag: '🇮🇹', country: 'Italy', countryCode: 'IT', lat: 41.9028, lng: 12.4964 };
+    return { vibe: 'coastal', flag: '🌊', country: destinationText || 'Coastal Escape', countryCode: '', lat: 0, lng: 0 };
   }
-  return { vibe: 'city', flag: '🌍', country: destinationText || 'World Adventure', countryCode: 'US', lat: 40.7128, lng: -74.006 };
+  return { vibe: 'city', flag: '🌍', country: destinationText || 'World Adventure', countryCode: '', lat: 0, lng: 0 };
 }

@@ -228,4 +228,71 @@ Total 630.00`,
     expect(summary.selectedCount).toBe(2);
     expect(summary.selectedTotalHome).toBe(450);
   });
+
+  it('v0.9.1: detects INR on Masinagudi Tamil Nadu bill (even with stray $ glitch) and falls back to trip.homeCurrency when country is unknown', () => {
+    const { inferDestinationVibe } = require('../db/airportsData');
+    const { resolveTripCurrencies } = require('../services/currencyDirectory');
+    const { detectCurrencyWithConfidence, parseDocumentOcrText } = require('../services/ocrParser');
+
+    // 1. Unknown destination never defaults to US
+    const unknownDest = inferDestinationVibe('Secret Valley Retreat');
+    expect(unknownDest.countryCode).toBe('');
+
+    // 2. Legacy trip saved with old 🌍 / 'US' placeholder falls back to trip.homeCurrency ('INR')!
+    const legacyRoadTrip: Trip = {
+      ...makeTrip('trip_legacy_masinagudi', 'Masinagudi Getaway', '2026-12-05', '2026-12-07'),
+      destinationCity: 'Masinagudi',
+      destinationCountry: 'Masinagudi',
+      countryCode: 'US',
+      flagEmoji: '🌍',
+      homeCurrency: 'INR',
+    };
+    expect(resolveTripCurrencies(legacyRoadTrip, [], [], [])).toEqual(['INR']);
+
+    // 3. Genuine US trip still resolves ['USD']
+    const realUsTrip: Trip = {
+      ...makeTrip('trip_nyc', 'NYC Trip', '2026-12-05', '2026-12-07'),
+      destinationCity: 'New York',
+      destinationCountry: 'United States',
+      countryCode: 'US',
+      flagEmoji: '🇺🇸',
+      homeCurrency: 'INR',
+    };
+    expect(resolveTripCurrencies(realUsTrip, [], [], [])).toEqual(['USD']);
+
+    // 4. Exact Masinagudi Saffron bill (even if SBI overlapping "160" creates a "$160" OCR glitch!)
+    const masinagudiBill = `Saffron
+Masinagudi ,, TAMIL NADU
+Phone: 6381989059
+Bill No: INV_2547
+Created On:
+06/12/26 02:21 PM
+Bill To : Room No A7
+Item Name Qty Rate Total
+Gobi manchurian 1 310 310
+Lemon juice 2 80 $160
+Paneer Fried Rice 1 440 440
+Veg Pulao 1 320 320
+Total Items : 4 Total Quantity : 5
+Sub Total : 1230
+Total : 1230
+Received Amount 1230
+Mode of Txn cash
+SBI Payments
+Paid UPI`;
+
+    expect(detectCurrencyWithConfidence(masinagudiBill)).toEqual({
+      currency: 'INR',
+      confident: true,
+    });
+
+    const parsed = parseDocumentOcrText(masinagudiBill, 'USD');
+    expect(parsed.kind).toBe('receipt');
+    if (parsed.kind === 'receipt') {
+      expect(parsed.currency).toBe('INR');
+      expect(parsed.amount).toBe(1230);
+      expect(parsed.date).toBe('2026-12-06');
+      expect(parsed.category).toBe('dining');
+    }
+  });
 });

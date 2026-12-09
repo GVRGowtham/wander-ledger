@@ -105,9 +105,18 @@ export function getCurrenciesForCountries(countryCodes: string[]): string[] {
   return out;
 }
 
+function isLegacyUnknownUsPlaceholder(trip: Trip): boolean {
+  if ((trip.countryCode || '').trim().toUpperCase() !== 'US') return false;
+  if (trip.flagEmoji !== '🌍') return false;
+  const countryText = `${trip.destinationCountry || ''} ${trip.destinationCity || ''}`.toLowerCase();
+  return !/\b(?:usa|u\.s\.a\.?|united states|america)\b/.test(countryText);
+}
+
 /**
  * Returns the distinct local currencies spanned by a trip (e.g. ['INR'] for Mysore,
  * ['EUR', 'PLN', 'CHF'] for a multi-country Europe trip).
+ * Whenever the trip's country is unknown/unsure (including legacy trips stamped with the old
+ * 🌍 / 'US' placeholder), falls back to the trip's own `homeCurrency` reference instead of 'USD'.
  */
 export function resolveTripCurrencies(
   trip: Trip | undefined | null,
@@ -121,26 +130,34 @@ export function resolveTripCurrencies(
   const currencies = getCurrenciesForCountries(visitedCodes);
   if (currencies.length > 0) return currencies;
 
-  // Fallback to trip-level countryCode when no flights/stops have been logged yet
-  const fromTrip = getCurrencyForCountry(trip.countryCode);
-  return fromTrip ? [fromTrip] : [];
+  // Fallback to trip-level countryCode when no flights/stops have been logged yet,
+  // ignoring the legacy unknown-destination placeholder (flagEmoji: '🌍', countryCode: 'US').
+  if (!isLegacyUnknownUsPlaceholder(trip)) {
+    const fromTrip = getCurrencyForCountry(trip.countryCode);
+    if (fromTrip) return [fromTrip];
+  }
+
+  // Country is unsure/unknown -> use the trip's explicit currency reference (e.g. INR)
+  const tripHome = (trip.homeCurrency || '').trim().toUpperCase();
+  return tripHome.length === 3 ? [tripHome] : [];
 }
 
 /**
  * Resolves the smart default currency for a scanned document:
  * 1. If OCR detected a currency with high confidence -> use it.
- * 2. Else if the assigned trip has exactly 1 destination currency -> use that trip's currency.
+ * 2. Else if the assigned trip has exactly 1 destination/reference currency -> use it.
  * 3. Else if the assigned trip spans 2+ currencies (multi-currency trip) -> return ''
  *    and flag `needsManualPick: true` so the user taps the right currency instead of guessing.
- * 4. Else (no trip country resolved yet) -> fall back to homeCurrency.
+ * 4. Else -> fall back to `tripHomeCurrency` (if known), then `homeCurrency`.
  */
 export function resolveSmartScanCurrency(params: {
   ocrCurrency: string | null;
   ocrConfident: boolean;
   tripCurrencies: string[];
   homeCurrency: string;
+  tripHomeCurrency?: string;
 }): { currency: string; needsManualPick: boolean } {
-  const { ocrCurrency, ocrConfident, tripCurrencies, homeCurrency } = params;
+  const { ocrCurrency, ocrConfident, tripCurrencies, homeCurrency, tripHomeCurrency } = params;
   if (ocrConfident && ocrCurrency && ocrCurrency.trim().length === 3) {
     return { currency: ocrCurrency.trim().toUpperCase(), needsManualPick: false };
   }
@@ -150,7 +167,11 @@ export function resolveSmartScanCurrency(params: {
   if (tripCurrencies.length > 1) {
     return { currency: '', needsManualPick: true };
   }
-  return { currency: (homeCurrency || 'USD').toUpperCase(), needsManualPick: false };
+  const fallback =
+    (tripHomeCurrency || '').trim().length === 3
+      ? tripHomeCurrency!.trim().toUpperCase()
+      : (homeCurrency || 'USD').toUpperCase();
+  return { currency: fallback, needsManualPick: false };
 }
 
 /**
