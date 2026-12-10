@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   ScrollView,
   StyleSheet,
   Text,
@@ -120,11 +123,15 @@ export const AskLedgerModal: React.FC<Props> = ({
   const [autoNarrate, setAutoNarrate] = useState(true);
   const [expandedBillsByMsg, setExpandedBillsByMsg] = useState<Record<string, boolean>>({});
   const [lightboxItem, setLightboxItem] = useState<ReceiptLightboxItem | null>(null);
+  const [showJumpDown, setShowJumpDown] = useState(false);
 
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const activeReqIdRef = useRef(0);
   const consumedInitialRef = useRef<string>('');
+  const userScrolledRef = useRef(false);
+  const pendingAnchorMsgIdRef = useRef<string | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const scopedTrip = useMemo(
     () => (scopedTripId ? trips.find((t) => t.id === scopedTripId) : undefined),
@@ -165,11 +172,40 @@ export const AskLedgerModal: React.FC<Props> = ({
     [dataset, scopeToTrip, scopedTripId]
   );
 
-  const scrollToBottom = useCallback(() => {
-    setTimeout(() => {
-      scrollRef.current?.scrollToEnd({ animated: true });
-    }, 80);
+  const cancelPendingAutoScroll = useCallback(() => {
+    pendingAnchorMsgIdRef.current = null;
+    if (scrollTimerRef.current) {
+      clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+    }
   }, []);
+
+  const handleScrollBeginDrag = useCallback(() => {
+    userScrolledRef.current = true;
+    cancelPendingAutoScroll();
+  }, [cancelPendingAutoScroll]);
+
+  const handleScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      const distFromBottom =
+        contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      const isFarUp = distFromBottom > 220;
+      setShowJumpDown((prev) => (prev === isFarUp ? prev : isFarUp));
+    },
+    []
+  );
+
+  const handleJumpToBottom = useCallback(() => {
+    cancelPendingAutoScroll();
+    userScrolledRef.current = false;
+    scrollRef.current?.scrollToEnd({ animated: true });
+    setShowJumpDown(false);
+  }, [cancelPendingAutoScroll]);
+
+  useEffect(() => {
+    return () => cancelPendingAutoScroll();
+  }, [cancelPendingAutoScroll]);
 
   // Load session bucket whenever modal opens or scope switches
   useEffect(() => {
@@ -182,6 +218,7 @@ export const AskLedgerModal: React.FC<Props> = ({
       setMessages([]);
       setConvContext(EMPTY_CONVERSATION_CONTEXT);
     }
+    setShowJumpDown(false);
   }, [visible, sessionKey]);
 
   // Persist session bucket in memory on change
@@ -194,6 +231,7 @@ export const AskLedgerModal: React.FC<Props> = ({
   useEffect(() => {
     if (!visible) {
       consumedInitialRef.current = '';
+      cancelPendingAutoScroll();
       return;
     }
     setScopeToTrip(Boolean(scopedTripId));
@@ -206,7 +244,7 @@ export const AskLedgerModal: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [visible, scopedTripId]);
+  }, [visible, scopedTripId, cancelPendingAutoScroll]);
 
   const sendMessage = useCallback(
     async (
@@ -217,7 +255,10 @@ export const AskLedgerModal: React.FC<Props> = ({
       if (!clean) return;
 
       Haptics.selectionAsync().catch(() => {});
+      Keyboard.dismiss();
       setInputText('');
+      cancelPendingAutoScroll();
+      userScrolledRef.current = false;
 
       const reqId = ++activeReqIdRef.current;
       const effectiveScopedTripId =
@@ -229,6 +270,8 @@ export const AskLedgerModal: React.FC<Props> = ({
 
       const userMsgId = `u_${Date.now()}_${reqId}`;
       const assistantMsgId = `a_${Date.now()}_${reqId}`;
+      // Anchor viewport ONCE to the newly sent user bubble (shows question + top of answer without ever fighting user scroll)
+      pendingAnchorMsgIdRef.current = userMsgId;
 
       const recentTurns: RecentChatTurn[] = messages.slice(-4).map((m) => ({
         role: m.role,
@@ -280,7 +323,6 @@ export const AskLedgerModal: React.FC<Props> = ({
         };
 
         setMessages((prev) => [...prev, userBubble, assistantBubble]);
-        scrollToBottom();
 
         if (shouldAutoNarrate) {
           const reply = await generateConversationalReplyWithOnDeviceAi(
@@ -296,7 +338,6 @@ export const AskLedgerModal: React.FC<Props> = ({
                 : m
             )
           );
-          scrollToBottom();
         }
         return;
       }
@@ -311,7 +352,6 @@ export const AskLedgerModal: React.FC<Props> = ({
         aiReplyLoading: true,
       };
       setMessages((prev) => [...prev, userBubble, placeholderBubble]);
-      scrollToBottom();
 
       // Stage 1: Gemini Nano NLU with deterministic fallback
       let nanoPlan = null;
@@ -377,9 +417,8 @@ export const AskLedgerModal: React.FC<Props> = ({
             : m
         )
       );
-      scrollToBottom();
 
-      // Stage 3: Auto-narrate grounded conversational reply
+      // Stage 3: Auto-narrate grounded conversational reply (updates in place without yanking scroll)
       if (willNarrate) {
         const reply = await generateConversationalReplyWithOnDeviceAi(
           clean,
@@ -394,18 +433,17 @@ export const AskLedgerModal: React.FC<Props> = ({
               : m
           )
         );
-        scrollToBottom();
       }
     },
     [
       aiStatus,
       autoNarrate,
+      cancelPendingAutoScroll,
       convContext,
       dataset,
       messages,
       scopeToTrip,
       scopedTripId,
-      scrollToBottom,
     ]
   );
 
@@ -581,6 +619,11 @@ export const AskLedgerModal: React.FC<Props> = ({
           style={{ flex: 1 }}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          nestedScrollEnabled
+          onScrollBeginDrag={handleScrollBeginDrag}
+          onScroll={handleScroll}
+          scrollEventThrottle={32}
           showsVerticalScrollIndicator={false}
         >
           {messages.length === 0 ? (
@@ -621,7 +664,31 @@ export const AskLedgerModal: React.FC<Props> = ({
               {messages.map((msg) => {
                 if (msg.role === 'user') {
                   return (
-                    <View key={msg.id} style={styles.userRow}>
+                    <View
+                      key={msg.id}
+                      style={styles.userRow}
+                      onLayout={(e) => {
+                        if (
+                          pendingAnchorMsgIdRef.current === msg.id &&
+                          !userScrolledRef.current
+                        ) {
+                          const targetY = Math.max(0, e.nativeEvent.layout.y - 8);
+                          pendingAnchorMsgIdRef.current = null;
+                          if (scrollTimerRef.current) {
+                            clearTimeout(scrollTimerRef.current);
+                          }
+                          scrollTimerRef.current = setTimeout(() => {
+                            scrollTimerRef.current = null;
+                            if (!userScrolledRef.current) {
+                              scrollRef.current?.scrollTo({
+                                y: targetY,
+                                animated: true,
+                              });
+                            }
+                          }, 60);
+                        }
+                      }}
+                    >
                       <LinearGradient
                         colors={['#F97316', '#F43F5E']}
                         start={{ x: 0, y: 0 }}
@@ -1100,6 +1167,19 @@ export const AskLedgerModal: React.FC<Props> = ({
             </View>
           )}
         </ScrollView>
+
+        {/* Optional floating Jump-to-Latest pill when scrolled up */}
+        {showJumpDown && messages.length > 0 && (
+          <View style={styles.jumpDownWrap} pointerEvents="box-none">
+            <TouchableOpacity
+              onPress={handleJumpToBottom}
+              style={styles.jumpDownBtn}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.jumpDownText}>↓ Latest</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Pinned Bottom Chat Composer */}
         <View style={styles.composerBar}>
@@ -1586,6 +1666,24 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 12,
       fontWeight: '800',
       color: COLORS.indigo,
+    },
+    jumpDownWrap: {
+      alignItems: 'center',
+      paddingBottom: 6,
+    },
+    jumpDownBtn: {
+      paddingHorizontal: 13,
+      paddingVertical: 6,
+      borderRadius: 99,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      ...SHADOWS.card,
+    },
+    jumpDownText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.ink,
     },
     composerBar: {
       paddingHorizontal: 14,
