@@ -27,6 +27,10 @@ export interface ReceiptLightboxItem {
 interface Props {
   item: ReceiptLightboxItem | null;
   onClose: () => void;
+  /** Optional 1-tap rotate 90° CW & re-OCR handler (used in receipt scan previews). */
+  onRotate90?: () => void | Promise<void>;
+  /** True while image rotation or re-OCR is running for this receipt. */
+  rotating?: boolean;
 }
 
 const MIN_ZOOM = 1;
@@ -58,9 +62,14 @@ function getTouchXY(touch: {
  * Full-screen dark lightbox for inspecting uploaded receipts & bills in full resolution.
  * Uses direct multi-touch tracking (onTouchStart/Move/End) for reliable Android Fabric
  * 2-finger pinch-to-zoom, simultaneous 2-finger pan, double-tap zoom, 1-finger pan when zoomed,
- * one-handed +/- zoom controls, optional OCR text sheet, and 1-tap share.
+ * one-handed +/- zoom controls, optional OCR text sheet, optional 90° rotate & re-scan, and 1-tap share.
  */
-export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
+export const ReceiptLightboxModal: React.FC<Props> = ({
+  item,
+  onClose,
+  onRotate90,
+  rotating = false,
+}) => {
   const insets = useSafeAreaInsets();
   const [stageSize, setStageSize] = useState(() => {
     const win = Dimensions.get('window');
@@ -399,18 +408,43 @@ export const ReceiptLightboxModal: React.FC<Props> = ({ item, onClose }) => {
             ]}
           >
             <Image
+              key={item.receiptUri}
               source={{ uri: item.receiptUri }}
               style={styles.fullImage}
               resizeMode="contain"
             />
           </Animated.View>
 
-          {!isZoomed && !showOcrText && (
+          {!isZoomed && !showOcrText && !onRotate90 && (
             <View pointerEvents="none" style={styles.hintPill}>
               <Text style={styles.hintText}>Pinch or double-tap to zoom</Text>
             </View>
           )}
         </View>
+
+        {/* Optional 1-tap Rotate 90° & Re-scan bar for sideways gallery/shared receipts */}
+        {onRotate90 && !showOcrText ? (
+          <View style={styles.rotateBar}>
+            <TouchableOpacity
+              onPress={() => {
+                if (!rotating) onRotate90();
+              }}
+              disabled={rotating}
+              style={[styles.rotateBtn, rotating && styles.rotateBtnBusy]}
+              activeOpacity={0.85}
+              accessibilityLabel="Rotate receipt 90 degrees and re-scan"
+            >
+              {rotating ? (
+                <>
+                  <ActivityIndicator size="small" color="#FDBA74" />
+                  <Text style={styles.rotateBtnText}>Rotating &amp; re-scanning…</Text>
+                </>
+              ) : (
+                <Text style={styles.rotateBtnText}>↻ Rotate 90° &amp; Re-scan</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         {/* Optional Collapsible OCR Text Overlay */}
         {showOcrText && item.receiptRawText ? (
@@ -563,6 +597,30 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#CBD5E1',
+  },
+  rotateBar: {
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+  },
+  rotateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(249, 115, 22, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 146, 60, 0.45)',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 99,
+  },
+  rotateBtnBusy: {
+    opacity: 0.8,
+  },
+  rotateBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#FED7AA',
   },
   ocrPanel: {
     maxHeight: 200,

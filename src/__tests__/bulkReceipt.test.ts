@@ -423,4 +423,32 @@ Mode of Txn cash`;
     expect(sidewaysFullReceipt).toContain('Saffron');
     expect(sidewaysFullReceipt).toContain('Total : 1045');
   });
+
+  it('v0.9.4: locks Android expo-camera capture rotation to live preview display and provides safe rotateImage90Clockwise helper', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const { rotateImage90Clockwise } = require('../services/cameraCropUtils');
+
+    // 1. Verify postinstall patch is applied to ExpoCameraView.kt so flat-table scans stay portrait
+    const expoCameraPath = path.resolve(
+      'node_modules',
+      'expo-camera',
+      'android',
+      'src',
+      'main',
+      'java',
+      'expo',
+      'modules',
+      'camera',
+      'ExpoCameraView.kt'
+    );
+    const kt = fs.readFileSync(expoCameraPath, 'utf8');
+    expect(kt).toContain('[wander-ledger] lock capture targetRotation to live preview display');
+    expect(kt).toContain('imageCaptureUseCase?.targetRotation = previewView.display?.rotation ?: Surface.ROTATION_0');
+    expect(kt).toContain('.setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)');
+
+    // 2. rotateImage90Clockwise gracefully returns sourceUri in non-native Node/Jest runtime
+    const fallback = await rotateImage90Clockwise('file:///tmp/sideways-bill.jpg');
+    expect(fallback).toBe('file:///tmp/sideways-bill.jpg');
+  });
 });

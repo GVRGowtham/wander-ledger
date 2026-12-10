@@ -44,6 +44,7 @@ import {
 import {
   cropPhotoToViewfinderFrame,
   getDocumentMaskFrame,
+  rotateImage90Clockwise,
 } from '../services/cameraCropUtils';
 import {
   copySharedImagesToTempCache,
@@ -183,6 +184,7 @@ export const ScannerScreen: React.FC<Props> = ({
   const [appliedBatchCategory, setAppliedBatchCategory] = useState<ExpenseCategory | 'auto'>('auto');
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkSaveProgress, setBulkSaveProgress] = useState('');
+  const [rotatingBulkDraftId, setRotatingBulkDraftId] = useState<string | null>(null);
   const [pendingMultiChoice, setPendingMultiChoice] = useState<{
     images: PickedImageWithMeta[];
     sourceLabel: string;
@@ -374,11 +376,16 @@ export const ScannerScreen: React.FC<Props> = ({
         const nextDraft = bulkDraftsRef.current.find((d) => d.status === 'queued');
         if (!nextDraft) break;
 
+        const scannedUri = nextDraft.sourceUri;
         setBulkDrafts((prev) =>
-          prev.map((d) => (d.id === nextDraft.id ? { ...d, status: 'scanning' } : d))
+          prev.map((d) =>
+            d.id === nextDraft.id && d.sourceUri === scannedUri
+              ? { ...d, status: 'scanning' }
+              : d
+          )
         );
 
-        const ocr = await recognizeTextWithDiagnostics(nextDraft.sourceUri);
+        const ocr = await recognizeTextWithDiagnostics(scannedUri);
         if (unmountedRef.current) break;
 
         const currentTripId = bulkTripIdRef.current;
@@ -387,7 +394,7 @@ export const ScannerScreen: React.FC<Props> = ({
 
         setBulkDrafts((prev) => {
           const withParsed = prev.map((d) => {
-            if (d.id !== nextDraft.id) return d;
+            if (d.id !== nextDraft.id || d.sourceUri !== scannedUri) return d;
             const parsedDraft = applyOcrToBulkDraft(d, ocr.text ?? '', {
               tripCurrencies: tripCurr,
               homeCurrency,
@@ -536,6 +543,51 @@ export const ScannerScreen: React.FC<Props> = ({
         homeCurrency,
       });
     });
+  };
+
+  const handleRotateBulkDraft = async (id: string) => {
+    const target = bulkDraftsRef.current.find((d) => d.id === id);
+    if (!target || rotatingBulkDraftId) return;
+    setRotatingBulkDraftId(id);
+    try {
+      const rotatedUri = await rotateImage90Clockwise(target.sourceUri, 90);
+      if (unmountedRef.current) return;
+      setBulkDrafts((prev) =>
+        prev.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                sourceUri: rotatedUri,
+                status: 'queued',
+                rawOcrText: undefined,
+                ocrError: undefined,
+              }
+            : d
+        )
+      );
+      setTimeout(() => {
+        drainBulkOcrQueue();
+      }, 30);
+    } finally {
+      if (!unmountedRef.current) {
+        setRotatingBulkDraftId(null);
+      }
+    }
+  };
+
+  const handleRotateSingleScan = async () => {
+    if (!scanResult || processing) return;
+    const uri = 'imageUri' in scanResult ? scanResult.imageUri : undefined;
+    if (!uri) return;
+    setBusy(true, 'Rotating receipt 90° & re-scanning…');
+    try {
+      const rotatedUri = await rotateImage90Clockwise(uri, 90);
+      if (unmountedRef.current) return;
+      setBusy(false);
+      await processImageBatch([rotatedUri], sourceSummary || 'ROTATED SCAN', false);
+    } catch {
+      setBusy(false);
+    }
   };
 
   const handleSaveBulkBills = async () => {
@@ -1511,6 +1563,8 @@ export const ScannerScreen: React.FC<Props> = ({
         onApplyCategoryToAll={handleApplyBatchCategory}
         onUpdateDraft={handleUpdateBulkDraft}
         onRemoveDraft={handleRemoveBulkDraft}
+        onRotateDraft={handleRotateBulkDraft}
+        rotatingDraftId={rotatingBulkDraftId}
         onAddMoreCamera={() => {
           setCaptureBatchMode(true);
           setCameraMode('document');
@@ -1997,6 +2051,19 @@ export const ScannerScreen: React.FC<Props> = ({
                 </View>
 
                 <View style={styles.reviewHeaderBtns}>
+                  {'imageUri' in scanResult && scanResult.imageUri && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        handleRotateSingleScan();
+                      }}
+                      disabled={processing}
+                      style={styles.addPageBtn}
+                      accessibilityLabel="Rotate image 90 degrees and re-scan"
+                    >
+                      <Text style={styles.addPageBtnText}>↻ 90°</Text>
+                    </TouchableOpacity>
+                  )}
                   {lastRawOcrText && (
                     <TouchableOpacity
                       onPress={() => {

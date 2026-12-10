@@ -60,6 +60,8 @@ interface Props {
   onApplyCategoryToAll: (cat: ExpenseCategory | 'auto') => void;
   onUpdateDraft: (id: string, patch: Partial<BulkBillDraft>) => void;
   onRemoveDraft: (id: string) => void;
+  onRotateDraft?: (id: string) => void | Promise<void>;
+  rotatingDraftId?: string | null;
   onAddMoreCamera: () => void;
   onAddMoreGallery: () => void;
   onBack: () => void;
@@ -83,6 +85,8 @@ export const BulkBillReviewView: React.FC<Props> = ({
   onApplyCategoryToAll,
   onUpdateDraft,
   onRemoveDraft,
+  onRotateDraft,
+  rotatingDraftId = null,
   onAddMoreCamera,
   onAddMoreGallery,
   onBack,
@@ -98,7 +102,33 @@ export const BulkBillReviewView: React.FC<Props> = ({
 
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [filterMode, setFilterMode] = useState<'all' | 'attention'>('all');
-  const [lightboxItem, setLightboxItem] = useState<ReceiptLightboxItem | null>(null);
+  const [lightboxDraftId, setLightboxDraftId] = useState<string | null>(null);
+
+  const lightboxDraft = useMemo(
+    () => (lightboxDraftId ? drafts.find((d) => d.id === lightboxDraftId) ?? null : null),
+    [drafts, lightboxDraftId]
+  );
+
+  const lightboxItem: ReceiptLightboxItem | null = useMemo(() => {
+    if (!lightboxDraft) return null;
+    const idx = drafts.findIndex((d) => d.id === lightboxDraft.id);
+    const hasAmt = isDraftAmountValid(lightboxDraft.amount);
+    const amtNum = parseFloat(lightboxDraft.amount);
+    const isReading =
+      lightboxDraft.status === 'queued' || lightboxDraft.status === 'scanning';
+    return {
+      title: isReading
+        ? `Scanning Bill #${idx + 1}…`
+        : lightboxDraft.merchant || `Bill #${idx + 1}`,
+      date: lightboxDraft.date,
+      amountLabel:
+        !isReading && hasAmt && lightboxDraft.currency
+          ? formatMoney(amtNum, lightboxDraft.currency)
+          : undefined,
+      receiptUri: lightboxDraft.sourceUri,
+      receiptRawText: lightboxDraft.rawOcrText,
+    };
+  }, [drafts, lightboxDraft]);
 
   const summary = useMemo(
     () => summarizeBatchDrafts(drafts, homeCurrency, fxRates),
@@ -399,22 +429,15 @@ export const BulkBillReviewView: React.FC<Props> = ({
 
                 {/* Thumbnail (tap to zoom in full-screen lightbox) */}
                 <TouchableOpacity
-                  onPress={() =>
-                    setLightboxItem({
-                      title: draft.merchant || `Bill #${idx + 1}`,
-                      date: draft.date,
-                      amountLabel:
-                        hasValidAmt && draft.currency
-                          ? formatMoney(amtNum, draft.currency)
-                          : undefined,
-                      receiptUri: draft.sourceUri,
-                      receiptRawText: draft.rawOcrText,
-                    })
-                  }
+                  onPress={() => setLightboxDraftId(draft.id)}
                   style={styles.thumbWrap}
                   activeOpacity={0.85}
                 >
-                  <Image source={{ uri: draft.sourceUri }} style={styles.thumbImg} />
+                  <Image
+                    key={draft.sourceUri}
+                    source={{ uri: draft.sourceUri }}
+                    style={styles.thumbImg}
+                  />
                   <View style={styles.thumbZoomTag}>
                     <Text style={styles.thumbZoomText}>🔍</Text>
                   </View>
@@ -700,6 +723,32 @@ export const BulkBillReviewView: React.FC<Props> = ({
                       compact
                     />
                   </View>
+
+                  {onRotateDraft && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (rotatingDraftId !== draft.id) {
+                          Haptics.selectionAsync().catch(() => {});
+                          onRotateDraft(draft.id);
+                        }
+                      }}
+                      disabled={rotatingDraftId === draft.id || isScanning}
+                      style={[
+                        styles.rotateInlineBtn,
+                        (rotatingDraftId === draft.id || isScanning) && { opacity: 0.6 },
+                      ]}
+                      activeOpacity={0.85}
+                    >
+                      {rotatingDraftId === draft.id ? (
+                        <ActivityIndicator size="small" color={colors.coral} />
+                      ) : null}
+                      <Text style={styles.rotateInlineBtnText}>
+                        {rotatingDraftId === draft.id
+                          ? 'Rotating & re-scanning…'
+                          : '↻ Photo sideways? Rotate 90° & Re-scan'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               )}
             </View>
@@ -773,7 +822,21 @@ export const BulkBillReviewView: React.FC<Props> = ({
       {/* FULL-SCREEN PINCH-ZOOM LIGHTBOX FOR INSPECTING ANY BILL */}
       <ReceiptLightboxModal
         item={lightboxItem}
-        onClose={() => setLightboxItem(null)}
+        onClose={() => setLightboxDraftId(null)}
+        onRotate90={
+          onRotateDraft && lightboxDraft
+            ? () => {
+                Haptics.selectionAsync().catch(() => {});
+                return onRotateDraft(lightboxDraft.id);
+              }
+            : undefined
+        }
+        rotating={Boolean(
+          lightboxDraft &&
+            (rotatingDraftId === lightboxDraft.id ||
+              lightboxDraft.status === 'queued' ||
+              lightboxDraft.status === 'scanning')
+        )}
       />
     </View>
   );
@@ -1323,5 +1386,23 @@ const createStyles = (colors: ThemeColors, shadows: ThemeShadows) =>
       fontSize: 15,
       fontWeight: '900',
       color: '#FFFFFF',
+    },
+    rotateInlineBtn: {
+      marginTop: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      paddingVertical: 9,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    rotateInlineBtnText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: colors.coral,
     },
   });

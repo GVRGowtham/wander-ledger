@@ -174,3 +174,38 @@ export async function cropPhotoToViewfinderFrame(
     return sourceUri;
   }
 }
+
+/**
+ * Physically rotates a receipt/document image clockwise (default 90°) and writes a fresh
+ * JPEG file so both the lightbox preview and on-device ML Kit OCR immediately read the
+ * corrected upright orientation. Falls back gracefully to `sourceUri` on error.
+ */
+export async function rotateImage90Clockwise(
+  sourceUri: string,
+  degrees = 90
+): Promise<string> {
+  if (!sourceUri) return sourceUri;
+
+  try {
+    const { ImageManipulator, SaveFormat } =
+      require('expo-image-manipulator') as typeof ImageManipulatorModule;
+
+    const rendered = await ImageManipulator.manipulate(sourceUri)
+      .rotate(degrees)
+      .renderAsync();
+    const saved = await rendered.saveAsync({
+      compress: 0.9,
+      format: SaveFormat.JPEG,
+    });
+    try {
+      rendered.release?.();
+    } catch {
+      // Ignore release errors on older runtimes
+    }
+
+    return saved.uri || sourceUri;
+  } catch {
+    return sourceUri;
+  }
+}
+
