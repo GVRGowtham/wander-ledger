@@ -1,9 +1,11 @@
 import React from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { ThemeColors, TRANSPORT_MODE_META } from '../../theme/tokens';
 import { DistanceUnit, TransportMode } from '../../types/models';
 import { CurrencySuggestionsBar } from './CurrencyField';
+import { PaymentMethodPicker } from './PaymentMethodPicker';
 
 export interface TransportDraft {
   mode: TransportMode;
@@ -19,6 +21,7 @@ export interface TransportDraft {
   costAmount: string;
   currency: string;
   payLater?: boolean;
+  paymentMethod?: string;
   notes: string;
 }
 
@@ -39,6 +42,7 @@ export const TransportFormFields: React.FC<Props> = ({
   tripCurrencies = [],
   homeCurrency,
 }) => {
+  const { customPaymentMethods, addCustomPaymentMethod, removeCustomPaymentMethod } = useApp();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
   const isCar = draft.mode === 'rental_car' || draft.mode === 'own_car';
@@ -243,6 +247,17 @@ export const TransportFormFields: React.FC<Props> = ({
             </View>
           </View>
         )}
+
+      {parseFloat(draft.costAmount) > 0 && (
+        <PaymentMethodPicker
+          value={draft.paymentMethod}
+          onChange={(pm) => onChange({ paymentMethod: pm })}
+          customMethods={customPaymentMethods}
+          onAddCustom={addCustomPaymentMethod}
+          onRemoveCustom={removeCustomPaymentMethod}
+          compact
+        />
+      )}
 
       {isOwnCar && (
         <View style={styles.tipBox}>

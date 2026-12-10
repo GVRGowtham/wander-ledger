@@ -39,6 +39,7 @@ import {
 } from '../components/instagram/IgPostcardCanvas';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
 import { CountryMultiPicker } from '../components/forms/CountryMultiPicker';
+import { PaymentMethodPicker } from '../components/forms/PaymentMethodPicker';
 import { AskLedgerModal } from '../components/modals/AskLedgerModal';
 import {
   ReceiptLightboxItem,
@@ -90,14 +91,27 @@ import {
   KeepsakeExportConfig,
   KeepsakeStudioModal,
 } from '../components/keepsake/KeepsakeStudioModal';
+import {
+  formatPaymentMethodBadge,
+  matchesPaymentMethodFilter,
+} from '../services/paymentMethods';
+import {
+  ParsedQuickExpense,
+  parseNaturalExpenseWithAi,
+} from '../services/quickAddParser';
 import { shareImageWithCaption } from '../services/shareMediaService';
 import {
   buildTripSpendLedger,
+  computeTripBurnRate,
   convertAmountToPreferred,
   formatShortRateDate,
   resolveDefaultFxDate,
   SpendLedgerItem,
 } from '../services/spendCurrencyUtils';
+import {
+  exportTripSpendCsv,
+  exportTripSpendReportPdf,
+} from '../services/spendExportService';
 import { formatTimeHmInput } from '../services/timeInputUtils';
 import { PlaceAddressHelper } from '../components/forms/PlaceAddressHelper';
 import {
@@ -201,6 +215,9 @@ export const TripDetailScreen: React.FC<Props> = ({
     removeTrip,
     setTripCoverPhoto,
     saveTripSharing,
+    customPaymentMethods,
+    addCustomPaymentMethod,
+    removeCustomPaymentMethod,
   } = useApp();
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -305,9 +322,10 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [stayPoints, setStayPoints] = useState('');
   const [stayPointsProg, setStayPointsProg] = useState('');
   const [stayPayLater, setStayPayLater] = useState(false);
+  const [stayPaymentMethod, setStayPaymentMethod] = useState<string | undefined>(undefined);
   const [stayNotes, setStayNotes] = useState('');
 
-  // Quick Expense Modal (defaults to Personal; 1-tap toggle to Shared on collaborative trips; also supports editing any Spend expense)
+  // Quick Expense Modal (Natural-Language Quick Add + Payment Method + Manual/Edit Expense)
   const [expenseModal, setExpenseModal] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [expMerchant, setExpMerchant] = useState('');
@@ -315,8 +333,20 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [expCurrency, setExpCurrency] = useState(trip?.homeCurrency || 'USD');
   const [expDate, setExpDate] = useState(new Date().toISOString().slice(0, 10));
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('dining');
+  const [expPaymentMethod, setExpPaymentMethod] = useState<string | undefined>(undefined);
+  const [expNotes, setExpNotes] = useState('');
   const [expIsShared, setExpIsShared] = useState(false);
+  const [expQuickText, setExpQuickText] = useState('');
+  const [expQuickParsing, setExpQuickParsing] = useState(false);
+  const [expQuickPreview, setExpQuickPreview] = useState<ParsedQuickExpense | null>(null);
+  const [expShowFullForm, setExpShowFullForm] = useState(false);
   const [expenseFilter, setExpenseFilter] = useState<'all' | 'personal' | 'shared'>('all');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
+
+  // Spend Export Modal (CSV + Itemized Expense Report PDF)
+  const [spendExportModal, setSpendExportModal] = useState(false);
+  const [exportIncludeReceipts, setExportIncludeReceipts] = useState(false);
+  const [exportingSpend, setExportingSpend] = useState<'csv' | 'pdf' | null>(null);
 
   // FX Rate Date Edit Modal (lets user adjust Payment Date or toggle Pay Later on any converted spend row)
   const [fxEditItem, setFxEditItem] = useState<SpendLedgerItem | null>(null);
@@ -426,14 +456,33 @@ export const TripDetailScreen: React.FC<Props> = ({
   const showExpenseFilter =
     FEATURE_FLAGS.CLOUD_COLLAB_ENABLED && (isCollab || sharedSpendItems.length > 0);
   const activeExpenseFilter = showExpenseFilter ? expenseFilter : 'all';
-  const visibleSpendItems =
+  const baseVisibleSpendItems =
     activeExpenseFilter === 'personal'
       ? personalSpendItems
       : activeExpenseFilter === 'shared'
         ? sharedSpendItems
         : fullSpendLedger.items;
 
-  // Spend breakdown by category (follows active All / Personal / Shared filter, all converted to preferredCurrency)
+  const availablePaymentMethods = Array.from(
+    new Set(
+      baseVisibleSpendItems
+        .map((i) => (i.paymentMethod || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const activePaymentFilter =
+    paymentMethodFilter !== 'all' && availablePaymentMethods.includes(paymentMethodFilter)
+      ? paymentMethodFilter
+      : 'all';
+
+  const visibleSpendItems =
+    activePaymentFilter === 'all'
+      ? baseVisibleSpendItems
+      : baseVisibleSpendItems.filter((i) =>
+          matchesPaymentMethodFilter(i.paymentMethod, activePaymentFilter)
+        );
+
+  // Spend breakdown by category (follows active filters, all converted to preferredCurrency)
   const catTotals: Record<string, number> = {};
   for (const item of visibleSpendItems) {
     catTotals[item.category] =
@@ -442,6 +491,14 @@ export const TripDetailScreen: React.FC<Props> = ({
   const filteredTotalHome =
     Math.round(visibleSpendItems.reduce((sum, i) => sum + i.convertedAmount, 0) * 100) / 100;
   const grandTotal = Math.max(1, filteredTotalHome);
+
+  const tripBurnRate = computeTripBurnRate({
+    startDate: trip.startDate,
+    endDate: trip.endDate,
+    totalSpentPreferred: fullSpendLedger.totalSpentPreferred,
+    budgetPreferred: convertedTripBudget,
+  });
+  const receiptAttachmentCount = fullSpendLedger.items.filter((i) => Boolean(i.receiptUri)).length;
 
   // --- EDIT TRIP ---
   const openEditTripModal = () => {
@@ -802,7 +859,12 @@ export const TripDetailScreen: React.FC<Props> = ({
     setExpCurrency(defaultManualCurrency);
     setExpDate(new Date().toISOString().slice(0, 10));
     setExpCategory(presetCategory);
+    setExpPaymentMethod(undefined);
+    setExpNotes('');
     setExpIsShared(false);
+    setExpQuickText('');
+    setExpQuickPreview(null);
+    setExpShowFullForm(false);
     setExpenseModal(true);
   };
 
@@ -813,18 +875,58 @@ export const TripDetailScreen: React.FC<Props> = ({
     setExpCurrency((expense.localCurrency || preferredCurrency).toUpperCase());
     setExpDate(expense.expenseDate || new Date().toISOString().slice(0, 10));
     setExpCategory(expense.category);
+    setExpPaymentMethod(expense.paymentMethod);
+    setExpNotes(expense.notes || '');
     setExpIsShared(Boolean(expense.isShared));
+    setExpQuickText('');
+    setExpQuickPreview(null);
+    setExpShowFullForm(true);
     setExpenseModal(true);
+  };
+
+  const handleQuickParseExpense = async (overrideText?: string) => {
+    const query = (overrideText ?? expQuickText).trim();
+    if (!query) return;
+    if (overrideText !== undefined) {
+      setExpQuickText(overrideText);
+    }
+    setExpQuickParsing(true);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const parsed = await parseNaturalExpenseWithAi(query, {
+        defaultCurrency: defaultManualCurrency || preferredCurrency,
+        tripCurrencies,
+        customPaymentMethods,
+        defaultDate: today,
+        todayYmd: today,
+      });
+      setExpQuickPreview(parsed);
+      setExpMerchant(parsed.merchant);
+      setExpAmount(parsed.amount > 0 ? String(parsed.amount) : '');
+      setExpCurrency(parsed.currency);
+      setExpCategory(parsed.category);
+      setExpDate(parsed.date);
+      setExpPaymentMethod(parsed.paymentMethod);
+      setExpNotes(parsed.notes || '');
+      if (parsed.amount <= 0) {
+        setExpShowFullForm(true);
+      }
+      Haptics.selectionAsync().catch(() => {});
+    } finally {
+      setExpQuickParsing(false);
+    }
   };
 
   const handleSaveExpense = () => {
     const amt = parseFloat(expAmount);
     if (!expMerchant.trim() || Number.isNaN(amt) || amt <= 0) {
+      setExpShowFullForm(true);
       Alert.alert('Check expense', 'Enter a merchant name and valid amount.');
       return;
     }
-    const cleanCurr = expCurrency.trim().toUpperCase();
+    const cleanCurr = (expCurrency.trim() || defaultManualCurrency || preferredCurrency).toUpperCase();
     if (!/^[A-Z]{3}$/.test(cleanCurr)) {
+      setExpShowFullForm(true);
       Alert.alert('Pick a Currency', 'Tap a currency chip or enter a 3-letter code (e.g. INR, EUR, PLN).');
       return;
     }
@@ -849,11 +951,11 @@ export const TripDetailScreen: React.FC<Props> = ({
       expenseDate: cleanExpDate,
       fxDate: existing?.payLater ? undefined : nextFxDate,
       payLater: existing?.payLater,
-      paymentMethod: existing?.paymentMethod,
+      paymentMethod: expPaymentMethod?.trim() || undefined,
       pointsEarned: existing?.pointsEarned,
       receiptUri: existing?.receiptUri,
       receiptRawText: existing?.receiptRawText,
-      notes: existing?.notes,
+      notes: expNotes.trim() || undefined,
       isShared: isCollab ? expIsShared : Boolean(existing?.isShared),
       authorId: existing ? existing.authorId : profile?.id,
       authorName: existing ? existing.authorName : profile?.displayName,
@@ -863,8 +965,44 @@ export const TripDetailScreen: React.FC<Props> = ({
     setEditingExpense(null);
     setExpMerchant('');
     setExpAmount('');
+    setExpPaymentMethod(undefined);
+    setExpNotes('');
+    setExpQuickText('');
+    setExpQuickPreview(null);
+    setExpShowFullForm(false);
     setExpIsShared(false);
     setExpenseModal(false);
+  };
+
+  const handleExportSpendCsv = async () => {
+    if (exportingSpend) return;
+    setExportingSpend('csv');
+    try {
+      await exportTripSpendCsv(trip, fullSpendLedger);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setSpendExportModal(false);
+    } catch (err) {
+      Alert.alert('CSV Export Failed', err instanceof Error ? err.message : 'Could not export CSV.');
+    } finally {
+      setExportingSpend(null);
+    }
+  };
+
+  const handleExportSpendPdf = async () => {
+    if (exportingSpend) return;
+    setExportingSpend('pdf');
+    try {
+      await exportTripSpendReportPdf(trip, fullSpendLedger, tripBurnRate, exportIncludeReceipts);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setSpendExportModal(false);
+    } catch (err) {
+      Alert.alert(
+        'Expense Report Failed',
+        err instanceof Error ? err.message : 'Could not generate Expense Report PDF.'
+      );
+    } finally {
+      setExportingSpend(null);
+    }
   };
 
   const openFxRateModal = (item: SpendLedgerItem) => {
@@ -950,6 +1088,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       costAmount: t.costAmount && t.costAmount > 0 ? String(t.costAmount) : '',
       currency: t.currency || preferredCurrency,
       payLater: Boolean(t.payLater),
+      paymentMethod: t.paymentMethod,
       notes: t.notes || '',
     });
     setFlightModal(true);
@@ -1005,6 +1144,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       homeCost: costNum > 0 ? homeCost : undefined,
       fxDate: preservedFxDate,
       payLater: costNum > 0 ? Boolean(transportDraft.payLater) : false,
+      paymentMethod: costNum > 0 ? transportDraft.paymentMethod?.trim() || undefined : undefined,
       notes: transportDraft.notes.trim() || undefined,
       createdAt: editingTransport ? editingTransport.createdAt : new Date().toISOString(),
     };
@@ -1191,6 +1331,7 @@ export const TripDetailScreen: React.FC<Props> = ({
     setStayPoints('');
     setStayPointsProg('');
     setStayPayLater(false);
+    setStayPaymentMethod(undefined);
     setStayNotes('');
     setStayModal(true);
   };
@@ -1208,6 +1349,7 @@ export const TripDetailScreen: React.FC<Props> = ({
     setStayPoints(s.pointsRedeemed > 0 ? String(s.pointsRedeemed) : '');
     setStayPointsProg(s.pointsProgram || '');
     setStayPayLater(Boolean(s.payLater));
+    setStayPaymentMethod(s.paymentMethod);
     setStayNotes(s.notes || '');
     setStayModal(true);
   };
@@ -1251,6 +1393,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       homeCost: converted,
       fxDate: nextFxDate,
       payLater: cash > 0 ? stayPayLater : false,
+      paymentMethod: cash > 0 ? stayPaymentMethod?.trim() || undefined : undefined,
       pointsRedeemed: pts,
       pointsProgram: stayPointsProg.trim() || undefined,
       cashValueEstimate: existing?.cashValueEstimate,
@@ -2332,11 +2475,41 @@ export const TripDetailScreen: React.FC<Props> = ({
                 </Text>
                 <Text style={styles.spendTotal}>
                   {formatMoney(filteredTotalHome, preferredCurrency)}
-                  {activeExpenseFilter === 'all' && convertedTripBudget > 0
+                  {activeExpenseFilter === 'all' && activePaymentFilter === 'all' && convertedTripBudget > 0
                     ? ` / ${formatMoney(convertedTripBudget, preferredCurrency)}`
                     : ''}
                 </Text>
               </View>
+
+              {/* Daily Burn Rate & Budget Pacing Strip */}
+              {fullSpendLedger.totalSpentPreferred > 0 && activePaymentFilter === 'all' && (
+                <View style={styles.burnRateRow}>
+                  <View style={styles.burnRateChip}>
+                    <Text style={styles.burnRateText}>
+                      📊 {formatMoney(tripBurnRate.avgPerDay, preferredCurrency)}/day avg ({tripBurnRate.elapsedDays || tripBurnRate.totalDays}d)
+                    </Text>
+                  </View>
+                  {tripBurnRate.isOverBudget ? (
+                    <View style={[styles.burnRateChip, styles.burnRateChipWarn]}>
+                      <Text style={[styles.burnRateText, styles.burnRateTextWarn]}>
+                        ⚠️ Over by {formatMoney(Math.abs(tripBurnRate.remainingBudget), preferredCurrency)}
+                      </Text>
+                    </View>
+                  ) : tripBurnRate.remainingPerDay !== null ? (
+                    <View style={[styles.burnRateChip, styles.burnRateChipOk]}>
+                      <Text style={[styles.burnRateText, styles.burnRateTextOk]}>
+                        ✨ {formatMoney(tripBurnRate.remainingPerDay, preferredCurrency)}/day left ({tripBurnRate.remainingDays}d)
+                      </Text>
+                    </View>
+                  ) : tripBurnRate.budgetPreferred > 0 ? (
+                    <View style={[styles.burnRateChip, styles.burnRateChipOk]}>
+                      <Text style={[styles.burnRateText, styles.burnRateTextOk]}>
+                        ✅ {tripBurnRate.percentUsed}% of budget
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              )}
 
               {activeExpenseFilter === 'shared' && editorCount >= 2 && filteredTotalHome > 0 && (
                 <Text style={styles.perPersonHint}>
@@ -2373,17 +2546,68 @@ export const TripDetailScreen: React.FC<Props> = ({
               </View>
             </View>
 
+            {/* Payment Method Filter Strip (shown whenever any spend has a payment method) */}
+            {availablePaymentMethods.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.pmFilterRow}
+              >
+                <TouchableOpacity
+                  onPress={() => setPaymentMethodFilter('all')}
+                  style={[
+                    styles.pmFilterPill,
+                    activePaymentFilter === 'all' && styles.pmFilterPillActive,
+                  ]}
+                  activeOpacity={0.82}
+                >
+                  <Text
+                    style={[
+                      styles.pmFilterText,
+                      activePaymentFilter === 'all' && styles.pmFilterTextActive,
+                    ]}
+                  >
+                    All Payments
+                  </Text>
+                </TouchableOpacity>
+                {availablePaymentMethods.map((pm) => {
+                  const active = activePaymentFilter === pm;
+                  return (
+                    <TouchableOpacity
+                      key={pm}
+                      onPress={() => setPaymentMethodFilter(active ? 'all' : pm)}
+                      style={[styles.pmFilterPill, active && styles.pmFilterPillActive]}
+                      activeOpacity={0.82}
+                    >
+                      <Text style={[styles.pmFilterText, active && styles.pmFilterTextActive]}>
+                        {formatPaymentMethodBadge(pm)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
+
             <View style={styles.sectionHeaderRow}>
               <View style={styles.sectionHeaderLeft}>
                 <Text style={styles.subHeading}>🧾 Bills, Bookings &amp; Receipts</Text>
               </View>
               <View style={styles.actionGroup}>
+                {fullSpendLedger.items.length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => setSpendExportModal(true)}
+                    style={styles.actionPillSoft}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.actionPillSoftText}>📤 Export</Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   onPress={() => openExpenseModal('dining')}
                   style={styles.actionPillSoft}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.actionPillSoftText}>+ Manual</Text>
+                  <Text style={styles.actionPillSoftText}>⚡ Quick</Text>
                 </TouchableOpacity>
                 <TouchableOpacity onPress={onOpenScanner} style={styles.actionPill} activeOpacity={0.85}>
                   <Text style={styles.actionPillText}>📷 Scan</Text>
@@ -2395,16 +2619,18 @@ export const TripDetailScreen: React.FC<Props> = ({
               <View style={styles.emptyBox}>
                 <Text style={{ fontSize: 28 }}>🧾</Text>
                 <Text style={styles.emptyTitle}>
-                  {activeExpenseFilter === 'shared'
-                    ? 'No shared expenses yet'
-                    : activeExpenseFilter === 'personal'
-                      ? 'No personal expenses yet'
-                      : 'No expenses logged yet'}
+                  {activePaymentFilter !== 'all'
+                    ? `No spends on ${activePaymentFilter}`
+                    : activeExpenseFilter === 'shared'
+                      ? 'No shared expenses yet'
+                      : activeExpenseFilter === 'personal'
+                        ? 'No personal expenses yet'
+                        : 'No expenses logged yet'}
                 </Text>
                 <Text style={styles.emptySub}>
                   {activeExpenseFilter === 'shared'
                     ? 'Toggle “🤝 Shared” when adding an expense to share group bills & receipts with your Editor co-travelers.'
-                    : 'Scan restaurant bills or add priced trains, flights & stays in any currency — everything converts automatically to ' + preferredCurrency + '!'}
+                    : 'Tap ⚡ Quick to type or speak a spend naturally, or scan restaurant bills in any currency — everything converts automatically to ' + preferredCurrency + '!'}
                 </Text>
               </View>
             ) : (
@@ -2440,8 +2666,15 @@ export const TripDetailScreen: React.FC<Props> = ({
                             {item.subtitle ? ` • ${item.subtitle}` : ''}
                             {hasReceipt ? ' • 🧾' : ''}
                           </Text>
-                          {(showExpenseFilter || item.source !== 'expense' || isFxConverted) && (
+                          {(showExpenseFilter || item.source !== 'expense' || isFxConverted || Boolean(item.paymentMethod)) && (
                             <View style={styles.expBadgeRow}>
+                              {item.paymentMethod ? (
+                                <View style={styles.expPmBadge}>
+                                  <Text style={styles.expPmBadgeText}>
+                                    {formatPaymentMethodBadge(item.paymentMethod)}
+                                  </Text>
+                                </View>
+                              ) : null}
                               {item.source === 'transport' ? (
                                 <View
                                   style={[
@@ -2924,125 +3157,260 @@ export const TripDetailScreen: React.FC<Props> = ({
         </ScrollView>
       </BottomSheetModal>
 
-      {/* QUICK MANUAL / EDIT EXPENSE MODAL */}
+      {/* QUICK NATURAL-LANGUAGE / MANUAL / EDIT EXPENSE MODAL */}
       <BottomSheetModal
         visible={expenseModal}
-        title={editingExpense ? '✏️ Edit Expense' : '🧾 Add Quick Expense'}
+        title={editingExpense ? '✏️ Edit Expense' : '⚡ Quick Add Expense'}
         onClose={() => {
           setEditingExpense(null);
           setExpenseModal(false);
         }}
         footer={
-          <TouchableOpacity onPress={handleSaveExpense} style={styles.modalPrimaryBtn} activeOpacity={0.9}>
-            <Text style={styles.modalPrimaryText}>
-              {editingExpense ? 'Save Changes' : 'Save to Spend Ledger'}
-            </Text>
-          </TouchableOpacity>
+          !editingExpense && !expQuickPreview && !expShowFullForm ? (
+            <TouchableOpacity
+              onPress={() => handleQuickParseExpense()}
+              disabled={expQuickParsing || !expQuickText.trim()}
+              style={[
+                styles.modalPrimaryBtn,
+                (!expQuickText.trim() || expQuickParsing) && { opacity: 0.45 },
+              ]}
+              activeOpacity={0.9}
+            >
+              <Text style={styles.modalPrimaryText}>
+                {expQuickParsing ? 'Parsing…' : '✨ Parse Expense'}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity onPress={handleSaveExpense} style={styles.modalPrimaryBtn} activeOpacity={0.9}>
+              <Text style={styles.modalPrimaryText}>
+                {editingExpense
+                  ? 'Save Changes'
+                  : expAmount && !Number.isNaN(parseFloat(expAmount))
+                    ? `Save ${formatMoney(parseFloat(expAmount), (expCurrency || defaultManualCurrency || preferredCurrency).toUpperCase())} ✨`
+                    : 'Save to Spend Ledger'}
+              </Text>
+            </TouchableOpacity>
+          )
         }
       >
-        <Text style={styles.fieldLabel}>Merchant</Text>
-        <TextInput
-          value={expMerchant}
-          onChangeText={setExpMerchant}
-          placeholder="Merchant (e.g. Ichiran Ramen)"
-          placeholderTextColor={colors.inkSoft}
-          style={styles.input}
-        />
-
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.fieldLabel}>Amount</Text>
-            <TextInput
-              value={expAmount}
-              onChangeText={setExpAmount}
-              placeholder="0.00"
-              placeholderTextColor={colors.inkSoft}
-              keyboardType="decimal-pad"
-              style={styles.input}
-            />
-          </View>
-          <View style={{ width: 92 }}>
-            <Text style={styles.fieldLabel}>
-              {tripCurrencies.length > 1 && !expCurrency.trim() ? 'Currency *' : 'Currency'}
-            </Text>
-            <TextInput
-              value={expCurrency}
-              onChangeText={(v) => setExpCurrency(v.toUpperCase().replace(/[^A-Z ]/g, '').slice(0, 12))}
-              placeholder={tripCurrencies.length > 1 ? 'Pick' : preferredCurrency}
-              placeholderTextColor={tripCurrencies.length > 1 && !expCurrency.trim() ? colors.coral : colors.inkSoft}
-              autoCapitalize="characters"
-              style={[styles.input, { textAlign: 'center' }]}
-            />
-          </View>
-        </View>
-        <CurrencySuggestionsBar
-          value={expCurrency}
-          onSelect={setExpCurrency}
-          tripCurrencies={tripCurrencies}
-          homeCurrency={preferredCurrency}
-          needsPick={tripCurrencies.length > 1}
-        />
-
-        <DatePickerField
-          label="Expense Date"
-          value={expDate}
-          onChange={setExpDate}
-          placeholder="Pick date"
-        />
-
-        {isCollab && (
-          <View style={styles.expToggleWrap}>
-            <Text style={styles.fieldLabel}>Expense Visibility</Text>
-            <View style={styles.rolePillRow}>
+        {!editingExpense && (
+          <View style={styles.quickNlCard}>
+            <Text style={styles.quickNlLabel}>Type or tap keyboard mic to speak naturally</Text>
+            <View style={styles.quickNlRow}>
+              <TextInput
+                value={expQuickText}
+                onChangeText={setExpQuickText}
+                placeholder="e.g. 450 coffee at Rasta Cafe on UPI"
+                placeholderTextColor={colors.inkSoft}
+                returnKeyType="done"
+                onSubmitEditing={() => handleQuickParseExpense()}
+                style={styles.quickNlInput}
+              />
               <TouchableOpacity
-                onPress={() => setExpIsShared(false)}
-                style={[styles.rolePillBtn, !expIsShared && styles.rolePillBtnActive]}
+                onPress={() => handleQuickParseExpense()}
+                disabled={expQuickParsing || !expQuickText.trim()}
+                style={[
+                  styles.quickNlBtn,
+                  (!expQuickText.trim() || expQuickParsing) && { opacity: 0.45 },
+                ]}
                 activeOpacity={0.85}
               >
-                <Text
-                  style={[styles.rolePillText, !expIsShared && styles.rolePillTextActive]}
-                >
-                  🔒 Personal
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setExpIsShared(true)}
-                style={[styles.rolePillBtn, expIsShared && styles.rolePillBtnSharedActive]}
-                activeOpacity={0.85}
-              >
-                <Text
-                  style={[styles.rolePillText, expIsShared && styles.rolePillTextActive]}
-                >
-                  🤝 Shared
+                <Text style={styles.quickNlBtnText}>
+                  {expQuickParsing ? '…' : '✨ Fill'}
                 </Text>
               </TouchableOpacity>
             </View>
-            <Text style={styles.roleHelperText}>
-              {expIsShared
-                ? 'Visible to Editor co-travelers on this trip (including receipt photo).'
-                : 'Private — visible only to you, even on this shared trip.'}
-            </Text>
+
+            {!expQuickPreview && !expShowFullForm && (
+              <TouchableOpacity
+                onPress={() => {
+                  if (!expCurrency.trim()) setExpCurrency(defaultManualCurrency || preferredCurrency);
+                  setExpShowFullForm(true);
+                }}
+                style={styles.quickManualSwitch}
+              >
+                <Text style={styles.quickManualSwitchText}>Or enter fields manually →</Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
 
-        <Text style={styles.fieldLabel}>Category</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
-          {(Object.keys(categoryMeta) as ExpenseCategory[]).map((cat) => {
-            const m = categoryMeta[cat];
-            const active = expCategory === cat;
-            return (
-              <TouchableOpacity
-                key={cat}
-                onPress={() => setExpCategory(cat)}
-                style={[styles.moodChip, active && styles.moodChipActive]}
+        {!editingExpense && expQuickPreview && (
+          <View style={styles.quickPreviewCard}>
+            <View style={styles.quickPreviewTop}>
+              <View
+                style={[
+                  styles.expIconBox,
+                  { backgroundColor: (categoryMeta[expCategory] ?? categoryMeta.other).bg },
+                ]}
               >
-                <Text style={[styles.moodChipText, active && { color: '#FFFFFF' }]}>
-                  {m.emoji} {m.label}
+                <Text style={{ fontSize: 18 }}>
+                  {(categoryMeta[expCategory] ?? categoryMeta.other).emoji}
                 </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.expMerchant} numberOfLines={1}>
+                  {expMerchant || 'Quick Expense'}
+                </Text>
+                <Text style={styles.expSub} numberOfLines={1}>
+                  {(categoryMeta[expCategory] ?? categoryMeta.other).label} · {expDate}
+                  {expPaymentMethod ? ` · ${formatPaymentMethodBadge(expPaymentMethod)}` : ''}
+                </Text>
+                {expNotes ? (
+                  <Text style={styles.quickPreviewNote} numberOfLines={1}>
+                    📝 {expNotes}
+                  </Text>
+                ) : null}
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.quickPreviewAmt}>
+                  {expAmount && !Number.isNaN(parseFloat(expAmount))
+                    ? formatMoney(
+                        parseFloat(expAmount),
+                        (expCurrency || defaultManualCurrency || preferredCurrency).toUpperCase()
+                      )
+                    : '—'}
+                </Text>
+                <Text style={styles.quickPreviewTag}>
+                  {expQuickPreview.parsedBy === 'gemini_nano' ? '✨ Gemini Nano' : '⚡ Instant'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              onPress={() => setExpShowFullForm((v) => !v)}
+              style={styles.quickEditToggle}
+            >
+              <Text style={styles.quickEditToggleText}>
+                {expShowFullForm ? '▲ Hide Details' : '✏️ Edit Details'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {(editingExpense || expShowFullForm) && (
+          <>
+            <Text style={styles.fieldLabel}>Merchant</Text>
+            <TextInput
+              value={expMerchant}
+              onChangeText={setExpMerchant}
+              placeholder="Merchant (e.g. Ichiran Ramen)"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLabel}>Amount</Text>
+                <TextInput
+                  value={expAmount}
+                  onChangeText={setExpAmount}
+                  placeholder="0.00"
+                  placeholderTextColor={colors.inkSoft}
+                  keyboardType="decimal-pad"
+                  style={styles.input}
+                />
+              </View>
+              <View style={{ width: 92 }}>
+                <Text style={styles.fieldLabel}>
+                  {tripCurrencies.length > 1 && !expCurrency.trim() ? 'Currency *' : 'Currency'}
+                </Text>
+                <TextInput
+                  value={expCurrency}
+                  onChangeText={(v) => setExpCurrency(v.toUpperCase().replace(/[^A-Z ]/g, '').slice(0, 12))}
+                  placeholder={tripCurrencies.length > 1 ? 'Pick' : preferredCurrency}
+                  placeholderTextColor={tripCurrencies.length > 1 && !expCurrency.trim() ? colors.coral : colors.inkSoft}
+                  autoCapitalize="characters"
+                  style={[styles.input, { textAlign: 'center' }]}
+                />
+              </View>
+            </View>
+            <CurrencySuggestionsBar
+              value={expCurrency}
+              onSelect={setExpCurrency}
+              tripCurrencies={tripCurrencies}
+              homeCurrency={preferredCurrency}
+              needsPick={tripCurrencies.length > 1}
+            />
+
+            <DatePickerField
+              label="Expense Date"
+              value={expDate}
+              onChange={setExpDate}
+              placeholder="Pick date"
+            />
+
+            <PaymentMethodPicker
+              value={expPaymentMethod}
+              onChange={setExpPaymentMethod}
+              customMethods={customPaymentMethods}
+              onAddCustom={addCustomPaymentMethod}
+              onRemoveCustom={removeCustomPaymentMethod}
+            />
+
+            {isCollab && (
+              <View style={styles.expToggleWrap}>
+                <Text style={styles.fieldLabel}>Expense Visibility</Text>
+                <View style={styles.rolePillRow}>
+                  <TouchableOpacity
+                    onPress={() => setExpIsShared(false)}
+                    style={[styles.rolePillBtn, !expIsShared && styles.rolePillBtnActive]}
+                    activeOpacity={0.85}
+                  >
+                    <Text
+                      style={[styles.rolePillText, !expIsShared && styles.rolePillTextActive]}
+                    >
+                      🔒 Personal
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setExpIsShared(true)}
+                    style={[styles.rolePillBtn, expIsShared && styles.rolePillBtnSharedActive]}
+                    activeOpacity={0.85}
+                  >
+                    <Text
+                      style={[styles.rolePillText, expIsShared && styles.rolePillTextActive]}
+                    >
+                      🤝 Shared
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.roleHelperText}>
+                  {expIsShared
+                    ? 'Visible to Editor co-travelers on this trip (including receipt photo).'
+                    : 'Private — visible only to you, even on this shared trip.'}
+                </Text>
+              </View>
+            )}
+
+            <Text style={styles.fieldLabel}>Category</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+              {(Object.keys(categoryMeta) as ExpenseCategory[]).map((cat) => {
+                const m = categoryMeta[cat];
+                const active = expCategory === cat;
+                return (
+                  <TouchableOpacity
+                    key={cat}
+                    onPress={() => setExpCategory(cat)}
+                    style={[styles.moodChip, active && styles.moodChipActive]}
+                  >
+                    <Text style={[styles.moodChipText, active && { color: '#FFFFFF' }]}>
+                      {m.emoji} {m.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <Text style={[styles.fieldLabel, { marginTop: 8 }]}>Notes (Optional)</Text>
+            <TextInput
+              value={expNotes}
+              onChangeText={setExpNotes}
+              placeholder="e.g. Coffee & snacks"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+            />
+          </>
+        )}
       </BottomSheetModal>
 
       {/* DEDICATED CO-TRAVELERS MODAL (Trip Sharing & Roles — Postcards are separate 1-tap action) */}
@@ -3568,6 +3936,16 @@ export const TripDetailScreen: React.FC<Props> = ({
               </View>
             </View>
           )}
+        {parseFloat(stayCost) > 0 && (
+          <PaymentMethodPicker
+            value={stayPaymentMethod}
+            onChange={setStayPaymentMethod}
+            customMethods={customPaymentMethods}
+            onAddCustom={addCustomPaymentMethod}
+            onRemoveCustom={removeCustomPaymentMethod}
+            compact
+          />
+        )}
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <TextInput
             value={stayPoints}
@@ -3592,6 +3970,84 @@ export const TripDetailScreen: React.FC<Props> = ({
           placeholderTextColor={colors.inkSoft}
           style={styles.input}
         />
+      </BottomSheetModal>
+
+      {/* SPEND EXPORT MODAL (CSV + ITEMIZED EXPENSE REPORT PDF) */}
+      <BottomSheetModal
+        visible={spendExportModal}
+        title="📤 Export Trip Spend"
+        onClose={() => {
+          if (!exportingSpend) setSpendExportModal(false);
+        }}
+      >
+        <Text style={styles.exportIntro}>
+          Export all {fullSpendLedger.items.length} spend items (bills, stays &amp; transports) totaling{' '}
+          <Text style={{ fontWeight: '800', color: colors.ink }}>
+            {formatMoney(fullSpendLedger.totalSpentPreferred, preferredCurrency)}
+          </Text>
+          .
+        </Text>
+
+        <TouchableOpacity
+          onPress={handleExportSpendCsv}
+          disabled={Boolean(exportingSpend)}
+          style={styles.exportOptionCard}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.exportOptionEmoji}>📊</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.exportOptionTitle}>
+              {exportingSpend === 'csv' ? 'Preparing CSV…' : 'CSV Spreadsheet (Excel / Sheets)'}
+            </Text>
+            <Text style={styles.exportOptionSub}>
+              Itemized table with original &amp; converted amounts, FX rates, categories, and payment methods.
+            </Text>
+          </View>
+          <Text style={styles.exportOptionArrow}>→</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleExportSpendPdf}
+          disabled={Boolean(exportingSpend)}
+          style={styles.exportOptionCard}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.exportOptionEmoji}>📄</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.exportOptionTitle}>
+              {exportingSpend === 'pdf' ? 'Generating PDF…' : 'Itemized Expense Report PDF'}
+            </Text>
+            <Text style={styles.exportOptionSub}>
+              Clean reimbursement-ready report with daily average, category &amp; payment method summaries.
+            </Text>
+          </View>
+          <Text style={styles.exportOptionArrow}>→</Text>
+        </TouchableOpacity>
+
+        {receiptAttachmentCount > 0 && (
+          <TouchableOpacity
+            onPress={() => setExportIncludeReceipts((v) => !v)}
+            style={styles.exportToggleRow}
+            activeOpacity={0.82}
+          >
+            <View
+              style={[
+                styles.exportCheckbox,
+                exportIncludeReceipts && styles.exportCheckboxActive,
+              ]}
+            >
+              {exportIncludeReceipts ? <Text style={styles.exportCheckmark}>✓</Text> : null}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.exportToggleTitle}>
+                Include receipt photos appendix in PDF ({receiptAttachmentCount})
+              </Text>
+              <Text style={styles.exportToggleSub}>
+                Appends scanned bill photos at the end of the PDF for HR / expense claims.
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
       </BottomSheetModal>
 
       {/* EXCHANGE RATE / PAYMENT DATE MODAL */}
@@ -4596,5 +5052,247 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 11.5,
       fontWeight: '800',
       color: COLORS.emeraldText,
+    },
+    burnRateRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: 8,
+    },
+    burnRateChip: {
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 999,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+    },
+    burnRateChipOk: {
+      backgroundColor: COLORS.emeraldSoft,
+      borderColor: COLORS.emeraldBorder,
+    },
+    burnRateChipWarn: {
+      backgroundColor: COLORS.coralSoft,
+      borderColor: COLORS.coralBorder,
+    },
+    burnRateText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: COLORS.inkMuted,
+    },
+    burnRateTextOk: {
+      color: COLORS.emeraldText,
+    },
+    burnRateTextWarn: {
+      color: COLORS.coralDark,
+    },
+    pmFilterRow: {
+      gap: 7,
+      paddingVertical: 2,
+    },
+    pmFilterPill: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 999,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+    },
+    pmFilterPillActive: {
+      backgroundColor: COLORS.indigo,
+      borderColor: COLORS.indigo,
+    },
+    pmFilterText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: COLORS.ink,
+    },
+    pmFilterTextActive: {
+      color: '#FFFFFF',
+    },
+    expPmBadge: {
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 999,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+    },
+    expPmBadgeText: {
+      fontSize: 10.5,
+      fontWeight: '700',
+      color: COLORS.indigo,
+    },
+    quickNlCard: {
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 14,
+      padding: 12,
+      marginBottom: 10,
+      gap: 8,
+    },
+    quickNlLabel: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    quickNlRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    quickNlInput: {
+      flex: 1,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 11,
+      paddingHorizontal: 11,
+      paddingVertical: 9,
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: COLORS.ink,
+    },
+    quickNlBtn: {
+      backgroundColor: COLORS.indigo,
+      borderRadius: 11,
+      paddingHorizontal: 13,
+      paddingVertical: 10,
+      alignItems: 'center',
+    },
+    quickNlBtnText: {
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: '#FFFFFF',
+    },
+    quickManualSwitch: {
+      alignSelf: 'center',
+      paddingTop: 4,
+    },
+    quickManualSwitchText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: COLORS.inkMuted,
+    },
+    quickPreviewCard: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1.5,
+      borderColor: COLORS.indigo,
+      borderRadius: 14,
+      padding: 12,
+      marginBottom: 10,
+      gap: 8,
+    },
+    quickPreviewTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    quickPreviewAmt: {
+      fontSize: 15,
+      fontWeight: '900',
+      color: COLORS.ink,
+    },
+    quickPreviewTag: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: COLORS.indigo,
+      marginTop: 2,
+    },
+    quickPreviewNote: {
+      fontSize: 11,
+      color: COLORS.inkSoft,
+      marginTop: 2,
+    },
+    quickEditToggle: {
+      alignSelf: 'flex-end',
+      borderTopWidth: 1,
+      borderTopColor: COLORS.border,
+      paddingTop: 6,
+      width: '100%',
+      alignItems: 'flex-end',
+    },
+    quickEditToggleText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    exportIntro: {
+      fontSize: 13,
+      color: COLORS.inkMuted,
+      marginBottom: 12,
+      lineHeight: 19,
+    },
+    exportOptionCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: COLORS.cardWarm,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 14,
+      padding: 13,
+      marginBottom: 10,
+    },
+    exportOptionEmoji: {
+      fontSize: 22,
+    },
+    exportOptionTitle: {
+      fontSize: 14,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    exportOptionSub: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+      lineHeight: 16,
+    },
+    exportOptionArrow: {
+      fontSize: 16,
+      fontWeight: '900',
+      color: COLORS.indigo,
+    },
+    exportToggleRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 10,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 12,
+      padding: 11,
+      marginTop: 2,
+    },
+    exportCheckbox: {
+      width: 20,
+      height: 20,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.card,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 1,
+    },
+    exportCheckboxActive: {
+      borderColor: COLORS.indigo,
+      backgroundColor: COLORS.indigo,
+    },
+    exportCheckmark: {
+      fontSize: 12,
+      fontWeight: '900',
+      color: '#FFFFFF',
+    },
+    exportToggleTitle: {
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    exportToggleSub: {
+      fontSize: 11,
+      color: COLORS.inkMuted,
+      marginTop: 2,
     },
   });

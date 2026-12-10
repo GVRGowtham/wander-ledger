@@ -47,6 +47,8 @@ import {
   saveFxRates,
   saveFxRateSnapshot,
   TripEditablePatch,
+  loadCustomPaymentMethods,
+  saveCustomPaymentMethods,
   updateFlight,
   updateMemory,
   updateSpendItemFxSettings,
@@ -255,6 +257,9 @@ interface AppContextValue {
   addMemory: (memory: Memory) => void;
   editMemory: (memoryId: string, patch: MemoryEditablePatch) => Promise<void>;
   removeMemory: (memoryId: string) => Promise<{ cloudSynced: boolean }>;
+  customPaymentMethods: string[];
+  addCustomPaymentMethod: (label: string) => string[];
+  removeCustomPaymentMethod: (label: string) => string[];
   getFlightsForTrip: (tripId: string) => Flight[];
   getTransportsForTrip: (tripId: string) => TransportLeg[];
   getStopsForTrip: (tripId: string) => TripStop[];
@@ -288,6 +293,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [allExpenses, setAllExpenses] = useState<Expense[]>([]);
   const [allMemories, setAllMemories] = useState<Memory[]>([]);
   const [loyaltyAccounts, setLoyaltyAccounts] = useState<LoyaltyAccount[]>([]);
+  const [customPaymentMethods, setCustomPaymentMethods] = useState<string[]>([]);
   const [fxRates, setFxRates] = useState<FxRatesMap>(DEFAULT_USD_RATES);
   const [fxSnapshots, setFxSnapshots] = useState<FxRateSnapshotsMap>({});
   const [fxSource, setFxSource] = useState<'live' | 'fallback'>('fallback');
@@ -369,6 +375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAllExpenses(nextExpenses);
     setAllMemories(listMemories());
     setLoyaltyAccounts(listLoyaltyAccounts());
+    setCustomPaymentMethods(loadCustomPaymentMethods());
     setPendingSyncCount(getPendingSyncCount());
     setFxSnapshots(storedFxSnapshots);
     fxSnapshotsRef.current = storedFxSnapshots;
@@ -1268,6 +1275,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [refreshAll]
   );
 
+  const addCustomPaymentMethod = useCallback((label: string): string[] => {
+    const clean = label.trim().slice(0, 32);
+    if (!clean) return loadCustomPaymentMethods();
+    const next = saveCustomPaymentMethods([...loadCustomPaymentMethods(), clean]);
+    setCustomPaymentMethods(next);
+    markLocalDataModified();
+    return next;
+  }, []);
+
+  const removeCustomPaymentMethod = useCallback((label: string): string[] => {
+    const key = label.trim().toLowerCase();
+    const next = saveCustomPaymentMethods(
+      loadCustomPaymentMethods().filter((m) => m.toLowerCase() !== key)
+    );
+    setCustomPaymentMethods(next);
+    markLocalDataModified();
+    return next;
+  }, []);
+
   return (
     <AppContext.Provider
       value={{
@@ -1304,6 +1330,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         allExpenses,
         allMemories,
         loyaltyAccounts,
+        customPaymentMethods,
+        addCustomPaymentMethod,
+        removeCustomPaymentMethod,
         fxRates,
         fxSnapshots,
         fxSource,

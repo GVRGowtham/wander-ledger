@@ -10,6 +10,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
 import { AskLedgerModal } from '../components/modals/AskLedgerModal';
+import { QuickAddExpenseModal } from '../components/modals/QuickAddExpenseModal';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { getTripDayProgress, getTripStatus } from '../db/database';
@@ -63,6 +64,7 @@ export const TripsHubScreen: React.FC<Props> = ({
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [askInitialQuery, setAskInitialQuery] = useState('');
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
 
   const openAskLedger = (q?: string) => {
     setAskInitialQuery((q ?? searchQuery).trim());
@@ -142,9 +144,21 @@ export const TripsHubScreen: React.FC<Props> = ({
           </View>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.newTripPill} onPress={onNewTrip} activeOpacity={0.8}>
-          <Text style={styles.newTripPillText}>+ Trip</Text>
-        </TouchableOpacity>
+        <View style={styles.headerActions}>
+          {trips.length > 0 && (
+            <TouchableOpacity
+              style={styles.quickAddPill}
+              onPress={() => setQuickAddOpen(true)}
+              activeOpacity={0.82}
+              accessibilityLabel="Quick Add Expense"
+            >
+              <Text style={styles.quickAddPillText}>⚡ Quick</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.newTripPill} onPress={onNewTrip} activeOpacity={0.8}>
+            <Text style={styles.newTripPillText}>+ Trip</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Search & Ask Hybrid Bar + Year Filter Strip */}
@@ -533,6 +547,10 @@ export const TripsHubScreen: React.FC<Props> = ({
       onClose={() => setAskModalOpen(false)}
       onOpenTrip={onOpenTrip}
     />
+    <QuickAddExpenseModal
+      visible={quickAddOpen}
+      onClose={() => setQuickAddOpen(false)}
+    />
     </>
   );
 };
@@ -762,6 +780,20 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     avatarText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
     greeting: { fontSize: 15, fontWeight: '900', color: COLORS.ink },
     subGreeting: { fontSize: 12, color: COLORS.inkMuted, marginTop: 1 },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+    },
+    quickAddPill: {
+      backgroundColor: COLORS.surfaceMuted,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.indigo,
+    },
+    quickAddPillText: { color: COLORS.indigo, fontWeight: '800', fontSize: 13 },
     newTripPill: {
       backgroundColor: COLORS.coralSoft,
       paddingHorizontal: 15,

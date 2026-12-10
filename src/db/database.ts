@@ -101,6 +101,7 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       home_cost REAL,
       fx_date TEXT,
       pay_later INTEGER NOT NULL DEFAULT 0,
+      payment_method TEXT,
       notes TEXT,
       created_at TEXT NOT NULL
     );
@@ -130,6 +131,7 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       home_cost REAL NOT NULL DEFAULT 0,
       fx_date TEXT,
       pay_later INTEGER NOT NULL DEFAULT 0,
+      payment_method TEXT,
       points_redeemed INTEGER NOT NULL DEFAULT 0,
       points_program TEXT,
       cash_value_estimate REAL,
@@ -264,6 +266,9 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
     if (!trnCols.some((c) => c.name === 'pay_later')) {
       db.execSync('ALTER TABLE transports ADD COLUMN pay_later INTEGER NOT NULL DEFAULT 0');
     }
+    if (!trnCols.some((c) => c.name === 'payment_method')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN payment_method TEXT');
+    }
   } catch {
     // Ignore if already migrated
   }
@@ -274,6 +279,9 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
     }
     if (!stayCols.some((c) => c.name === 'pay_later')) {
       db.execSync('ALTER TABLE stays ADD COLUMN pay_later INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!stayCols.some((c) => c.name === 'payment_method')) {
+      db.execSync('ALTER TABLE stays ADD COLUMN payment_method TEXT');
     }
   } catch {
     // Ignore if already migrated
@@ -783,6 +791,7 @@ export function listTransports(tripId?: string): TransportLeg[] {
       r.home_cost !== null && r.home_cost !== undefined ? Number(r.home_cost) : undefined,
     fxDate: (r.fx_date as string) || undefined,
     payLater: Number(r.pay_later ?? 0) === 1,
+    paymentMethod: (r.payment_method as string) || undefined,
     notes: (r.notes as string) || undefined,
     createdAt: String(r.created_at),
   }));
@@ -794,8 +803,8 @@ export function insertTransport(t: TransportLeg, options?: DbWriteOptions): void
     `INSERT OR REPLACE INTO transports (
       id, trip_id, mode, title, operator_name, reference_code,
       origin, destination, start_date, end_date, seat_or_vehicle,
-      distance_km, cost_amount, currency, home_cost, fx_date, pay_later, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      distance_km, cost_amount, currency, home_cost, fx_date, pay_later, payment_method, notes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       t.id,
       t.tripId,
@@ -814,6 +823,7 @@ export function insertTransport(t: TransportLeg, options?: DbWriteOptions): void
       t.homeCost ?? null,
       t.fxDate ?? null,
       t.payLater ? 1 : 0,
+      t.paymentMethod ?? null,
       t.notes ?? null,
       t.createdAt,
     ]
@@ -908,6 +918,7 @@ export function listStays(tripId?: string): Stay[] {
     homeCost: Number(r.home_cost ?? 0),
     fxDate: (r.fx_date as string) || undefined,
     payLater: Number(r.pay_later ?? 0) === 1,
+    paymentMethod: (r.payment_method as string) || undefined,
     pointsRedeemed: Number(r.points_redeemed ?? 0),
     pointsProgram: (r.points_program as string) || undefined,
     cashValueEstimate: r.cash_value_estimate ? Number(r.cash_value_estimate) : undefined,
@@ -923,8 +934,8 @@ export function insertStay(s: Stay, options?: DbWriteOptions): void {
     `INSERT OR REPLACE INTO stays (
       id, trip_id, name, stay_type, address, confirmation_code,
       check_in, check_out, nights, cost_cash, currency, home_cost, fx_date, pay_later,
-      points_redeemed, points_program, cash_value_estimate, receipt_uri, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      payment_method, points_redeemed, points_program, cash_value_estimate, receipt_uri, notes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       s.id,
       s.tripId,
@@ -940,6 +951,7 @@ export function insertStay(s: Stay, options?: DbWriteOptions): void {
       s.homeCost,
       s.fxDate ?? null,
       s.payLater ? 1 : 0,
+      s.paymentMethod ?? null,
       s.pointsRedeemed,
       s.pointsProgram ?? null,
       s.cashValueEstimate ?? null,
@@ -1518,4 +1530,43 @@ export function clearAllLocalData(): void {
     DELETE FROM loyalty_accounts;
     DELETE FROM sync_queue;
   `);
+}
+
+const CUSTOM_PAYMENT_METHODS_META_KEY = 'custom_payment_methods_v1';
+
+export function loadCustomPaymentMethods(): string[] {
+  try {
+    const raw = getAppMeta(CUSTOM_PAYMENT_METHODS_META_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      const label = String(item || '').trim().slice(0, 32);
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(label);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomPaymentMethods(labels: string[]): string[] {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of labels) {
+    const label = String(item || '').trim().slice(0, 32);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(label);
+  }
+  setAppMeta(CUSTOM_PAYMENT_METHODS_META_KEY, JSON.stringify(clean));
+  return clean;
 }

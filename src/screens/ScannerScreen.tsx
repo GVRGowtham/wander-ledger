@@ -15,6 +15,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { DatePickerField } from '../components/forms/DatePickerField';
+import { PaymentMethodPicker } from '../components/forms/PaymentMethodPicker';
 import { PlaceAddressHelper } from '../components/forms/PlaceAddressHelper';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
 import { BulkBillReviewView } from '../components/scanner/BulkBillReviewView';
@@ -55,6 +56,7 @@ import {
   runMultiImageOcrAndSave,
 } from '../services/documentImportService';
 import { CurrencySuggestionsBar } from '../components/forms/CurrencyField';
+import { detectPaymentMethodFromText } from '../services/paymentMethods';
 import {
   resolveSmartScanCurrency,
   resolveTripCurrencies,
@@ -127,6 +129,9 @@ export const ScannerScreen: React.FC<Props> = ({
     getTransportsForTrip,
     getStopsForTrip,
     getExpensesForTrip,
+    customPaymentMethods,
+    addCustomPaymentMethod,
+    removeCustomPaymentMethod,
   } = useApp();
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -172,6 +177,17 @@ export const ScannerScreen: React.FC<Props> = ({
     defaultTripId || trips[0]?.id || ''
   );
   const [receiptIsShared, setReceiptIsShared] = useState(false);
+  const [receiptPaymentMethod, setReceiptPaymentMethod] = useState<string | undefined>(undefined);
+
+  // Auto-detect payment method hint (UPI/Cash/Forex/Card/custom cards) whenever new OCR text arrives
+  useEffect(() => {
+    if (!lastRawOcrText) {
+      setReceiptPaymentMethod(undefined);
+      return;
+    }
+    const detected = detectPaymentMethodFromText(lastRawOcrText, customPaymentMethods);
+    setReceiptPaymentMethod(detected);
+  }, [lastRawOcrText, customPaymentMethods]);
 
   // --- BULK BILL SCANNER STATE (up to 20 bills from Camera Batch, Gallery, or Share Sheet) ---
   const [captureBatchMode, setCaptureBatchMode] = useState(false);
@@ -183,6 +199,7 @@ export const ScannerScreen: React.FC<Props> = ({
   );
   const [bulkAllShared, setBulkAllShared] = useState(false);
   const [appliedBatchCategory, setAppliedBatchCategory] = useState<ExpenseCategory | 'auto'>('auto');
+  const [bulkBatchPaymentMethod, setBulkBatchPaymentMethod] = useState<string | undefined>(undefined);
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkSaveProgress, setBulkSaveProgress] = useState('');
   const [rotatingBulkDraftId, setRotatingBulkDraftId] = useState<string | null>(null);
@@ -728,6 +745,10 @@ export const ScannerScreen: React.FC<Props> = ({
           fxRateUsed: rate,
           expenseDate: draft.date,
           fxDate: resolveDefaultFxDate(draft.date),
+          paymentMethod:
+            bulkBatchPaymentMethod?.trim() ||
+            detectPaymentMethodFromText(draft.rawOcrText || '', customPaymentMethods) ||
+            undefined,
           receiptUri: savedReceiptUri,
           receiptRawText: draft.rawOcrText,
           isShared: isCollab ? bulkAllShared : false,
@@ -740,6 +761,7 @@ export const ScannerScreen: React.FC<Props> = ({
       addExpensesBatch(expensesToInsert);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setBulkDrafts([]);
+      setBulkBatchPaymentMethod(undefined);
       setBulkReviewOpen(false);
       onSavedToTrip(finalTripId);
     } catch (err) {
@@ -1577,6 +1599,7 @@ export const ScannerScreen: React.FC<Props> = ({
         fxRateUsed: rate,
         expenseDate: scanResult.date,
         fxDate: resolveDefaultFxDate(scanResult.date),
+        paymentMethod: receiptPaymentMethod?.trim() || undefined,
         receiptUri: scanResult.imageUri,
         receiptRawText: scanResult.rawText,
         isShared: targetTripIsCollab ? receiptIsShared : false,
@@ -1585,6 +1608,7 @@ export const ScannerScreen: React.FC<Props> = ({
         createdAt: now,
       });
       setReceiptIsShared(false);
+      setReceiptPaymentMethod(undefined);
     }
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -1619,6 +1643,11 @@ export const ScannerScreen: React.FC<Props> = ({
         onToggleAllShared={setBulkAllShared}
         appliedBatchCategory={appliedBatchCategory}
         onApplyCategoryToAll={handleApplyBatchCategory}
+        batchPaymentMethod={bulkBatchPaymentMethod}
+        onChangeBatchPaymentMethod={setBulkBatchPaymentMethod}
+        customPaymentMethods={customPaymentMethods}
+        onAddCustomPaymentMethod={addCustomPaymentMethod}
+        onRemoveCustomPaymentMethod={removeCustomPaymentMethod}
         onUpdateDraft={handleUpdateBulkDraft}
         onRemoveDraft={handleRemoveBulkDraft}
         onRotateDraft={handleRotateBulkDraft}
@@ -2715,6 +2744,14 @@ export const ScannerScreen: React.FC<Props> = ({
                       );
                     })}
                   </ScrollView>
+                  <PaymentMethodPicker
+                    value={receiptPaymentMethod}
+                    onChange={setReceiptPaymentMethod}
+                    customMethods={customPaymentMethods}
+                    onAddCustom={addCustomPaymentMethod}
+                    onRemoveCustom={removeCustomPaymentMethod}
+                    compact
+                  />
                   {targetTripIsCollab && (
                     <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                       <TouchableOpacity

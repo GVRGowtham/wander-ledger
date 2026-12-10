@@ -34,6 +34,8 @@ export interface SpendLedgerItem {
   fxRateUsed: number;
   isShared: boolean;
   authorName?: string;
+  paymentMethod?: string;
+  notes?: string;
   subtitle?: string;
   receiptUri?: string;
   receiptRawText?: string;
@@ -43,7 +45,22 @@ export interface TripSpendLedger {
   items: SpendLedgerItem[];
   totalSpentPreferred: number;
   categoryTotals: Record<string, number>;
+  paymentMethodTotals: Record<string, number>;
   preferredCurrency: string;
+}
+
+export interface TripBurnRateSummary {
+  totalDays: number;
+  elapsedDays: number;
+  remainingDays: number;
+  avgPerDay: number;
+  budgetPreferred: number;
+  remainingBudget: number;
+  remainingPerDay: number | null;
+  percentUsed: number;
+  isActiveTrip: boolean;
+  isUpcomingTrip: boolean;
+  isOverBudget: boolean;
 }
 
 const YMD_RX = /^\d{4}-\d{2}-\d{2}$/;
@@ -296,6 +313,8 @@ export function buildTripSpendLedger(input: {
       fxRateUsed: rate,
       isShared: Boolean(e.isShared),
       authorName: e.authorName,
+      paymentMethod: e.paymentMethod,
+      notes: e.notes,
       receiptUri: e.receiptUri,
       receiptRawText: e.receiptRawText,
     });
@@ -343,6 +362,8 @@ export function buildTripSpendLedger(input: {
       rateSource,
       fxRateUsed: rate,
       isShared: false,
+      paymentMethod: t.paymentMethod,
+      notes: t.notes,
       subtitle: `${modeLabel} • ${t.origin} → ${t.destination}`,
     });
   }
@@ -379,6 +400,8 @@ export function buildTripSpendLedger(input: {
       rateSource,
       fxRateUsed: rate,
       isShared: false,
+      paymentMethod: s.paymentMethod,
+      notes: s.notes,
       subtitle: `🏨 ${s.nights} ${s.nights === 1 ? 'night' : 'nights'}`,
       receiptUri: s.receiptUri,
     });
@@ -387,17 +410,89 @@ export function buildTripSpendLedger(input: {
   items.sort((a, b) => b.date.localeCompare(a.date));
 
   const categoryTotals: Record<string, number> = {};
+  const paymentMethodTotals: Record<string, number> = {};
   let total = 0;
   for (const item of items) {
     total += item.convertedAmount;
     categoryTotals[item.category] =
       Math.round(((categoryTotals[item.category] ?? 0) + item.convertedAmount) * 100) / 100;
+    const pmKey = (item.paymentMethod || '').trim() || 'Unspecified';
+    paymentMethodTotals[pmKey] =
+      Math.round(((paymentMethodTotals[pmKey] ?? 0) + item.convertedAmount) * 100) / 100;
   }
 
   return {
     items,
     totalSpentPreferred: Math.round(total * 100) / 100,
     categoryTotals,
+    paymentMethodTotals,
     preferredCurrency: preferred,
+  };
+}
+
+/**
+ * Computes daily spend pacing & remaining budget/day for a trip.
+ * - Active trips divide spend by elapsed days so far and budget remainder by remaining days.
+ * - Completed/past trips divide total spend by full trip duration.
+ * - Upcoming trips show total budget/day planned.
+ */
+export function computeTripBurnRate(input: {
+  startDate: string;
+  endDate: string;
+  totalSpentPreferred: number;
+  budgetPreferred: number;
+  todayYmd?: string;
+}): TripBurnRateSummary {
+  const today = normalizeYmdDate(input.todayYmd) ?? getTodayYmd();
+  const start = normalizeYmdDate(input.startDate) ?? today;
+  const end = normalizeYmdDate(input.endDate) ?? start;
+
+  const startMs = Date.parse(`${start}T12:00:00Z`);
+  const endMs = Date.parse(`${end}T12:00:00Z`);
+  const todayMs = Date.parse(`${today}T12:00:00Z`);
+
+  const totalDays =
+    !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs
+      ? Math.max(1, Math.round((endMs - startMs) / 86400000) + 1)
+      : 1;
+
+  const isUpcomingTrip = today < start;
+  const isActiveTrip = today >= start && today <= end;
+
+  let elapsedDays = totalDays;
+  let remainingDays = 0;
+  if (isUpcomingTrip) {
+    elapsedDays = 0;
+    remainingDays = totalDays;
+  } else if (isActiveTrip) {
+    elapsedDays = Math.max(1, Math.min(totalDays, Math.round((todayMs - startMs) / 86400000) + 1));
+    remainingDays = Math.max(0, totalDays - elapsedDays);
+  }
+
+  const spent = Math.max(0, Number(input.totalSpentPreferred || 0));
+  const budget = Math.max(0, Number(input.budgetPreferred || 0));
+  const divisor = elapsedDays > 0 ? elapsedDays : totalDays;
+  const avgPerDay = Math.round((spent / divisor) * 100) / 100;
+  const remainingBudget = Math.round((budget - spent) * 100) / 100;
+  const isOverBudget = budget > 0 && spent > budget;
+  const percentUsed = budget > 0 ? Math.round((spent / budget) * 100) : 0;
+
+  let remainingPerDay: number | null = null;
+  if (budget > 0 && remainingBudget > 0 && remainingDays > 0) {
+    remainingPerDay = Math.round((remainingBudget / remainingDays) * 100) / 100;
+  }
+
+  return {
+    totalDays,
+    elapsedDays,
+    remainingDays,
+    avgPerDay,
+    budgetPreferred: budget,
+    remainingBudget,
+    remainingPerDay,
+    percentUsed,
+    isActiveTrip,
+    isUpcomingTrip,
+    isOverBudget,
   };
 }

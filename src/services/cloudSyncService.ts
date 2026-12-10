@@ -19,6 +19,8 @@ import {
   listTrips,
   listTripStops,
   loadAllFxRateSnapshots,
+  loadCustomPaymentMethods,
+  saveCustomPaymentMethods,
   saveFxRateSnapshot,
   setAppMeta,
   upsertLoyaltyAccount,
@@ -834,6 +836,7 @@ export function buildLocalBackupSnapshot(): LocalBackupSnapshot {
     memories: listMemories(),
     loyaltyAccounts: listLoyaltyAccounts(),
     fxSnapshots: loadAllFxRateSnapshots(),
+    customPaymentMethods: loadCustomPaymentMethods(),
   };
 }
 
@@ -890,6 +893,10 @@ export function restoreFromBackupSnapshot(snapshot: LocalBackupSnapshot): {
         saveFxRateSnapshot(dateKey, ratesMap, 'live');
       }
     }
+  }
+  if (Array.isArray(snapshot.customPaymentMethods) && snapshot.customPaymentMethods.length > 0) {
+    const merged = [...loadCustomPaymentMethods(), ...snapshot.customPaymentMethods];
+    saveCustomPaymentMethods(merged);
   }
 
   return { tripsRestored, itemsRestored };

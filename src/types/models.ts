@@ -110,6 +110,7 @@ export interface TransportLeg {
   homeCost?: number; // Converted cost in trip home currency
   fxDate?: string; // YYYY-MM-DD payment/booking date whose FX rate is locked
   payLater?: boolean; // true = unpaid / pay-at-pickup booking (uses live rate until startDate)
+  paymentMethod?: string;
   notes?: string;
   createdAt: string;
 }
@@ -139,6 +140,7 @@ export interface Stay {
   homeCost: number;
   fxDate?: string; // YYYY-MM-DD payment/booking date whose FX rate is locked
   payLater?: boolean; // true = pay-at-property future stay (uses live rate until checkIn)
+  paymentMethod?: string;
   pointsRedeemed: number;
   pointsProgram?: string;
   cashValueEstimate?: number;

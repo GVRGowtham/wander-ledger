@@ -8,6 +8,11 @@ import {
   LedgerQueryPlan,
   RichQueryIntent,
 } from './ledgerChatTypes';
+import {
+  detectPaymentMethodFromText,
+  formatPaymentMethodBadge,
+  matchesPaymentMethodFilter,
+} from './paymentMethods';
 import { convertAmountToPreferred, resolveItemFxRateDate } from './spendCurrencyUtils';
 import {
   CountryStamp,
@@ -1231,12 +1236,44 @@ export function parseDeterministicQueryPlan(
   const matchedCatWords = new Set(
     [...includeCategories, ...excludeCategories].flatMap((c) => CATEGORY_ALIASES[c])
   );
+  // Collect custom payment methods present in this ledger so queries like "How much on HDFC Forex?" match cleanly
+  const knownPaymentMethods = Array.from(
+    new Set(
+      [
+        ...dataset.expenses.map((e) => e.paymentMethod),
+        ...dataset.stays.map((s) => s.paymentMethod),
+        ...dataset.transports.map((t) => t.paymentMethod),
+      ]
+        .map((m) => (m || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const isPaymentBreakdownIntent =
+    /\b(?:payment\s*method(?:s)?|how\s+did\s+i\s+pay|paid\s+by|split\s+by\s+payment|payment\s+breakdown)\b/i.test(
+      queryNorm
+    ) ||
+    /\b(?:cash|upi|card|forex)\s+(?:vs|versus|or|compared\s+to)\s+(?:cash|upi|card|forex)\b/i.test(
+      queryNorm
+    );
+  const detectedPaymentMethod = isPaymentBreakdownIntent
+    ? null
+    : detectPaymentMethodFromText(rawQuery, knownPaymentMethods) ?? null;
+  const paymentMethod =
+    detectedPaymentMethod ?? (isFollowUp ? prevContext.paymentMethod ?? null : null);
+
+  const paymentStopWords = new Set<string>([
+    'upi', 'gpay', 'phonepe', 'paytm', 'cash', 'card', 'cards', 'forex', 'credit', 'debit',
+    'bank', 'transfer', 'visa', 'mastercard', 'amex', 'payment', 'payments', 'method', 'methods',
+    ...(paymentMethod ? tokenize(paymentMethod) : []),
+  ]);
+
   const residualTerms = tokenize(cleanedQuery).filter(
     (w) =>
       !STOP_WORDS.has(w) &&
       !matchedTripWords.has(w) &&
       !matchedCatWords.has(w) &&
       !MONTH_WORDS.has(w) &&
+      !paymentStopWords.has(w) &&
       w !== year &&
       !/^\d+k?$/.test(w)
   );
@@ -1247,6 +1284,8 @@ export function parseDeterministicQueryPlan(
     intent = 'geography';
   } else if (isTripsOverviewIntent) {
     intent = 'trips_overview';
+  } else if (isPaymentBreakdownIntent) {
+    intent = 'payment_breakdown';
   } else if (isCompareCue && tripIds.length >= 2) {
     intent = 'trip_compare';
   } else if (isCategoryCompareIntent) {
@@ -1275,6 +1314,7 @@ export function parseDeterministicQueryPlan(
     (isSpendIntent ||
       includeCategories.length > 0 ||
       excludeCategories.length > 0 ||
+      Boolean(paymentMethod) ||
       month !== null ||
       (isFollowUp && matchedTrips.length > 0)) &&
     residualTerms.length === 0
@@ -1284,8 +1324,9 @@ export function parseDeterministicQueryPlan(
       matchedTrips.length > 0 &&
       newlyIncluded.length === 0 &&
       newlyExcluded.length === 0 &&
+      !detectedPaymentMethod &&
       prevContext.lastIntent &&
-      ['budget_check', 'daily_average', 'day_breakdown', 'summary', 'stays', 'geography'].includes(
+      ['budget_check', 'daily_average', 'day_breakdown', 'summary', 'stays', 'geography', 'payment_breakdown'].includes(
         prevContext.lastIntent
       )
     ) {
@@ -1304,6 +1345,7 @@ export function parseDeterministicQueryPlan(
     month,
     includeCategories,
     excludeCategories,
+    paymentMethod,
     minAmountHome,
     maxAmountHome,
     direction: isCheapest ? 'lowest' : 'highest',
@@ -1402,14 +1444,26 @@ export function executeLedgerQueryPlan(
     return true;
   };
 
+  const matchesPayment = (pm?: string): boolean => {
+    if (!plan.paymentMethod) return true;
+    return matchesPaymentMethodFilter(pm, plan.paymentMethod);
+  };
+
   const filteredExpenses = scopedExpenses.filter(
-    (e) => isCatAllowed(e.category) && matchesAmountRange(expHome(e))
+    (e) =>
+      isCatAllowed(e.category) &&
+      matchesAmountRange(expHome(e)) &&
+      matchesPayment(e.paymentMethod)
   );
   const filteredStays = isCatAllowed('lodging')
-    ? pricedScopedStays.filter((st) => matchesAmountRange(stayHome(st)))
+    ? pricedScopedStays.filter(
+        (st) => matchesAmountRange(stayHome(st)) && matchesPayment(st.paymentMethod)
+      )
     : [];
   const filteredTransports = isCatAllowed('transit')
-    ? pricedScopedTransports.filter((tr) => matchesAmountRange(transHome(tr)))
+    ? pricedScopedTransports.filter(
+        (tr) => matchesAmountRange(transHome(tr)) && matchesPayment(tr.paymentMethod)
+      )
     : [];
 
   const scopeLabel =
@@ -1497,6 +1551,9 @@ export function executeLedgerQueryPlan(
     if (plan.year) tags.push(`🗓 ${plan.year}`);
     for (const c of includeCats) tags.push(`🏷 ${CATEGORY_LABELS[c]}`);
     for (const c of excludeCats) tags.push(`🚫 Excl. ${CATEGORY_LABELS[c]}`);
+    if (plan.paymentMethod) {
+      tags.push(formatPaymentMethodBadge(plan.paymentMethod));
+    }
     if (plan.minAmountHome !== null) {
       tags.push(`≥ ${formatMoney(plan.minAmountHome, homeCurr)}`);
     }
@@ -1527,6 +1584,12 @@ export function executeLedgerQueryPlan(
         chips.push(
           `Compare ${formatTripShortName(targetTrips[0])} vs ${formatTripShortName(targetTrips[1])}`
         );
+      }
+    } else if (activeIntent === 'payment_breakdown') {
+      chips.push('How much per day?');
+      chips.push('Biggest expense');
+      if (singleTrip && otherTrip) {
+        chips.push(`What about ${formatTripShortName(otherTrip)}?`);
       }
     } else if (
       activeIntent === 'spend_total' ||
@@ -1595,6 +1658,7 @@ export function executeLedgerQueryPlan(
       activeMonth: plan.month,
       includeCategories: includeCats,
       excludeCategories: excludeCats,
+      paymentMethod: plan.paymentMethod ?? null,
       minAmountHome: plan.minAmountHome,
       maxAmountHome: plan.maxAmountHome,
       lastIntent: overrideIntent,
@@ -1605,6 +1669,80 @@ export function executeLedgerQueryPlan(
     appliedFilterTags,
     deterministicReply,
   });
+
+  // --- 0C. PAYMENT METHOD BREAKDOWN ("how did I pay?", "UPI vs Cash", "payment method breakdown") ---
+  if (plan.intent === 'payment_breakdown') {
+    const byPm = new Map<string, { amountHome: number; count: number }>();
+    const addPm = (pm: string | undefined, amount: number) => {
+      if (amount <= 0) return;
+      const key = (pm || '').trim() || 'Unspecified';
+      const cur = byPm.get(key) ?? { amountHome: 0, count: 0 };
+      cur.amountHome = Math.round((cur.amountHome + amount) * 100) / 100;
+      cur.count += 1;
+      byPm.set(key, cur);
+    };
+    for (const e of filteredExpenses) addPm(e.paymentMethod, expHome(e));
+    for (const st of filteredStays) addPm(st.paymentMethod, stayHome(st));
+    for (const tr of filteredTransports) addPm(tr.paymentMethod, transHome(tr));
+
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+    const entries = Array.from(byPm.entries())
+      .map(([method, v]) => ({
+        method,
+        amountHome: v.amountHome,
+        count: v.count,
+        sharePct: totalHome > 0 ? Math.round((v.amountHome / totalHome) * 100) : 0,
+      }))
+      .sort((a, b) => b.amountHome - a.amountHome);
+
+    const summaryLines = entries.map(
+      (e) =>
+        `${e.method === 'Unspecified' ? 'Unspecified' : formatPaymentMethodBadge(e.method)}: ${formatMoney(e.amountHome, homeCurr)} (${e.sharePct}%, ${e.count} ${e.count === 1 ? 'item' : 'items'})`
+    );
+    const headline =
+      entries.length > 0
+        ? `${formatMoney(totalHome, homeCurr)} across ${entries.length} ${entries.length === 1 ? 'Method' : 'Methods'}`
+        : `No payment data in ${scopeLabel}`;
+    const subline = entries.slice(0, 3).map((e) => `${e.method}: ${formatMoney(e.amountHome, homeCurr)}`).join(' · ');
+    const detReply =
+      entries.length > 0
+        ? `Here's how you paid in ${scopeLabel} (${formatMoney(totalHome, homeCurr)} total): ${summaryLines.join('; ')}.`
+        : `No spends with payment methods logged for ${scopeLabel} yet.`;
+
+    return finalize(
+      {
+        kind: 'spend_total',
+        displayMode: entries.length > 0 ? 'compact_spend' : 'text_only',
+        headline,
+        subline: subline || scopeLabel,
+        metrics: entries.slice(0, 4).map((e) => ({
+          label: e.method === 'Unspecified' ? 'Unspecified' : formatPaymentMethodBadge(e.method),
+          value: formatMoney(e.amountHome, homeCurr),
+        })),
+        categoryBreakdown: buildBreakdown(filteredExpenses, filteredStays, filteredTransports),
+        matchedExpenses: filteredExpenses.slice(0, 8).map((e) => ({
+          expense: e,
+          tripTitle: tripTitleOf(e.tripId),
+          homeValue: expHome(e),
+        })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: filteredStays.slice(0, 4).map((st) => ({
+          stay: st,
+          tripTitle: tripTitleOf(st.tripId),
+          homeCost: stayHome(st),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: [
+          `Scope: ${scopeLabel}. Total spend: ${formatMoney(totalHome, homeCurr)}.`,
+          `Payment method breakdown: ${summaryLines.join('; ') || 'none'}.`,
+        ].join('\n'),
+        prefersAiSummary: true,
+      },
+      detReply,
+      'payment_breakdown'
+    );
+  }
 
   // --- 0A. GEOGRAPHY / COUNTRIES / CITIES / PASSPORT ---
   if (plan.intent === 'geography') {

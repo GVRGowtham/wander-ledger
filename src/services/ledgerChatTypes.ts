@@ -3,6 +3,7 @@ import { ExpenseCategory } from '../types/models';
 export type RichQueryIntent =
   | 'geography'
   | 'trips_overview'
+  | 'payment_breakdown'
   | 'spend_total'
   | 'budget_check'
   | 'daily_average'
@@ -35,6 +36,7 @@ export interface LedgerConversationContext {
   activeMonth: number | null; // 1..12
   includeCategories: ExpenseCategory[];
   excludeCategories: ExpenseCategory[];
+  paymentMethod?: string | null;
   minAmountHome: number | null;
   maxAmountHome: number | null;
   lastIntent: RichQueryIntent | null;
@@ -49,6 +51,7 @@ export const EMPTY_CONVERSATION_CONTEXT: LedgerConversationContext = {
   activeMonth: null,
   includeCategories: [],
   excludeCategories: [],
+  paymentMethod: null,
   minAmountHome: null,
   maxAmountHome: null,
   lastIntent: null,
@@ -63,6 +66,7 @@ export interface LedgerQueryPlan {
   month: number | null;
   includeCategories: ExpenseCategory[];
   excludeCategories: ExpenseCategory[];
+  paymentMethod?: string | null;
   minAmountHome: number | null;
   maxAmountHome: number | null;
   direction: 'highest' | 'lowest';

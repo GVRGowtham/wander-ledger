@@ -23,6 +23,7 @@ export interface LocalBackupSnapshot {
   memories: Memory[];
   loyaltyAccounts: LoyaltyAccount[];
   fxSnapshots?: Record<string, Record<string, number>>;
+  customPaymentMethods?: string[];
 }
 
 export function normalizeIsoTimestamp(val?: string | null): string {

@@ -14,6 +14,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CurrencySuggestionsBar } from '../forms/CurrencyField';
 import { DatePickerField } from '../forms/DatePickerField';
+import { PaymentMethodPicker } from '../forms/PaymentMethodPicker';
 import {
   ReceiptLightboxItem,
   ReceiptLightboxModal,
@@ -58,6 +59,11 @@ interface Props {
   onToggleAllShared: (val: boolean) => void;
   appliedBatchCategory: ExpenseCategory | 'auto';
   onApplyCategoryToAll: (cat: ExpenseCategory | 'auto') => void;
+  batchPaymentMethod?: string;
+  onChangeBatchPaymentMethod?: (pm: string | undefined) => void;
+  customPaymentMethods?: string[];
+  onAddCustomPaymentMethod?: (label: string) => void;
+  onRemoveCustomPaymentMethod?: (label: string) => void;
   onUpdateDraft: (id: string, patch: Partial<BulkBillDraft>) => void;
   onRemoveDraft: (id: string) => void;
   onRotateDraft?: (id: string) => void | Promise<void>;
@@ -85,6 +91,11 @@ export const BulkBillReviewView: React.FC<Props> = ({
   onToggleAllShared,
   appliedBatchCategory,
   onApplyCategoryToAll,
+  batchPaymentMethod,
+  onChangeBatchPaymentMethod,
+  customPaymentMethods = [],
+  onAddCustomPaymentMethod,
+  onRemoveCustomPaymentMethod,
   onUpdateDraft,
   onRemoveDraft,
   onRotateDraft,
@@ -327,6 +338,18 @@ export const BulkBillReviewView: React.FC<Props> = ({
           </ScrollView>
 
           {/* Optional Shared Toggle for Collaborative Trips */}
+          {onChangeBatchPaymentMethod && (
+            <PaymentMethodPicker
+              label="Apply Payment Method to Batch (Optional)"
+              value={batchPaymentMethod}
+              onChange={onChangeBatchPaymentMethod}
+              customMethods={customPaymentMethods}
+              onAddCustom={onAddCustomPaymentMethod}
+              onRemoveCustom={onRemoveCustomPaymentMethod}
+              compact
+            />
+          )}
+
           {isCollabTrip && (
             <TouchableOpacity
               onPress={() => {

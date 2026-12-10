@@ -470,6 +470,7 @@ export const NewTripScreen: React.FC<Props> = ({
             ? resolveDefaultFxDate(trnStartDate)
             : undefined,
         payLater: costNum > 0 ? Boolean(transportDraft.payLater) : false,
+        paymentMethod: costNum > 0 ? transportDraft.paymentMethod?.trim() || undefined : undefined,
         notes: transportDraft.notes.trim() || undefined,
         createdAt: now,
       });
