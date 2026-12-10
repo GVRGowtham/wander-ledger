@@ -74,24 +74,66 @@ const EARLY_ACCESS_CONFIG = {
 })();
 
 /* --------------------------------------------------------------------------
-   3. Interactive 7-Tab Feature Explorer
+   3. Interactive Feature Explorer (9 Chapters)
    -------------------------------------------------------------------------- */
 (function initFeatureTabs() {
   const FEATURES = {
+    vault: {
+      img: 'assets/screen-bookings.webp',
+      alt: "Wanderer's Ledger Offline Travel Vault and Active Trip Today Mode",
+      heading: "Visas, passports & today's plan — ready at borders in airplane mode.",
+      summary:
+        'Keep every critical travel document offline in your Trip Travel Vault or evergreen Personal Travel Wallet — with optional fingerprint/PIN protection and an automatic "Today / Up Next" briefing whenever a trip is live or departing within 48 hours.',
+      points: [
+        [
+          'Trip Vault & Personal Travel Wallet',
+          'Store trip-specific Schengen visas, hotel vouchers, and museum QR tickets inside Bookings, while keeping your Passport copy, Travel Insurance, and License evergreen in Passport.',
+        ],
+        [
+          'Optional Biometric Lock & Multi-Page Zoom Viewer',
+          'Regular tickets open in one tap; protect sensitive IDs and visas with native fingerprint, face, or device PIN unlock — with crisp pinch-to-zoom, 1-tap Copy Ref #, and private Drive backup.',
+        ],
+        [
+          'Active Trip "Today / Up Next" Mode',
+          'Automatically surfaces your next flight (with PNR, seat & gate), today’s hotel with 1-tap Google Maps, and pinned Vault doc chips right on your Trips Hub and Trip Detail screen.',
+        ],
+      ],
+    },
+    ask: {
+      img: 'assets/screen-trips-dark.webp',
+      alt: "Wanderer's Ledger Ask My Ledger conversational on-device AI and Quick Add",
+      heading: 'Chat privately with your entire travel ledger — 100% on-device.',
+      summary:
+        'Ask natural questions about any trip, booking, card spend, or category with follow-up memory powered by on-device Gemini Nano on supported Android devices (plus instant offline search on every phone) — or type a quick expense like "Coffee 350 UPI".',
+      points: [
+        [
+          'Conversational Q&A with Follow-Up Context',
+          'Ask "How much did I spend on hotels in Japan?" or "What did I pay on my Infinia card?" and follow up naturally — with full visibility into flights, stays, transports, expenses & memories.',
+        ],
+        [
+          'Natural-Language Quick Add (⚡ Quick)',
+          'Type "Taxi 18 EUR cash yesterday" or "Blue Tokai 450 UPI" from Trips Hub or Trip Spend and watch merchant, amount, currency, category, date, and payment method fill in automatically.',
+        ],
+        [
+          '100% Private On-Device Processing',
+          'Powered by Android AICore (Gemini Nano) right on your phone with instant deterministic fallback — your travel history and bills never leave your device.',
+        ],
+      ],
+    },
     scan: {
       img: 'assets/screen-scan.webp',
       alt: "Wanderer's Ledger Smart Magic Scan multi-leg review screen",
-      heading: 'Share one PDF. Every leg falls into place.',
+      heading: 'Share one PDF. Every leg & Vault doc falls into place.',
       summary:
-        'Forward multi-page airline e-tickets, hotel vouchers, train tickets, or restaurant receipts straight from Gmail or WhatsApp — or frame any paper bill inside the dimmed Precision Scan Frame for auto-cropped, clutter-free offline OCR.',
+        'Forward multi-page airline e-tickets, hotel vouchers, visas, travel insurance, or restaurant receipts straight from Gmail or WhatsApp — with auto-cropped Precision Scan framing, 1-tap 90° rotation, and automatic Travel Vault filing.',
       points: [
         [
-          'Multi-City & Connecting Flight PDFs',
-          'Splits 4-flight itineraries — even flying into one city and home from another — into clean chronological flights while creating only one combined Spend entry.',
+          'Multi-City Flights & 1-Tap Save to Travel Vault',
+          'Splits 4-flight itineraries into chronological flights with one combined Spend entry, auto-detects Visas/Insurance/Passports as Vault Docs, and lets you save any booking PDF to your Travel Vault in one tap.',
         ],
         [
-          'Precision Scan Frame & Ad-Free Merchant Detection',
-          'A dimmed border highlights the exact scan window and crops out stapled bills or clutter automatically, while smart receipt parsing skips thermal-roll ads and locks onto the real merchant name.',
+          'Precision Scan Frame, 90° Rotate & On-Device AI Clean',
+          'A dimmed border crops out stapled neighbor bills automatically, 1-tap 90° rotation fixes sideways receipts on the spot, and optional on-device Gemini Nano cleans up tricky thermal bills.',
         ],
         [
           'One-Tap Amount & Smart Trip Currency Picker',
@@ -104,32 +146,32 @@ const EARLY_ACCESS_CONFIG = {
       alt: "Wanderer's Ledger Bulk Bill Scanner review queue showing 4 receipts with EXIF photo date, duplicate guard, and 1-tap category apply",
       heading: 'Came home with a stack of bills? Scan 20 in under a minute.',
       summary:
-        'Snap receipts back-to-back in Batch Shoot mode while offline OCR reads in the background, pick up to 20 bill photos from your Gallery, or share a stack straight from Photos — then review and save the whole trip in one tap.',
+        'Snap receipts back-to-back in Batch Shoot mode while offline OCR reads in the background, pick up to 20 bill photos from your Gallery, or share a stack straight from Photos — complete with 90° rotate, payment method tagging, and 1-tap save.',
       points: [
         [
           'Batch Camera Shoot, Gallery & Share Sheet (Up to 20 Bills)',
           'Keep shooting without leaving the camera or share up to 20 bill photos from Photos at once. Choosing 2–3 photos lets you pick Separate Bills or Pages of 1 Booking in one tap.',
         ],
         [
-          'Photo Date Fallback & Smart Duplicate Guard',
-          'When a crumpled thermal bill’s date isn’t readable, Wanderer’s Ledger falls back to the photo’s original capture date — and flags possible duplicates already logged in your trip.',
+          'Photo Date Fallback, Rotate & Smart Duplicate Guard',
+          'Falls back to the photo’s original capture date on faded thermal bills, lets you rotate sideways receipts or run on-device AI Clean per bill, and flags duplicates already logged.',
         ],
         [
-          'Auto Categories + Optional Apply-to-All',
-          'Every receipt gets its own auto-detected category (Food & Drink, Fuel & Tolls, Experiences) with a 1-tap shortcut to apply one category across the whole batch whenever you like.',
+          'Auto Categories + Batch Payment Method Tagging',
+          'Every receipt gets its own auto-detected category and payment hint, with optional 1-tap Apply Category or Payment Method across the entire batch.',
         ],
       ],
     },
     drive: {
       img: 'assets/screen-passport.webp',
-      alt: "Wanderer's Ledger Passport screen showing Private Google Drive Backup and Appearance switcher",
+      alt: "Wanderer's Ledger Passport screen showing Private Google Drive Backup and Personal Travel Wallet",
       heading: 'Completely private to you — stored only in your own Drive.',
       summary:
-        'Your trips, expenses, and photos stay strictly yours and never pass through our servers. Optional personal backups save directly from your phone into Google Drive’s private hidden app folder — giving you full privacy and effortless backup.',
+        'Your trips, Travel Vault PDFs, expenses, custom cards, and photos stay strictly yours and never pass through our servers. Optional personal backups save directly from your phone into Google Drive’s private hidden app folder.',
       points: [
         [
-          'Stored Strictly in Your Google Drive',
-          'Uses only Google Drive’s isolated hidden app folder — Wanderer’s Ledger never sees your other Drive files, and your data never touches our servers.',
+          'Full Vault & Travelogue Sync in Your Own Drive',
+          'Uses only Google Drive’s isolated hidden app folder — backing up every trip, Vault document page, receipt, custom payment card, and photo without ever seeing your other Drive files.',
         ],
         [
           'Auto Daily Backup & Wi-Fi-Only Full Photos',
@@ -137,70 +179,70 @@ const EARLY_ACCESS_CONFIG = {
         ],
         [
           '1-Tap Restore & Instant Cloud Delete',
-          'Restore your entire travelogue and photos anytime in one tap, or tap Delete Cloud Backup inside Passport to erase your Drive copy immediately.',
+          'Restore your entire travelogue, Travel Vault, and photos on a new phone in one tap, or tap Delete Cloud Backup inside Passport to erase your Drive copy immediately.',
         ],
       ],
     },
     passport: {
       img: 'assets/screen-map.webp',
       alt: "Wanderer's Ledger World Map with year filters, flight paths, and transit hubs",
-      heading: 'Real ink stamps & year-filtered maps for places you truly explored.',
+      heading: 'Real ink stamps, Multi-Country Picker & Personal Travel Wallet.',
       summary:
-        'Your World Map draws sweeping flight paths across 5,333 airports and 249 countries completely offline, while your Digital Passport collects crisp vintage country ink stamps earned from the places you actually visit.',
+        'Your World Map draws sweeping flight paths across 5,333 airports and 249 countries completely offline, while your Digital Passport collects vintage ink stamps and holds your evergreen Personal Travel Wallet.',
       points: [
         [
-          '5,333 Airports, 249 Countries & Year Map Filters',
-          'Offline search covers 5,333 airports, 249 countries, and 988 airlines worldwide, while your World Map filters cleanly by year with quick trip summaries.',
+          '5,333 Airports, 249 Countries & Multi-Country Picker',
+          'Search and tag one or more countries on any trip with strict ISO-249 validation, while your World Map filters cleanly by year with quick trip summaries.',
         ],
         [
           'Short Layovers Stay Separate',
           'Airside airport connections under 24 hours appear as hollow Transit Hub rings without inflating your visited country count.',
         ],
         [
-          'Light & Dark Mode + Offline Alerts',
-          'Choose Light Mode, Dark Mode, or match your phone automatically — plus offline departure reminders and automatic miles tracking.',
+          'Personal Travel Wallet & Offline Alerts',
+          'Keep your Passport copy, Global Travel Insurance, and Driver’s License right inside Passport with optional biometric lock, alongside Light/Dark mode and offline flight reminders.',
         ],
       ],
     },
     spend: {
       img: 'assets/screen-spend.webp',
-      alt: "Wanderer's Ledger multi-currency spend ledger locked to payment date exchange rates",
-      heading: 'Private multi-currency spend, locked to the day you paid.',
+      alt: "Wanderer's Ledger multi-currency spend ledger with daily burn rate, payment methods, and export reports",
+      heading: 'Multi-currency spend, daily pacing & reimbursement-ready reports.',
       summary:
-        'Log meals, parking, trains, hotels, and tickets across 44 global currencies with 1-tap trip currency chips and live search. Edit any spend entry anytime while keeping its scanned receipt photo and OCR text intact.',
+        'Track meals, stays, and transit across 44 currencies with Natural-Language Quick Add, reusable payment cards (UPI, Cash, Forex & custom cards), Daily Burn Rate pacing, and 1-tap CSV & Itemized Expense Report PDF exports.',
       points: [
         [
-          'Pinch-Zoomable Bill Viewer & Full Spend Editing',
-          'Tap any saved receipt in Spend → Peek for smooth 2-finger pinch & double-tap zoom, drag-to-pan, scanned text view, and 1-tap sharing — or tap Edit on any bill, hotel, or transit entry anytime.',
+          'Daily Burn Rate & Payment Method Filtering',
+          'See your live daily spend average and remaining budget per day at a glance, tag UPI, Cash, Forex, or custom credit cards on any bill or stay, and filter Spend by card.',
         ],
         [
-          'Date-Locked Rates & Optional Pay Later',
-          'Prepaid bookings lock to their payment date; toggle Pay Later on check-in hotels to track live rates until arrival — with automatic Bookings sync.',
+          'Itemized Expense Report PDF & CSV Export',
+          'Export Excel/Sheets-ready CSVs or clean, reimbursement-ready Expense Report PDFs with category totals, payment summaries, and an optional scanned-receipts appendix.',
         ],
         [
-          'Smart Multi-Currency Chips & CSV Export',
-          'Always honors your trip’s currency when a destination isn’t recognized, change Home Currency anytime to recalculate live, or export clean CSV spreadsheets.',
+          'Pinch-Zoomable Bill Viewer & Date-Locked Rates',
+          'Inspect any receipt with smooth 2-finger pinch zoom and edit any entry anytime, while prepaid bookings lock to payment-date ECB rates and Pay Later hotels track live rates until check-in.',
         ],
       ],
     },
     bookings: {
       img: 'assets/screen-bookings.webp',
-      alt: "Wanderer's Ledger chronological Bookings timeline with editable trains and Google Maps",
-      heading: 'Every flight, train, drive & hotel in one editable timeline.',
+      alt: "Wanderer's Ledger chronological Bookings timeline with Trip Travel Vault and Google Maps",
+      heading: 'Every flight, train, stay & Vault paper in one timeline.',
       summary:
-        'See your entire journey unfold chronologically from departure to return — with date-aware connecting flights and return stopovers, editable trip stops, trains, buses, cars, and stays, plus one-click Google Maps navigation.',
+        'See your entire journey unfold chronologically from departure to return — with date-aware connecting flights, editable trip stops, trains, cars, and stays, one-click Google Maps navigation, and your Trip Travel Vault right underneath.',
       points: [
         [
           'Smart Connecting Flights & Multi-Date Stopovers',
           'Connecting layovers stay neatly grouped (BOM → ZRH via DXB), and round trips passing through the same hub on different dates keep each stopover separate.',
         ],
         [
-          'Editable Trip Stops, Transport & Stays',
-          'Tap any Trip Stop, train, bus, car, or hotel card to adjust dates, routes, or costs (with instant Spend sync) plus built-in hotel address search.',
+          'Editable Bookings + Trip Travel Vault',
+          'Tap any Trip Stop, train, bus, car, or hotel card to adjust details with instant Spend sync — and keep visas, hotel vouchers, and QR tickets offline right inside the Bookings tab.',
         ],
         [
           'One-Click Google Maps Navigation',
-          'Tap Maps on any stay card while traveling to launch turn-by-turn Google Maps directions instantly.',
+          'Tap Maps on any stay card or inside Active Trip Today Mode to launch turn-by-turn Google Maps directions instantly.',
         ],
       ],
     },

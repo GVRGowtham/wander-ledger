@@ -9,6 +9,7 @@ import {
   insertTransport,
   insertTrip,
   insertTripStop,
+  insertVaultDocument,
   listExpenses,
   listFlights,
   listLoyaltyAccounts,
@@ -18,6 +19,7 @@ import {
   listTransports,
   listTrips,
   listTripStops,
+  listVaultDocuments,
   loadAllFxRateSnapshots,
   loadCustomPaymentMethods,
   saveCustomPaymentMethods,
@@ -837,6 +839,7 @@ export function buildLocalBackupSnapshot(): LocalBackupSnapshot {
     loyaltyAccounts: listLoyaltyAccounts(),
     fxSnapshots: loadAllFxRateSnapshots(),
     customPaymentMethods: loadCustomPaymentMethods(),
+    vaultDocuments: listVaultDocuments(),
   };
 }
 
@@ -886,6 +889,13 @@ export function restoreFromBackupSnapshot(snapshot: LocalBackupSnapshot): {
     if (!l?.id) continue;
     upsertLoyaltyAccount(l, { skipSyncQueue: true });
     itemsRestored += 1;
+  }
+  if (Array.isArray(snapshot.vaultDocuments)) {
+    for (const doc of snapshot.vaultDocuments) {
+      if (!doc?.id) continue;
+      insertVaultDocument(doc, { skipSyncQueue: true });
+      itemsRestored += 1;
+    }
   }
   if (snapshot.fxSnapshots && typeof snapshot.fxSnapshots === 'object') {
     for (const [dateKey, ratesMap] of Object.entries(snapshot.fxSnapshots)) {

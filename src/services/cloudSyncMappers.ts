@@ -8,6 +8,7 @@ import {
   TransportLeg,
   Trip,
   TripStop,
+  VaultDocument,
 } from '../types/models';
 
 export interface LocalBackupSnapshot {
@@ -24,6 +25,7 @@ export interface LocalBackupSnapshot {
   loyaltyAccounts: LoyaltyAccount[];
   fxSnapshots?: Record<string, Record<string, number>>;
   customPaymentMethods?: string[];
+  vaultDocuments?: VaultDocument[];
 }
 
 export function normalizeIsoTimestamp(val?: string | null): string {

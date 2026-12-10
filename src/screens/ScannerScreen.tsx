@@ -92,11 +92,18 @@ import {
   ParsedFlightLeg,
   ScanResult,
   Trip,
+  VaultDocCategory,
 } from '../types/models';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { isCollaborativeTrip } from '../services/sharingHelpers';
 import { formatTimeHmInput } from '../services/timeInputUtils';
 import { resolveDefaultFxDate } from '../services/spendCurrencyUtils';
+import {
+  parseVaultDocMetadataFromOcr,
+  persistVaultPages,
+  VAULT_CATEGORIES_LIST,
+  VAULT_CATEGORY_META,
+} from '../services/vaultService';
 
 interface Props {
   onClose: () => void;
@@ -125,6 +132,7 @@ export const ScannerScreen: React.FC<Props> = ({
     addStay,
     addExpense,
     addExpensesBatch,
+    addVaultDoc,
     getFlightsForTrip,
     getTransportsForTrip,
     getStopsForTrip,
@@ -157,6 +165,7 @@ export const ScannerScreen: React.FC<Props> = ({
   const [sourceSummary, setSourceSummary] = useState('');
   const [lastRawOcrText, setLastRawOcrText] = useState<string | null>(null);
   const [lastImageUri, setLastImageUri] = useState<string | undefined>(undefined);
+  const [lastAllPageUris, setLastAllPageUris] = useState<string[]>([]);
   const [scannedPagesCount, setScannedPagesCount] = useState(0);
   const [appendingPage, setAppendingPage] = useState(false);
   const [aiCleaning, setAiCleaning] = useState(false);
@@ -166,11 +175,22 @@ export const ScannerScreen: React.FC<Props> = ({
   const [ocrCurrencyConfident, setOcrCurrencyConfident] = useState(true);
   const [userEditedCurrency, setUserEditedCurrency] = useState(false);
 
+  // Travel Vault 5th mode + "Also save PDF to Travel Vault" state
+  const [vaultModeActive, setVaultModeActive] = useState(false);
+  const [vaultTitle, setVaultTitle] = useState('');
+  const [vaultCategory, setVaultCategory] = useState<VaultDocCategory>('visa');
+  const [vaultRefCode, setVaultRefCode] = useState('');
+  const [vaultExpiry, setVaultExpiry] = useState('');
+  const [vaultProtected, setVaultProtected] = useState(false);
+  const [vaultPinned, setVaultPinned] = useState(true);
+  const [alsoSaveToVault, setAlsoSaveToVault] = useState(false);
+  const [savingScan, setSavingScan] = useState(false);
+
   // Paste Email / Confirmation Text Modal
   const [pasteModal, setPasteModal] = useState(false);
   const [pastedText, setPastedText] = useState('');
 
-  const [destinationChoice, setDestinationChoice] = useState<'existing' | 'new'>(
+  const [destinationChoice, setDestinationChoice] = useState<'existing' | 'new' | 'personal'>(
     trips.length > 0 ? 'existing' : 'new'
   );
   const [selectedTripId, setSelectedTripId] = useState<string>(
@@ -293,11 +313,14 @@ export const ScannerScreen: React.FC<Props> = ({
     text: string,
     savedUri: string | undefined,
     label: string,
-    pageCount: number
+    pageCount: number,
+    options?: { isPdf?: boolean; fileName?: string }
   ) => {
     setStatusMessage('Extracting booking & spend details…');
     const { currency: ocrCurr, confident } = detectCurrencyWithConfidence(text);
     const parsed = parseDocumentOcrText(text, homeCurrency, savedUri);
+    const vaultMeta = parseVaultDocMetadataFromOcr(text, options?.fileName);
+
     setLastRawOcrText(text);
     setLastImageUri(savedUri);
     setSourceSummary(label);
@@ -307,6 +330,28 @@ export const ScannerScreen: React.FC<Props> = ({
     setShowRawText(false);
     setOcrCurrencyConfident(confident);
     setUserEditedCurrency(false);
+
+    // Pre-populate Vault Doc fields so switching to 🔐 Vault is always 1-tap ready
+    setVaultTitle(vaultMeta.title);
+    setVaultCategory(vaultMeta.category);
+    setVaultRefCode(vaultMeta.referenceCode || '');
+    setVaultExpiry(vaultMeta.expiryDate || '');
+    setVaultProtected(vaultMeta.defaultProtected);
+    setVaultPinned(true);
+
+    const shouldAutoVault =
+      vaultMeta.isLikelyVaultDoc &&
+      parsed.kind === 'receipt' &&
+      (parsed.amount <= 0 ||
+        vaultMeta.category === 'visa' ||
+        vaultMeta.category === 'passport_id' ||
+        vaultMeta.category === 'insurance' ||
+        vaultMeta.category === 'ticket_qr');
+
+    setVaultModeActive(shouldAutoVault);
+    if (options?.isPdf !== undefined) {
+      setAlsoSaveToVault(options.isPdf);
+    }
 
     if (parsed.kind === 'boarding_pass') {
       const bestTrip = applyDestinationSuggestion(parsed.flightDate);
@@ -337,6 +382,12 @@ export const ScannerScreen: React.FC<Props> = ({
       });
       setEnrichment(null);
       setScanResult(applyCurrencyToScanResult(parsed, resolved.currency));
+      if (
+        shouldAutoVault &&
+        (vaultMeta.category === 'passport_id' || vaultMeta.category === 'insurance')
+      ) {
+        setDestinationChoice('personal');
+      }
     }
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -345,7 +396,9 @@ export const ScannerScreen: React.FC<Props> = ({
   const processImageBatch = async (
     imageUris: string[],
     sourceLabel: string,
-    mergeIntoExisting = false
+    mergeIntoExisting = false,
+    isPdfSource = false,
+    fileName?: string
   ) => {
     const targetTripId = selectedTripId || 'unassigned';
     const outcome = await runMultiImageOcrAndSave(imageUris, targetTripId, (msg) =>
@@ -363,20 +416,24 @@ export const ScannerScreen: React.FC<Props> = ({
     if (mergeIntoExisting && lastRawOcrText) {
       const combined = mergeOcrTexts([lastRawOcrText, outcome.mergedText]);
       const totalPages = scannedPagesCount + outcome.pagesScanned;
+      setLastAllPageUris((prev) => [...prev, ...imageUris].slice(0, 8));
       await applyParsedText(
         combined,
         lastImageUri ?? outcome.savedReceiptUri,
         `${totalPages} PAGES MERGED`,
-        totalPages
+        totalPages,
+        { isPdf: isPdfSource || alsoSaveToVault, fileName }
       );
       return;
     }
 
+    setLastAllPageUris(imageUris.slice(0, 8));
     await applyParsedText(
       outcome.mergedText,
       outcome.savedReceiptUri,
       sourceLabel,
-      outcome.pagesScanned
+      outcome.pagesScanned,
+      { isPdf: isPdfSource, fileName }
     );
   };
 
@@ -790,7 +847,10 @@ export const ScannerScreen: React.FC<Props> = ({
           }
           await processImageBatch(
             pageUris,
-            `SHARED PDF • ${pageUris.length} ${pageUris.length === 1 ? 'PAGE' : 'PAGES'}`
+            `SHARED PDF • ${pageUris.length} ${pageUris.length === 1 ? 'PAGE' : 'PAGES'}`,
+            false,
+            true,
+            incomingShare.fileName
           );
           return;
         }
@@ -1045,7 +1105,13 @@ export const ScannerScreen: React.FC<Props> = ({
       const label = picked.isPdf
         ? `PDF • ${picked.imageUris.length} ${picked.imageUris.length === 1 ? 'PAGE' : 'PAGES'}`
         : 'IMPORTED FILE';
-      await processImageBatch(picked.imageUris, label, appendingPage);
+      await processImageBatch(
+        picked.imageUris,
+        label,
+        appendingPage,
+        picked.isPdf,
+        picked.fileName
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not open PDF file.';
       Alert.alert('PDF Import Error', msg);
@@ -1093,6 +1159,10 @@ export const ScannerScreen: React.FC<Props> = ({
 
   const handleSwitchParsedKind = async (kind: 'flight' | 'transport' | 'hotel' | 'receipt') => {
     if (!lastRawOcrText) return;
+    setVaultModeActive(false);
+    if (destinationChoice === 'personal') {
+      setDestinationChoice(trips.length > 0 ? 'existing' : 'new');
+    }
     const { currency: ocrCurr, confident } = detectCurrencyWithConfidence(lastRawOcrText);
     const reparsed = parseDocumentOcrText(lastRawOcrText, homeCurrency, lastImageUri, kind);
     const resolved = resolveSmartScanCurrency({
@@ -1376,8 +1446,86 @@ export const ScannerScreen: React.FC<Props> = ({
     };
   };
 
-  const handleConfirmSave = () => {
-    if (!scanResult) return;
+  const handleConfirmSave = async () => {
+    if (!scanResult || savingScan) return;
+
+    // 1. Direct Travel Vault Save (Visa, Passport Copy, Insurance, Museum QR, etc.)
+    if (vaultModeActive) {
+      const cleanTitle = vaultTitle.trim() || VAULT_CATEGORY_META[vaultCategory].label;
+      const pagesToSave =
+        lastAllPageUris.length > 0
+          ? lastAllPageUris
+          : lastImageUri
+          ? [lastImageUri]
+          : [];
+      setSavingScan(true);
+      try {
+        const now = new Date().toISOString();
+        let targetTripId: string | undefined;
+
+        if (destinationChoice === 'personal') {
+          targetTripId = undefined;
+        } else if (destinationChoice === 'existing' && selectedTripId) {
+          targetTripId = selectedTripId;
+        } else {
+          const today = new Date().toISOString().slice(0, 10);
+          targetTripId = generateId('trip');
+          addTrip({
+            id: targetTripId,
+            ownerId: profile?.id || 'local_user',
+            title: cleanTitle,
+            destinationCity: cleanTitle,
+            destinationCountry: '',
+            countryCode: '',
+            flagEmoji: VAULT_CATEGORY_META[vaultCategory].emoji,
+            startDate: today,
+            endDate: addDays(today, 5),
+            homeCurrency,
+            budget: 0,
+            vibe: 'city',
+            isShared: false,
+            coTravelers: [],
+            lat: 0,
+            lng: 0,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+
+        const docId = generateId('vlt');
+        const persistedPages =
+          pagesToSave.length > 0
+            ? await persistVaultPages(pagesToSave, docId, targetTripId)
+            : [];
+
+        addVaultDoc({
+          id: docId,
+          tripId: targetTripId,
+          category: vaultCategory,
+          title: cleanTitle,
+          referenceCode: vaultRefCode.trim().toUpperCase() || undefined,
+          expiryDate: vaultExpiry.trim() || undefined,
+          pageUris: persistedPages,
+          isProtected: vaultProtected,
+          isPinned: targetTripId ? vaultPinned : false,
+          createdAt: now,
+        });
+
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        if (targetTripId) {
+          onSavedToTrip(targetTripId);
+        } else {
+          Alert.alert(
+            'Saved to Personal Wallet 🪪',
+            `"${cleanTitle}" is now saved offline in Passport → Personal Travel Wallet.`
+          );
+          onClose();
+        }
+      } finally {
+        setSavingScan(false);
+      }
+      return;
+    }
 
     // Require an explicit 3-letter currency whenever a monetary amount is being saved
     // (especially when left blank on a multi-currency trip due to low OCR confidence).
@@ -1402,217 +1550,262 @@ export const ScannerScreen: React.FC<Props> = ({
       return;
     }
 
-    let finalTripId = selectedTripId;
-    const now = new Date().toISOString();
+    setSavingScan(true);
+    try {
+      let finalTripId = selectedTripId;
+      const now = new Date().toISOString();
 
-    if (destinationChoice === 'new' || !finalTripId) {
-      const auto = getAutoTripSuggestion();
-      const vibeHint =
-        scanResult.kind === 'boarding_pass'
-          ? lookupAirport(inferPrimaryDestinationFromLegs(getFlightLegs(scanResult)))?.city ??
-            auto.city
-          : auto.city;
-      const inferredFromHint = inferDestinationVibe(vibeHint);
-      const inferred =
-        inferredFromHint.countryCode || !auto.title
-          ? inferredFromHint
-          : inferDestinationVibe(`${auto.title} ${vibeHint}`);
-      finalTripId = generateId('trip');
-      addTrip({
-        id: finalTripId,
-        ownerId: profile?.id || 'local_user',
-        title: auto.title,
-        destinationCity: vibeHint || auto.city,
-        destinationCountry: inferred.country,
-        countryCode: inferred.countryCode,
-        flagEmoji: inferred.flag,
-        startDate: auto.dateStart,
-        endDate: auto.dateEnd,
-        homeCurrency,
-        budget: 0,
-        vibe: inferred.vibe,
-        isShared: false,
-        coTravelers: [],
-        lat: inferred.lat,
-        lng: inferred.lng,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
+      if (destinationChoice === 'new' || !finalTripId) {
+        const auto = getAutoTripSuggestion();
+        const vibeHint =
+          scanResult.kind === 'boarding_pass'
+            ? lookupAirport(inferPrimaryDestinationFromLegs(getFlightLegs(scanResult)))?.city ??
+              auto.city
+            : auto.city;
+        const inferredFromHint = inferDestinationVibe(vibeHint);
+        const inferred =
+          inferredFromHint.countryCode || !auto.title
+            ? inferredFromHint
+            : inferDestinationVibe(`${auto.title} ${vibeHint}`);
+        finalTripId = generateId('trip');
+        addTrip({
+          id: finalTripId,
+          ownerId: profile?.id || 'local_user',
+          title: auto.title,
+          destinationCity: vibeHint || auto.city,
+          destinationCountry: inferred.country,
+          countryCode: inferred.countryCode,
+          flagEmoji: inferred.flag,
+          startDate: auto.dateStart,
+          endDate: auto.dateEnd,
+          homeCurrency,
+          budget: 0,
+          vibe: inferred.vibe,
+          isShared: false,
+          coTravelers: [],
+          lat: inferred.lat,
+          lng: inferred.lng,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
 
-    if (scanResult.kind === 'boarding_pass') {
-      const legs = getFlightLegs(scanResult);
-      legs.forEach((leg, idx) => {
-        const cleanOrigin = (leg.originIata || 'TBD').trim().toUpperCase();
-        const cleanDest = (leg.destIata || 'TBD').trim().toUpperCase();
-        const originAp = lookupAirport(cleanOrigin);
-        const destAp = lookupAirport(cleanDest);
-        const legEnrich = idx === 0 ? enrichment : null;
-        const durationMin = legEnrich?.durationMinutes ?? leg.estimatedDurationMin;
-        const cleanTime = normalizeHmTime(leg.departureTimeHm);
-        const depIso = cleanTime
-          ? `${leg.flightDate}T${cleanTime}:00`
-          : legEnrich?.departureTime ?? `${leg.flightDate}T00:00:00`;
-        const arrIso = computeArrivalIso(depIso, durationMin);
-        addFlight({
-          id: generateId('flt'),
+      if (scanResult.kind === 'boarding_pass') {
+        const legs = getFlightLegs(scanResult);
+        legs.forEach((leg, idx) => {
+          const cleanOrigin = (leg.originIata || 'TBD').trim().toUpperCase();
+          const cleanDest = (leg.destIata || 'TBD').trim().toUpperCase();
+          const originAp = lookupAirport(cleanOrigin);
+          const destAp = lookupAirport(cleanDest);
+          const legEnrich = idx === 0 ? enrichment : null;
+          const durationMin = legEnrich?.durationMinutes ?? leg.estimatedDurationMin;
+          const cleanTime = normalizeHmTime(leg.departureTimeHm);
+          const depIso = cleanTime
+            ? `${leg.flightDate}T${cleanTime}:00`
+            : legEnrich?.departureTime ?? `${leg.flightDate}T00:00:00`;
+          const arrIso = computeArrivalIso(depIso, durationMin);
+          addFlight({
+            id: generateId('flt'),
+            tripId: finalTripId,
+            airlineCode: leg.airlineCode,
+            airlineName: leg.airlineName,
+            flightNumber: leg.flightNumber.trim() || `${leg.airlineCode} Flight`,
+            pnr: scanResult.pnr || undefined,
+            originIata: cleanOrigin,
+            originCity: originAp?.city ?? cleanOrigin,
+            destIata: cleanDest,
+            destCity: destAp?.city ?? cleanDest,
+            departureTime: depIso,
+            arrivalTime: legEnrich?.arrivalTime && !cleanTime ? legEnrich.arrivalTime : arrIso,
+            durationMinutes: durationMin,
+            seat: leg.seat || (idx === 0 ? scanResult.seat || undefined : undefined),
+            cabinClass: leg.cabinClass || scanResult.cabinClass || undefined,
+            terminal: legEnrich?.terminal,
+            gate: legEnrich?.gate,
+            aircraft: legEnrich?.aircraft,
+            status: legEnrich?.status ?? 'scheduled',
+            distanceMiles: leg.distanceMiles,
+            milesEarned: leg.distanceMiles,
+            loyaltyProgram: leg.loyaltyProgram,
+            frequentFlyerNumber: scanResult.frequentFlyerNumber,
+            enrichedOnline: Boolean(legEnrich?.enrichedOnline),
+            rawBarcode: idx === 0 ? scanResult.rawBarcode || undefined : undefined,
+            createdAt: now,
+          });
+        });
+
+        // Log ONE single combined ticket expense for the entire booking (even when 2–4 flights are added!)
+        if (scanResult.ticketAmount && scanResult.ticketAmount > 0) {
+          const cleanCurr = (scanResult.ticketCurrency || '').trim().toUpperCase();
+          const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
+          const { converted, rate } = convertCurrency(
+            scanResult.ticketAmount,
+            curr,
+            homeCurrency,
+            fxRates
+          );
+          const routeSummary = formatFlightItinerarySummary(legs);
+          const merchantLabel =
+            legs.length > 1
+              ? `${scanResult.airlineName.split(' ')[0]} (${legs.length} flights • ${routeSummary})`
+              : `${scanResult.airlineName} (${legs[0].flightNumber})`;
+
+          const flightExpenseDate = legs[0]?.flightDate ?? scanResult.flightDate;
+          addExpense({
+            id: generateId('exp'),
+            tripId: finalTripId,
+            merchant: merchantLabel,
+            category: 'flights',
+            localAmount: scanResult.ticketAmount,
+            localCurrency: curr,
+            homeAmount: converted,
+            homeCurrency,
+            fxRateUsed: rate,
+            expenseDate: flightExpenseDate,
+            fxDate: resolveDefaultFxDate(flightExpenseDate, undefined, scanResult.bookingDate),
+            receiptUri: scanResult.imageUri,
+            receiptRawText: scanResult.rawText,
+            createdAt: now,
+          });
+        }
+      } else if (scanResult.kind === 'transport') {
+        const cleanCurr = (scanResult.currency || '').trim().toUpperCase();
+        const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
+        const { converted: homeCost } =
+          scanResult.totalAmount > 0
+            ? convertCurrency(scanResult.totalAmount, curr, homeCurrency, fxRates)
+            : { converted: 0 };
+        const modeLabel = TRANSPORT_MODE_META[scanResult.mode].label;
+        addTransport({
+          id: generateId('trn'),
           tripId: finalTripId,
-          airlineCode: leg.airlineCode,
-          airlineName: leg.airlineName,
-          flightNumber: leg.flightNumber.trim() || `${leg.airlineCode} Flight`,
-          pnr: scanResult.pnr || undefined,
-          originIata: cleanOrigin,
-          originCity: originAp?.city ?? cleanOrigin,
-          destIata: cleanDest,
-          destCity: destAp?.city ?? cleanDest,
-          departureTime: depIso,
-          arrivalTime: legEnrich?.arrivalTime && !cleanTime ? legEnrich.arrivalTime : arrIso,
-          durationMinutes: durationMin,
-          seat: leg.seat || (idx === 0 ? scanResult.seat || undefined : undefined),
-          cabinClass: leg.cabinClass || scanResult.cabinClass || undefined,
-          terminal: legEnrich?.terminal,
-          gate: legEnrich?.gate,
-          aircraft: legEnrich?.aircraft,
-          status: legEnrich?.status ?? 'scheduled',
-          distanceMiles: leg.distanceMiles,
-          milesEarned: leg.distanceMiles,
-          loyaltyProgram: leg.loyaltyProgram,
-          frequentFlyerNumber: scanResult.frequentFlyerNumber,
-          enrichedOnline: Boolean(legEnrich?.enrichedOnline),
-          rawBarcode: idx === 0 ? scanResult.rawBarcode || undefined : undefined,
+          mode: scanResult.mode,
+          title: `${scanResult.operatorName || modeLabel}${
+            scanResult.seatOrVehicle && scanResult.mode === 'rental_car'
+              ? ` • ${scanResult.seatOrVehicle}`
+              : ''
+          }`,
+          operatorName: scanResult.operatorName || undefined,
+          referenceCode: scanResult.referenceCode || undefined,
+          origin: scanResult.origin || 'Start',
+          destination: scanResult.destination || 'Destination',
+          startDate: scanResult.startDate,
+          endDate: scanResult.endDate || undefined,
+          seatOrVehicle: scanResult.seatOrVehicle || undefined,
+          costAmount: scanResult.totalAmount > 0 ? scanResult.totalAmount : undefined,
+          currency: scanResult.totalAmount > 0 ? curr : undefined,
+          homeCost: scanResult.totalAmount > 0 ? homeCost : undefined,
+          fxDate:
+            scanResult.totalAmount > 0
+              ? resolveDefaultFxDate(scanResult.startDate)
+              : undefined,
           createdAt: now,
         });
-      });
-
-      // Log ONE single combined ticket expense for the entire booking (even when 2–4 flights are added!)
-      if (scanResult.ticketAmount && scanResult.ticketAmount > 0) {
-        const cleanCurr = (scanResult.ticketCurrency || '').trim().toUpperCase();
+      } else if (scanResult.kind === 'hotel') {
+        const cleanCurr = (scanResult.currency || '').trim().toUpperCase();
         const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
-        const { converted, rate } = convertCurrency(
-          scanResult.ticketAmount,
+        const { converted } = convertCurrency(
+          scanResult.totalAmount,
           curr,
           homeCurrency,
           fxRates
         );
-        const routeSummary = formatFlightItinerarySummary(legs);
-        const merchantLabel =
-          legs.length > 1
-            ? `${scanResult.airlineName.split(' ')[0]} (${legs.length} flights • ${routeSummary})`
-            : `${scanResult.airlineName} (${legs[0].flightNumber})`;
-
-        const flightExpenseDate = legs[0]?.flightDate ?? scanResult.flightDate;
+        addStay({
+          id: generateId('stay'),
+          tripId: finalTripId,
+          name: scanResult.hotelName.trim() || 'Scanned Stay',
+          stayType: 'hotel',
+          address: scanResult.address?.trim() || undefined,
+          confirmationCode: scanResult.confirmationCode,
+          checkIn: scanResult.checkIn,
+          checkOut: scanResult.checkOut,
+          nights: scanResult.nights,
+          costCash: scanResult.totalAmount,
+          currency: curr,
+          homeCost: converted,
+          fxDate: resolveDefaultFxDate(scanResult.checkIn),
+          pointsRedeemed: 0,
+          receiptUri: scanResult.imageUri,
+          createdAt: now,
+        });
+      } else {
+        const cleanCurr = (scanResult.currency || '').trim().toUpperCase();
+        const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
+        const { converted, rate } = convertCurrency(
+          scanResult.amount,
+          curr,
+          homeCurrency,
+          fxRates
+        );
         addExpense({
           id: generateId('exp'),
           tripId: finalTripId,
-          merchant: merchantLabel,
-          category: 'flights',
-          localAmount: scanResult.ticketAmount,
+          merchant: scanResult.merchant,
+          category: scanResult.category,
+          localAmount: scanResult.amount,
           localCurrency: curr,
           homeAmount: converted,
           homeCurrency,
           fxRateUsed: rate,
-          expenseDate: flightExpenseDate,
-          fxDate: resolveDefaultFxDate(flightExpenseDate, undefined, scanResult.bookingDate),
+          expenseDate: scanResult.date,
+          fxDate: resolveDefaultFxDate(scanResult.date),
+          paymentMethod: receiptPaymentMethod?.trim() || undefined,
           receiptUri: scanResult.imageUri,
           receiptRawText: scanResult.rawText,
+          isShared: targetTripIsCollab ? receiptIsShared : false,
+          authorId: profile?.id,
+          authorName: profile?.displayName,
+          createdAt: now,
+        });
+        setReceiptIsShared(false);
+        setReceiptPaymentMethod(undefined);
+      }
+
+      // Optional 1-tap "Also save document pages to Travel Vault" for Flights, Stays & Transports
+      if (
+        alsoSaveToVault &&
+        scanResult.kind !== 'receipt' &&
+        lastAllPageUris.length > 0
+      ) {
+        const vaultDocId = generateId('vlt');
+        const persistedPages = await persistVaultPages(lastAllPageUris, vaultDocId, finalTripId);
+        const autoVaultCategory: VaultDocCategory =
+          scanResult.kind === 'hotel'
+            ? 'voucher'
+            : scanResult.kind === 'transport' && scanResult.mode === 'rental_car'
+            ? 'rental'
+            : 'ticket_qr';
+        const autoVaultTitle =
+          scanResult.kind === 'hotel'
+            ? `${scanResult.hotelName.trim() || 'Hotel'} Voucher`
+            : scanResult.kind === 'boarding_pass'
+            ? `${scanResult.flightNumber} (${scanResult.originIata}→${scanResult.destIata})`
+            : `${scanResult.operatorName || TRANSPORT_MODE_META[scanResult.mode].label} Ticket`;
+        const autoVaultRef =
+          scanResult.kind === 'hotel'
+            ? scanResult.confirmationCode
+            : scanResult.kind === 'boarding_pass'
+            ? scanResult.pnr || undefined
+            : scanResult.referenceCode;
+
+        addVaultDoc({
+          id: vaultDocId,
+          tripId: finalTripId,
+          category: autoVaultCategory,
+          title: autoVaultTitle,
+          referenceCode: autoVaultRef,
+          pageUris: persistedPages,
+          isProtected: false,
+          isPinned: true,
           createdAt: now,
         });
       }
-    } else if (scanResult.kind === 'transport') {
-      const cleanCurr = (scanResult.currency || '').trim().toUpperCase();
-      const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
-      const { converted: homeCost } =
-        scanResult.totalAmount > 0
-          ? convertCurrency(scanResult.totalAmount, curr, homeCurrency, fxRates)
-          : { converted: 0 };
-      const modeLabel = TRANSPORT_MODE_META[scanResult.mode].label;
-      addTransport({
-        id: generateId('trn'),
-        tripId: finalTripId,
-        mode: scanResult.mode,
-        title: `${scanResult.operatorName || modeLabel}${
-          scanResult.seatOrVehicle && scanResult.mode === 'rental_car'
-            ? ` • ${scanResult.seatOrVehicle}`
-            : ''
-        }`,
-        operatorName: scanResult.operatorName || undefined,
-        referenceCode: scanResult.referenceCode || undefined,
-        origin: scanResult.origin || 'Start',
-        destination: scanResult.destination || 'Destination',
-        startDate: scanResult.startDate,
-        endDate: scanResult.endDate || undefined,
-        seatOrVehicle: scanResult.seatOrVehicle || undefined,
-        costAmount: scanResult.totalAmount > 0 ? scanResult.totalAmount : undefined,
-        currency: scanResult.totalAmount > 0 ? curr : undefined,
-        homeCost: scanResult.totalAmount > 0 ? homeCost : undefined,
-        fxDate:
-          scanResult.totalAmount > 0
-            ? resolveDefaultFxDate(scanResult.startDate)
-            : undefined,
-        createdAt: now,
-      });
-    } else if (scanResult.kind === 'hotel') {
-      const cleanCurr = (scanResult.currency || '').trim().toUpperCase();
-      const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
-      const { converted } = convertCurrency(
-        scanResult.totalAmount,
-        curr,
-        homeCurrency,
-        fxRates
-      );
-      addStay({
-        id: generateId('stay'),
-        tripId: finalTripId,
-        name: scanResult.hotelName.trim() || 'Scanned Stay',
-        stayType: 'hotel',
-        address: scanResult.address?.trim() || undefined,
-        confirmationCode: scanResult.confirmationCode,
-        checkIn: scanResult.checkIn,
-        checkOut: scanResult.checkOut,
-        nights: scanResult.nights,
-        costCash: scanResult.totalAmount,
-        currency: curr,
-        homeCost: converted,
-        fxDate: resolveDefaultFxDate(scanResult.checkIn),
-        pointsRedeemed: 0,
-        receiptUri: scanResult.imageUri,
-        createdAt: now,
-      });
-    } else {
-      const cleanCurr = (scanResult.currency || '').trim().toUpperCase();
-      const curr = cleanCurr.length === 3 ? cleanCurr : homeCurrency;
-      const { converted, rate } = convertCurrency(
-        scanResult.amount,
-        curr,
-        homeCurrency,
-        fxRates
-      );
-      addExpense({
-        id: generateId('exp'),
-        tripId: finalTripId,
-        merchant: scanResult.merchant,
-        category: scanResult.category,
-        localAmount: scanResult.amount,
-        localCurrency: curr,
-        homeAmount: converted,
-        homeCurrency,
-        fxRateUsed: rate,
-        expenseDate: scanResult.date,
-        fxDate: resolveDefaultFxDate(scanResult.date),
-        paymentMethod: receiptPaymentMethod?.trim() || undefined,
-        receiptUri: scanResult.imageUri,
-        receiptRawText: scanResult.rawText,
-        isShared: targetTripIsCollab ? receiptIsShared : false,
-        authorId: profile?.id,
-        authorName: profile?.displayName,
-        createdAt: now,
-      });
-      setReceiptIsShared(false);
-      setReceiptPaymentMethod(undefined);
-    }
 
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    onSavedToTrip(finalTripId);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      onSavedToTrip(finalTripId);
+    } finally {
+      setSavingScan(false);
+    }
   };
 
   const autoSuggestion = getAutoTripSuggestion();
@@ -2119,7 +2312,9 @@ export const ScannerScreen: React.FC<Props> = ({
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={styles.detectedBadge}>
-                    {scanResult.kind === 'boarding_pass'
+                    {vaultModeActive
+                      ? '🔐 TRAVEL VAULT DOCUMENT'
+                      : scanResult.kind === 'boarding_pass'
                       ? getFlightLegs(scanResult).length > 1
                         ? `✈️ ${getFlightLegs(scanResult).length} FLIGHTS READ`
                         : scanResult.source === 'ocr'
@@ -2169,10 +2364,13 @@ export const ScannerScreen: React.FC<Props> = ({
                       setScanResult(null);
                       setEnrichment(null);
                       setLastRawOcrText(null);
+                      setLastAllPageUris([]);
                       setSourceSummary('');
                       setScannedPagesCount(0);
                       setAiCleanedBadge(false);
                       setShowRawText(false);
+                      setVaultModeActive(false);
+                      setAlsoSaveToVault(false);
                     }}
                   >
                     <Text style={styles.rescanLink}>↺ Re-scan</Text>
@@ -2180,15 +2378,15 @@ export const ScannerScreen: React.FC<Props> = ({
                 </View>
               </View>
 
-              {/* 1-tap document type override + Optional Phase-2 AI Clean */}
+              {/* 1-tap document type override + 5th Vault Doc pill + Optional Phase-2 AI Clean */}
               {lastRawOcrText && (
                 <View style={styles.typeSwitchRow}>
                   {(
                     [
-                      { id: 'flight', label: '✈️ Flight', active: scanResult.kind === 'boarding_pass' },
-                      { id: 'transport', label: '🚆 Travel', active: scanResult.kind === 'transport' },
-                      { id: 'hotel', label: '🏨 Hotel', active: scanResult.kind === 'hotel' },
-                      { id: 'receipt', label: '🧾 Spend', active: scanResult.kind === 'receipt' },
+                      { id: 'flight', label: '✈️ Flight', active: !vaultModeActive && scanResult.kind === 'boarding_pass' },
+                      { id: 'transport', label: '🚆 Travel', active: !vaultModeActive && scanResult.kind === 'transport' },
+                      { id: 'hotel', label: '🏨 Hotel', active: !vaultModeActive && scanResult.kind === 'hotel' },
+                      { id: 'receipt', label: '🧾 Spend', active: !vaultModeActive && scanResult.kind === 'receipt' },
                     ] as const
                   ).map((item) => (
                     <TouchableOpacity
@@ -2210,28 +2408,165 @@ export const ScannerScreen: React.FC<Props> = ({
                     </TouchableOpacity>
                   ))}
 
-                  {(onDeviceAiReady ||
-                    Boolean(
-                      process.env.EXPO_PUBLIC_SUPABASE_URL &&
-                        process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
-                    )) && (
-                    <TouchableOpacity
-                      onPress={handleAiClean}
-                      disabled={aiCleaning}
-                      style={styles.aiCleanChip}
-                      activeOpacity={0.85}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setVaultModeActive(true);
+                      Haptics.selectionAsync().catch(() => {});
+                    }}
+                    style={[
+                      styles.typeSwitchChip,
+                      vaultModeActive && styles.typeSwitchChipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.typeSwitchText,
+                        vaultModeActive && { color: '#FFFFFF' },
+                      ]}
                     >
-                      {aiCleaning ? (
-                        <ActivityIndicator size="small" color={isDark ? '#E9D5FF' : '#6D28D9'} />
-                      ) : (
-                        <Text style={styles.aiCleanText}>🪄 AI Clean</Text>
-                      )}
-                    </TouchableOpacity>
-                  )}
+                      🔐 Vault Doc
+                    </Text>
+                  </TouchableOpacity>
+
+                  {!vaultModeActive &&
+                    (onDeviceAiReady ||
+                      Boolean(
+                        process.env.EXPO_PUBLIC_SUPABASE_URL &&
+                          process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+                      )) && (
+                      <TouchableOpacity
+                        onPress={handleAiClean}
+                        disabled={aiCleaning}
+                        style={styles.aiCleanChip}
+                        activeOpacity={0.85}
+                      >
+                        {aiCleaning ? (
+                          <ActivityIndicator size="small" color={isDark ? '#E9D5FF' : '#6D28D9'} />
+                        ) : (
+                          <Text style={styles.aiCleanText}>🪄 AI Clean</Text>
+                        )}
+                      </TouchableOpacity>
+                    )}
                 </View>
               )}
 
-              {scanResult.kind === 'boarding_pass' && (() => {
+              {vaultModeActive && (
+                <View style={{ gap: 8 }}>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 6, paddingVertical: 2 }}
+                  >
+                    {VAULT_CATEGORIES_LIST.map((cat) => {
+                      const active = vaultCategory === cat.id;
+                      return (
+                        <TouchableOpacity
+                          key={cat.id}
+                          onPress={() => {
+                            setVaultCategory(cat.id);
+                            if (cat.defaultProtected) setVaultProtected(true);
+                            Haptics.selectionAsync().catch(() => {});
+                          }}
+                          style={[
+                            styles.typeSwitchChip,
+                            active && styles.typeSwitchChipActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.typeSwitchText,
+                              active && { color: '#FFFFFF' },
+                            ]}
+                          >
+                            {cat.emoji} {cat.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <EditableField
+                    label="Document Title"
+                    value={vaultTitle}
+                    placeholder="e.g. Schengen Visa, Travel Insurance"
+                    onChangeText={setVaultTitle}
+                  />
+
+                  <View style={styles.editRow}>
+                    <EditableField
+                      label="Ref / Policy #"
+                      value={vaultRefCode}
+                      placeholder="Optional"
+                      autoCapitalize="characters"
+                      onChangeText={(v) => setVaultRefCode(v.toUpperCase())}
+                    />
+                    <DatePickerField
+                      label="Valid Until (Opt)"
+                      value={vaultExpiry}
+                      onChange={setVaultExpiry}
+                      compact
+                    />
+                  </View>
+
+                  <View style={styles.vaultTogglesRow}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setVaultProtected((v) => !v);
+                        Haptics.selectionAsync().catch(() => {});
+                      }}
+                      style={[
+                        styles.vaultToggleChip,
+                        vaultProtected && styles.vaultToggleChipActive,
+                      ]}
+                      activeOpacity={0.85}
+                    >
+                      <Text
+                        style={[
+                          styles.vaultToggleChipText,
+                          vaultProtected && styles.vaultToggleChipTextActive,
+                        ]}
+                      >
+                        {vaultProtected ? '🔒 Biometric Lock ON' : '🔓 Biometric Lock OFF'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    {destinationChoice !== 'personal' && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setVaultPinned((v) => !v);
+                          Haptics.selectionAsync().catch(() => {});
+                        }}
+                        style={[
+                          styles.vaultToggleChip,
+                          vaultPinned && styles.vaultToggleChipActive,
+                        ]}
+                        activeOpacity={0.85}
+                      >
+                        <Text
+                          style={[
+                            styles.vaultToggleChipText,
+                            vaultPinned && styles.vaultToggleChipTextActive,
+                          ]}
+                        >
+                          {vaultPinned ? '📌 Pinned to Today' : '📌 Pin to Today'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  <View style={styles.routeNoteBox}>
+                    <Text style={styles.routeNoteText}>
+                      🔐 Saves {Math.max(1, lastAllPageUris.length || (lastImageUri ? 1 : 0))}{' '}
+                      {Math.max(1, lastAllPageUris.length || (lastImageUri ? 1 : 0)) === 1
+                        ? 'page'
+                        : 'pages'}{' '}
+                      offline to your Travel Vault &amp; private Drive backup
+                    </Text>
+                  </View>
+                </View>
+              )}
+
+              {!vaultModeActive && scanResult.kind === 'boarding_pass' && (() => {
                 const flightLegs = getFlightLegs(scanResult);
                 const isMultiLeg = flightLegs.length > 1;
                 const totalMiles = flightLegs.reduce((sum, l) => sum + (l.distanceMiles || 0), 0);
@@ -2505,7 +2840,7 @@ export const ScannerScreen: React.FC<Props> = ({
                 );
               })()}
 
-              {scanResult.kind === 'transport' && (
+              {!vaultModeActive && scanResult.kind === 'transport' && (
                 <View style={{ gap: 8 }}>
                   <View style={styles.typeSwitchRow}>
                     {(['train', 'bus', 'ferry', 'rental_car'] as const).map((m) => {
@@ -2637,7 +2972,7 @@ export const ScannerScreen: React.FC<Props> = ({
                 </View>
               )}
 
-              {scanResult.kind === 'receipt' && (
+              {!vaultModeActive && scanResult.kind === 'receipt' && (
                 <View style={{ gap: 8 }}>
                   <EditableField
                     label="Merchant"
@@ -2803,7 +3138,7 @@ export const ScannerScreen: React.FC<Props> = ({
                 </View>
               )}
 
-              {scanResult.kind === 'hotel' && (
+              {!vaultModeActive && scanResult.kind === 'hotel' && (
                 <View style={{ gap: 8 }}>
                   <EditableField
                     label="Hotel / Stay Name"
@@ -2914,9 +3249,62 @@ export const ScannerScreen: React.FC<Props> = ({
               )}
             </View>
 
-            {/* USER CHOICE: ADD TO EXISTING TRIP OR CREATE NEW TRIP */}
+            {/* 1-TAP "ALSO SAVE TO TRAVEL VAULT" TOGGLE (for Flights, Stays & Transports) */}
+            {!vaultModeActive &&
+              scanResult.kind !== 'receipt' &&
+              lastAllPageUris.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setAlsoSaveToVault((v) => !v);
+                    Haptics.selectionAsync().catch(() => {});
+                  }}
+                  style={styles.alsoVaultCard}
+                  activeOpacity={0.85}
+                >
+                  <View
+                    style={[
+                      styles.alsoVaultCheck,
+                      alsoSaveToVault && styles.alsoVaultCheckActive,
+                    ]}
+                  >
+                    {alsoSaveToVault ? <Text style={styles.alsoVaultCheckMark}>✓</Text> : null}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.alsoVaultTitle}>
+                      🔐 Also save document pages to Travel Vault ({lastAllPageUris.length}{' '}
+                      {lastAllPageUris.length === 1 ? 'page' : 'pages'})
+                    </Text>
+                    <Text style={styles.alsoVaultSub}>
+                      Pins the offline PDF / ticket pages inside this trip&apos;s Bookings Vault &amp; Today Mode.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
+
+            {/* USER CHOICE: PERSONAL WALLET (for Vault Docs) / EXISTING TRIP / CREATE NEW TRIP */}
             <View style={styles.destCard}>
               <Text style={styles.destHeader}>Where should this go?</Text>
+
+              {vaultModeActive && (
+                <TouchableOpacity
+                  onPress={() => setDestinationChoice('personal')}
+                  style={[
+                    styles.choiceRow,
+                    destinationChoice === 'personal' && styles.choiceRowActive,
+                  ]}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.radio}>
+                    {destinationChoice === 'personal' ? '●' : '○'}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.choiceTitle}>🪪 Personal Travel Wallet (Passport Tab)</Text>
+                    <Text style={styles.choiceSub}>
+                      Evergreen across all trips — ideal for Passport copy, Insurance &amp; License
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
 
               {trips.length > 0 && (
                 <TouchableOpacity
@@ -2990,15 +3378,25 @@ export const ScannerScreen: React.FC<Props> = ({
             </View>
 
             {/* Confirm CTA */}
-            <TouchableOpacity onPress={handleConfirmSave} activeOpacity={0.9}>
+            <TouchableOpacity
+              onPress={handleConfirmSave}
+              disabled={savingScan}
+              activeOpacity={0.9}
+            >
               <LinearGradient
                 colors={['#F97316', '#F43F5E']}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
-                style={styles.confirmBtn}
+                style={[styles.confirmBtn, savingScan && { opacity: 0.72 }]}
               >
                 <Text style={styles.confirmBtnText}>
-                  Save to {destinationChoice === 'new' ? 'New Trip' : 'Selected Trip'} ✓
+                  {savingScan
+                    ? 'Saving Offline…'
+                    : vaultModeActive && destinationChoice === 'personal'
+                    ? 'Save to Personal Wallet ✓'
+                    : vaultModeActive
+                    ? 'Save Offline to Vault ✓'
+                    : `Save to ${destinationChoice === 'new' ? 'New Trip' : 'Selected Trip'} ✓`}
                 </Text>
               </LinearGradient>
             </TouchableOpacity>
@@ -3988,5 +4386,72 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 12,
       fontWeight: '600',
       color: COLORS.inkMuted,
+    },
+    vaultTogglesRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 2,
+    },
+    vaultToggleChip: {
+      paddingHorizontal: 11,
+      paddingVertical: 7,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.surfaceMuted,
+    },
+    vaultToggleChipActive: {
+      backgroundColor: COLORS.indigoSoft,
+      borderColor: COLORS.indigo,
+    },
+    vaultToggleChipText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    vaultToggleChipTextActive: {
+      color: COLORS.indigo,
+    },
+    alsoVaultCard: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 10,
+      backgroundColor: COLORS.card,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: COLORS.indigoBorder,
+      padding: 13,
+    },
+    alsoVaultCheck: {
+      width: 22,
+      height: 22,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.surfaceMuted,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 1,
+    },
+    alsoVaultCheckActive: {
+      backgroundColor: COLORS.indigo,
+      borderColor: COLORS.indigo,
+    },
+    alsoVaultCheckMark: {
+      color: '#FFFFFF',
+      fontSize: 13,
+      fontWeight: '900',
+    },
+    alsoVaultTitle: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    alsoVaultSub: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+      lineHeight: 16,
     },
   });

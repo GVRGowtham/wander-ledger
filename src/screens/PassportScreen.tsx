@@ -14,6 +14,8 @@ import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as FileSystem from 'expo-file-system/legacy';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
+import { AddVaultDocModal } from '../components/modals/AddVaultDocModal';
+import { VaultDocumentViewerModal } from '../components/modals/VaultDocumentViewerModal';
 import { APP_BUILD, APP_VERSION } from '../config/appVersion';
 import { useApp } from '../context/AppContext';
 import { ThemePreference, useTheme, useThemedStyles } from '../context/ThemeContext';
@@ -30,8 +32,12 @@ import {
   deriveGlobalTravelGeography,
   formatPassportStampMonthYear,
 } from '../services/travelGeography';
+import {
+  authenticateForVaultDocument,
+  VAULT_CATEGORY_META,
+} from '../services/vaultService';
 import { ThemeColors, ThemeShadows } from '../theme/tokens';
-import { DistanceUnit } from '../types/models';
+import { DistanceUnit, VaultDocument } from '../types/models';
 
 const LIGHT_STAMP_STYLES = [
   { border: '#E11D48', bg: '#FFF1F2', text: '#BE123C', tilt: '-5deg' },
@@ -94,6 +100,10 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
     toggleTravelReminders,
     updateProfileSettings,
     clearAllData,
+    getPersonalVaultDocs,
+    addVaultDoc,
+    editVaultDoc,
+    removeVaultDoc,
   } = useApp();
 
   const {
@@ -109,6 +119,42 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
   const [draftName, setDraftName] = useState('');
   const [togglingReminders, setTogglingReminders] = useState(false);
   const [togglingAutoBackup, setTogglingAutoBackup] = useState(false);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [editingVaultDoc, setEditingVaultDoc] = useState<VaultDocument | null>(null);
+  const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
+
+  const personalVaultDocs = getPersonalVaultDocs();
+
+  const handleOpenPersonalDoc = async (doc: VaultDocument) => {
+    const auth = await authenticateForVaultDocument(doc);
+    if (!auth.ok) return;
+    Haptics.selectionAsync().catch(() => {});
+    setViewingVaultDoc(doc);
+  };
+
+  const handleSavePersonalDoc = (doc: VaultDocument) => {
+    if (editingVaultDoc) {
+      editVaultDoc(doc);
+    } else {
+      addVaultDoc(doc);
+    }
+    if (viewingVaultDoc && viewingVaultDoc.id === doc.id) {
+      setViewingVaultDoc(doc);
+    }
+    setEditingVaultDoc(null);
+    setVaultModalOpen(false);
+  };
+
+  const handleToggleProtectPersonalDoc = (doc: VaultDocument) => {
+    const updated: VaultDocument = { ...doc, isProtected: !doc.isProtected };
+    editVaultDoc(updated);
+    setViewingVaultDoc(updated);
+  };
+
+  const handleDeletePersonalDoc = async (doc: VaultDocument) => {
+    await removeVaultDoc(doc.id);
+    setViewingVaultDoc(null);
+  };
   const [aiDownloadState, setAiDownloadState] = useState<LocalAiDownloadState>({
     status: 'unavailable',
     bytesDownloaded: 0,
@@ -621,6 +667,90 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
         )}
       </View>
 
+      {/* Personal Travel Wallet (Evergreen Offline Docs: Passport, Insurance, License) */}
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardTitle}>🪪 Personal Travel Wallet</Text>
+            <Text style={styles.walletSub}>
+              Offline Passport, Insurance &amp; ID — biometric lock supported
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={() => {
+              setEditingVaultDoc(null);
+              setVaultModalOpen(true);
+            }}
+            style={styles.walletAddBtn}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.walletAddBtnText}>+ Add Doc</Text>
+          </TouchableOpacity>
+        </View>
+
+        {personalVaultDocs.length === 0 ? (
+          <TouchableOpacity
+            onPress={() => {
+              setEditingVaultDoc(null);
+              setVaultModalOpen(true);
+            }}
+            style={styles.walletEmptyBox}
+            activeOpacity={0.85}
+          >
+            <Text style={{ fontSize: 24 }}>🪪🏥🚗</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.walletEmptyTitle}>Keep evergreen papers on hand</Text>
+              <Text style={styles.walletEmptySub}>
+                Store a copy of your Passport, Global Travel Insurance, or Driver&apos;s License offline with optional fingerprint / PIN lock.
+              </Text>
+            </View>
+          </TouchableOpacity>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {personalVaultDocs.map((doc) => {
+              const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+              const pageCount = doc.pageUris?.length ?? 0;
+              return (
+                <TouchableOpacity
+                  key={doc.id}
+                  onPress={() => handleOpenPersonalDoc(doc)}
+                  style={styles.walletDocRow}
+                  activeOpacity={0.84}
+                >
+                  <View
+                    style={[
+                      styles.walletDocIcon,
+                      { backgroundColor: `${meta.color}18`, borderColor: `${meta.color}40` },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 19 }}>{meta.emoji}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <Text style={styles.walletDocTitle} numberOfLines={1}>
+                        {doc.title}
+                      </Text>
+                      {doc.isProtected && <Text style={{ fontSize: 12 }}>🔒</Text>}
+                    </View>
+                    <Text style={styles.walletDocMeta} numberOfLines={1}>
+                      {[
+                        meta.label,
+                        doc.referenceCode ? `#${doc.referenceCode}` : null,
+                        doc.expiryDate ? `Exp ${doc.expiryDate}` : null,
+                        pageCount > 0 ? `${pageCount}p` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                  <Text style={styles.walletDocArrow}>→</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+      </View>
+
       {/* Loyalty Miles & Points Vault */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>🏆 Loyalty Miles & Points Vault</Text>
@@ -1129,6 +1259,30 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
           style={styles.nameInput}
         />
       </BottomSheetModal>
+
+      {/* Add / Edit Personal Travel Wallet Doc Modal */}
+      <AddVaultDocModal
+        visible={vaultModalOpen}
+        editingDoc={editingVaultDoc}
+        onClose={() => {
+          setVaultModalOpen(false);
+          setEditingVaultDoc(null);
+        }}
+        onSave={handleSavePersonalDoc}
+      />
+
+      {/* Full-Screen Offline Personal Wallet Viewer */}
+      <VaultDocumentViewerModal
+        doc={viewingVaultDoc}
+        onClose={() => setViewingVaultDoc(null)}
+        onToggleProtect={handleToggleProtectPersonalDoc}
+        onEdit={(doc) => {
+          setViewingVaultDoc(null);
+          setEditingVaultDoc(doc);
+          setVaultModalOpen(true);
+        }}
+        onDelete={handleDeletePersonalDoc}
+      />
     </ScrollView>
   );
 };
@@ -1521,5 +1675,80 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       color: COLORS.inkSoft,
       marginTop: 6,
       letterSpacing: 0.3,
+    },
+    walletSub: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+    },
+    walletAddBtn: {
+      backgroundColor: COLORS.indigoSoft,
+      borderWidth: 1,
+      borderColor: COLORS.indigoBorder,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 99,
+    },
+    walletAddBtnText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    walletEmptyBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 11,
+      backgroundColor: COLORS.canvas,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: COLORS.border,
+      padding: 13,
+    },
+    walletEmptyTitle: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    walletEmptySub: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+      lineHeight: 16,
+    },
+    walletDocRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: COLORS.canvas,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      paddingHorizontal: 11,
+      paddingVertical: 10,
+    },
+    walletDocIcon: {
+      width: 38,
+      height: 38,
+      borderRadius: 11,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    walletDocTitle: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: COLORS.ink,
+      flexShrink: 1,
+    },
+    walletDocMeta: {
+      fontSize: 11,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+    },
+    walletDocArrow: {
+      fontSize: 15,
+      fontWeight: '800',
+      color: COLORS.indigo,
     },
   });

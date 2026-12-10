@@ -7,10 +7,12 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
 import { AskLedgerModal } from '../components/modals/AskLedgerModal';
 import { QuickAddExpenseModal } from '../components/modals/QuickAddExpenseModal';
+import { VaultDocumentViewerModal } from '../components/modals/VaultDocumentViewerModal';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { getTripDayProgress, getTripStatus } from '../db/database';
@@ -25,10 +27,18 @@ import {
   filterTripsBySearchAndYear,
 } from '../services/tripSearchHelpers';
 import { convertAmountToPreferred } from '../services/spendCurrencyUtils';
+import {
+  ActiveTripTodaySummary,
+  buildActiveTripTodaySummary,
+} from '../services/todayModeService';
+import {
+  authenticateForVaultDocument,
+  VAULT_CATEGORY_META,
+} from '../services/vaultService';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { formatTripTitleWithFlags } from '../services/placeLookupService';
 import { formatMoney, ThemeColors, ThemeShadows } from '../theme/tokens';
-import { DistanceUnit, Trip } from '../types/models';
+import { DistanceUnit, Trip, VaultDocument } from '../types/models';
 
 interface Props {
   onOpenTrip: (tripId: string) => void;
@@ -52,8 +62,11 @@ export const TripsHubScreen: React.FC<Props> = ({
     allStops,
     allStays,
     allMemories,
+    allVaultDocs,
     fxRates,
     getSummaryForTrip,
+    editVaultDoc,
+    removeVaultDoc,
   } = useApp();
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -65,6 +78,14 @@ export const TripsHubScreen: React.FC<Props> = ({
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [askInitialQuery, setAskInitialQuery] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
+
+  const handleOpenVaultDoc = async (doc: VaultDocument) => {
+    const auth = await authenticateForVaultDocument(doc);
+    if (!auth.ok) return;
+    Haptics.selectionAsync().catch(() => {});
+    setViewingVaultDoc(doc);
+  };
 
   const openAskLedger = (q?: string) => {
     setAskInitialQuery((q ?? searchQuery).trim());
@@ -119,6 +140,16 @@ export const TripsHubScreen: React.FC<Props> = ({
   const firstName = profile?.displayName.split(' ')[0] || 'Wanderer';
   const heroTrip = activeTrips[0];
   const nextUpcoming = upcomingTrips[0];
+
+  const heroTodaySummary = heroTrip
+    ? buildActiveTripTodaySummary({
+        trip: heroTrip,
+        flights: allFlights.filter((f) => f.tripId === heroTrip.id),
+        transports: allTransports.filter((t) => t.tripId === heroTrip.id),
+        stays: allStays.filter((s) => s.tripId === heroTrip.id),
+        vaultDocs: allVaultDocs.filter((d) => d.tripId === heroTrip.id),
+      })
+    : null;
 
   return (
     <>
@@ -353,6 +384,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               flagsLabel={geography.byTripId[heroTrip.id]?.flagsLabel || heroTrip.flagEmoji}
               countriesLabel={geography.byTripId[heroTrip.id]?.countriesLabel || ''}
               summary={getSummaryForTrip(heroTrip.id)}
+              todaySummary={heroTodaySummary}
               preferredCurrency={preferredCurrency}
               convertedBudget={
                 heroTrip.budget > 0
@@ -367,6 +399,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               distanceUnit={distanceUnit}
               onOpen={() => onOpenTrip(heroTrip.id)}
               onScan={onOpenScanner}
+              onOpenVaultDoc={handleOpenVaultDoc}
             />
           ) : nextUpcoming ? (
             <CountdownHeroCard
@@ -551,6 +584,24 @@ export const TripsHubScreen: React.FC<Props> = ({
       visible={quickAddOpen}
       onClose={() => setQuickAddOpen(false)}
     />
+    <VaultDocumentViewerModal
+      doc={viewingVaultDoc}
+      onClose={() => setViewingVaultDoc(null)}
+      onTogglePin={(doc) => {
+        const updated: VaultDocument = { ...doc, isPinned: !doc.isPinned };
+        editVaultDoc(updated);
+        setViewingVaultDoc(updated);
+      }}
+      onToggleProtect={(doc) => {
+        const updated: VaultDocument = { ...doc, isProtected: !doc.isProtected };
+        editVaultDoc(updated);
+        setViewingVaultDoc(updated);
+      }}
+      onDelete={async (doc) => {
+        await removeVaultDoc(doc.id);
+        setViewingVaultDoc(null);
+      }}
+    />
     </>
   );
 };
@@ -560,21 +611,25 @@ const ActiveHeroCard: React.FC<{
   flagsLabel: string;
   countriesLabel: string;
   summary: ReturnType<ReturnType<typeof useApp>['getSummaryForTrip']>;
+  todaySummary: ActiveTripTodaySummary | null;
   preferredCurrency: string;
   convertedBudget: number;
   distanceUnit: DistanceUnit;
   onOpen: () => void;
   onScan: () => void;
+  onOpenVaultDoc: (doc: VaultDocument) => void;
 }> = ({
   trip,
   flagsLabel,
   countriesLabel,
   summary,
+  todaySummary,
   preferredCurrency,
   convertedBudget,
   distanceUnit,
   onOpen,
   onScan,
+  onOpenVaultDoc,
 }) => {
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -583,6 +638,14 @@ const ActiveHeroCard: React.FC<{
     convertedBudget > 0
       ? Math.min(100, Math.round((summary.totalSpentHome / convertedBudget) * 100))
       : 0;
+
+  const hasUpNextContent = Boolean(
+    todaySummary?.shouldShow &&
+      (todaySummary.nextFlight ||
+        todaySummary.nextTransport ||
+        todaySummary.todayStay ||
+        todaySummary.pinnedDocs.length > 0)
+  );
 
   return (
     <TouchableOpacity onPress={onOpen} activeOpacity={0.92} style={styles.heroCard}>
@@ -659,6 +722,59 @@ const ActiveHeroCard: React.FC<{
             </Text>
           </View>
         </View>
+
+        {/* COMPACT "UP NEXT" + PINNED VAULT DOCS STRIP */}
+        {hasUpNextContent && todaySummary && (
+          <View style={styles.heroUpNextBox}>
+            <Text style={styles.heroUpNextLabel}>⚡ UP NEXT</Text>
+            {todaySummary.nextFlight && (
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+                ✈️ {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
+                {todaySummary.nextFlight.destIata}
+                {todaySummary.nextFlight.pnr ? ` · PNR ${todaySummary.nextFlight.pnr}` : ''}
+                {todaySummary.nextFlight.seat ? ` · Seat ${todaySummary.nextFlight.seat}` : ''}
+              </Text>
+            )}
+            {todaySummary.nextTransport && (
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+                🚆 {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
+                {todaySummary.nextTransport.destination}
+              </Text>
+            )}
+            {todaySummary.todayStay && (
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+                🏨 {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
+                {todaySummary.todayStay.confirmationCode
+                  ? ` (#${todaySummary.todayStay.confirmationCode})`
+                  : ''}
+              </Text>
+            )}
+            {todaySummary.pinnedDocs.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.heroVaultRow}
+              >
+                {todaySummary.pinnedDocs.map((doc) => {
+                  const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+                  return (
+                    <TouchableOpacity
+                      key={doc.id}
+                      onPress={() => onOpenVaultDoc(doc)}
+                      style={styles.heroVaultChip}
+                      activeOpacity={0.82}
+                    >
+                      <Text style={styles.heroVaultChipText} numberOfLines={1}>
+                        {meta.emoji} {doc.title}
+                        {doc.isProtected ? ' 🔒' : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
+          </View>
+        )}
 
         <View style={styles.heroActions}>
           <TouchableOpacity onPress={onScan} style={{ flex: 1 }} activeOpacity={0.9}>
@@ -1164,5 +1280,43 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       color: COLORS.inkMuted,
       textAlign: 'center',
       lineHeight: 18,
+    },
+    heroUpNextBox: {
+      backgroundColor: isDark ? 'rgba(30,41,59,0.85)' : '#FFF9F2',
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: isDark ? '#334155' : COLORS.coralBorder,
+      paddingHorizontal: 11,
+      paddingVertical: 9,
+      gap: 4,
+    },
+    heroUpNextLabel: {
+      fontSize: 10,
+      fontWeight: '900',
+      letterSpacing: 0.7,
+      color: isDark ? '#6EE7B7' : COLORS.coralDark,
+    },
+    heroUpNextLine: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: COLORS.ink,
+    },
+    heroVaultRow: {
+      gap: 6,
+      paddingTop: 4,
+    },
+    heroVaultChip: {
+      backgroundColor: isDark ? '#0F172A' : COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.indigo,
+      borderRadius: 99,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      maxWidth: 190,
+    },
+    heroVaultChipText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.ink,
     },
   });

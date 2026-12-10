@@ -192,6 +192,29 @@ export interface Memory {
   createdAt: string;
 }
 
+export type VaultDocCategory =
+  | 'passport_id'
+  | 'visa'
+  | 'insurance'
+  | 'voucher'
+  | 'ticket_qr'
+  | 'rental'
+  | 'other';
+
+export interface VaultDocument {
+  id: string;
+  tripId?: string; // undefined = evergreen Personal Travel Wallet (Passport tab)
+  category: VaultDocCategory;
+  title: string;
+  referenceCode?: string;
+  expiryDate?: string; // YYYY-MM-DD
+  notes?: string;
+  pageUris: string[]; // offline persisted local JPEG/PNG pages (1+ pages)
+  isProtected: boolean; // true = prompt fingerprint / face / device PIN before viewing
+  isPinned: boolean; // true = surfaced on Active Trip "Today / Up Next" card
+  createdAt: string;
+}
+
 export interface LoyaltyAccount {
   id: string;
   programName: string;

@@ -11,6 +11,7 @@ import {
   TripStatus,
   TripStop,
   TripSummaryStats,
+  VaultDocument,
 } from '../types/models';
 import { DEFAULT_USD_RATES, FxRatesMap, FxRateSnapshotsMap } from '../services/fxService';
 import { milesToKm } from '../services/distanceUtils';
@@ -218,6 +219,20 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
     CREATE TABLE IF NOT EXISTS app_meta (
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_documents (
+      id TEXT PRIMARY KEY NOT NULL,
+      trip_id TEXT,
+      category TEXT NOT NULL DEFAULT 'other',
+      title TEXT NOT NULL,
+      reference_code TEXT,
+      expiry_date TEXT,
+      notes TEXT,
+      page_uris TEXT NOT NULL DEFAULT '[]',
+      is_protected INTEGER NOT NULL DEFAULT 0,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     );
   `);
 
@@ -540,6 +555,7 @@ export function deleteTrip(tripId: string): void {
   db.runSync('DELETE FROM stays WHERE trip_id = ?', [tripId]);
   db.runSync('DELETE FROM expenses WHERE trip_id = ?', [tripId]);
   db.runSync('DELETE FROM memories WHERE trip_id = ?', [tripId]);
+  db.runSync('DELETE FROM vault_documents WHERE trip_id = ?', [tripId]);
   db.runSync('DELETE FROM trips WHERE id = ?', [tripId]);
   enqueueSyncMutation('trips', tripId, 'delete', { tripId });
 }
@@ -1526,10 +1542,88 @@ export function clearAllLocalData(): void {
     DELETE FROM stays;
     DELETE FROM expenses;
     DELETE FROM memories;
+    DELETE FROM vault_documents;
     DELETE FROM trips;
     DELETE FROM loyalty_accounts;
     DELETE FROM sync_queue;
   `);
+}
+
+// --- OFFLINE TRAVEL VAULT DOCUMENTS ---
+
+function parseVaultPages(raw: unknown): string[] {
+  if (typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((u) => String(u)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function listVaultDocuments(tripId?: string | null): VaultDocument[] {
+  const db = getDb();
+  let rows: Record<string, unknown>[];
+  if (tripId === null) {
+    rows = db.getAllSync<Record<string, unknown>>(
+      'SELECT * FROM vault_documents WHERE trip_id IS NULL ORDER BY is_pinned DESC, created_at DESC'
+    );
+  } else if (typeof tripId === 'string') {
+    rows = db.getAllSync<Record<string, unknown>>(
+      'SELECT * FROM vault_documents WHERE trip_id = ? ORDER BY is_pinned DESC, created_at DESC',
+      [tripId]
+    );
+  } else {
+    rows = db.getAllSync<Record<string, unknown>>(
+      'SELECT * FROM vault_documents ORDER BY is_pinned DESC, created_at DESC'
+    );
+  }
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    tripId: (r.trip_id as string) || undefined,
+    category: (r.category as VaultDocument['category']) || 'other',
+    title: String(r.title),
+    referenceCode: (r.reference_code as string) || undefined,
+    expiryDate: (r.expiry_date as string) || undefined,
+    notes: (r.notes as string) || undefined,
+    pageUris: parseVaultPages(r.page_uris),
+    isProtected: Number(r.is_protected ?? 0) === 1,
+    isPinned: Number(r.is_pinned ?? 0) === 1,
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function insertVaultDocument(doc: VaultDocument, options?: DbWriteOptions): void {
+  const db = getDb();
+  db.runSync(
+    `INSERT OR REPLACE INTO vault_documents (
+      id, trip_id, category, title, reference_code, expiry_date,
+      notes, page_uris, is_protected, is_pinned, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      doc.id,
+      doc.tripId ?? null,
+      doc.category,
+      doc.title,
+      doc.referenceCode ?? null,
+      doc.expiryDate ?? null,
+      doc.notes ?? null,
+      JSON.stringify(doc.pageUris ?? []),
+      doc.isProtected ? 1 : 0,
+      doc.isPinned ? 1 : 0,
+      doc.createdAt,
+    ]
+  );
+  if (!options?.skipSyncQueue) {
+    enqueueSyncMutation('vault_documents', doc.id, 'upsert', { tripId: doc.tripId ?? null });
+  }
+}
+
+export function deleteVaultDocument(docId: string): void {
+  const db = getDb();
+  db.runSync('DELETE FROM vault_documents WHERE id = ?', [docId]);
+  enqueueSyncMutation('vault_documents', docId, 'delete', { docId });
 }
 
 const CUSTOM_PAYMENT_METHODS_META_KEY = 'custom_payment_methods_v1';

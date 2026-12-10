@@ -8,6 +8,7 @@ import {
   TransportLeg,
   Trip,
   TripStop,
+  VaultDocument,
 } from '../types/models';
 
 export const DRIVE_APP_DATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
@@ -15,7 +16,7 @@ export const DRIVE_MANIFEST_NAME = 'wanderers_ledger_manifest.json';
 export const DRIVE_MEDIA_PREFIX = 'wl_media__';
 export const DRIVE_BACKUP_SCHEMA_VERSION = 3 as const;
 
-export type DriveMediaKind = 'memory' | 'thumb' | 'receipt' | 'cover';
+export type DriveMediaKind = 'memory' | 'thumb' | 'receipt' | 'cover' | 'vault';
 
 export interface DriveMediaEntry {
   relPath: string;
@@ -92,7 +93,7 @@ export function toRelativeMediaPath(
   if (!trimmed) return undefined;
 
   // Already portable relative path
-  if (/^(memories|receipts)\/[^/]+\/[^/?#]+$/.test(trimmed)) {
+  if (/^(memories|receipts|vault)\/[^/]+\/[^/?#]+$/.test(trimmed)) {
     return trimmed;
   }
 
@@ -100,13 +101,13 @@ export function toRelativeMediaPath(
   const normBase = normalizeBaseDir(baseDir);
   if (normBase && trimmed.startsWith(normBase)) {
     const rest = trimmed.slice(normBase.length).replace(/^\/+/, '');
-    if (/^(memories|receipts)\/[^/]+\/[^/?#]+$/.test(rest)) {
+    if (/^(memories|receipts|vault)\/[^/]+\/[^/?#]+$/.test(rest)) {
       return rest;
     }
   }
 
   // Fallback pattern match for sandboxed file paths across platforms/reinstalls
-  const match = trimmed.match(/\/((?:memories|receipts)\/[^/]+\/[^/?#]+)$/);
+  const match = trimmed.match(/\/((?:memories|receipts|vault)\/[^/]+\/[^/?#]+)$/);
   if (match?.[1]) {
     return match[1];
   }
@@ -204,12 +205,20 @@ export function extractPortableSnapshotAndMedia(
     thumbUri: registerMedia(m.thumbUri, 'thumb'),
   }));
 
+  const portableVaultDocs: VaultDocument[] = (snapshot.vaultDocuments ?? []).map((doc) => ({
+    ...doc,
+    pageUris: (doc.pageUris ?? [])
+      .map((uri) => registerMedia(uri, 'vault'))
+      .filter((u): u is string => Boolean(u)),
+  }));
+
   const portableSnapshot: LocalBackupSnapshot = {
     ...snapshot,
     trips: portableTrips,
     stays: portableStays,
     expenses: portableExpenses,
     memories: portableMemories,
+    ...(snapshot.vaultDocuments ? { vaultDocuments: portableVaultDocs } : {}),
   };
 
   return {
@@ -257,6 +266,16 @@ export function remapSnapshotMediaToDevice(
       photoUri: resolveUri(m.photoUri),
       thumbUri: resolveUri(m.thumbUri),
     })),
+    ...(portableSnapshot.vaultDocuments
+      ? {
+          vaultDocuments: portableSnapshot.vaultDocuments.map((doc) => ({
+            ...doc,
+            pageUris: (doc.pageUris ?? [])
+              .map((uri) => resolveUri(uri))
+              .filter((u): u is string => Boolean(u)),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -376,6 +395,19 @@ export function mergeBackupSnapshots(
     ...(local.fxSnapshots ?? {}),
   };
 
+  const vaultDocuments = mergeById<VaultDocument>(
+    local.vaultDocuments ?? [],
+    remote.vaultDocuments ?? [],
+    (ex, inc) => ({
+      ...ex,
+      pageUris: ex.pageUris?.length ? ex.pageUris : inc.pageUris ?? [],
+    })
+  );
+
+  const customPaymentMethods = Array.from(
+    new Set([...(local.customPaymentMethods ?? []), ...(remote.customPaymentMethods ?? [])])
+  );
+
   return {
     schemaVersion: 2,
     app: "Wanderer's Ledger",
@@ -389,6 +421,8 @@ export function mergeBackupSnapshots(
     memories,
     loyaltyAccounts: Array.from(loyaltyMap.values()),
     fxSnapshots,
+    ...(customPaymentMethods.length > 0 ? { customPaymentMethods } : {}),
+    ...(vaultDocuments.length > 0 ? { vaultDocuments } : {}),
   };
 }
 

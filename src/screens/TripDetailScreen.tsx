@@ -41,10 +41,12 @@ import { BottomSheetModal } from '../components/layout/BottomSheetModal';
 import { CountryMultiPicker } from '../components/forms/CountryMultiPicker';
 import { PaymentMethodPicker } from '../components/forms/PaymentMethodPicker';
 import { AskLedgerModal } from '../components/modals/AskLedgerModal';
+import { AddVaultDocModal } from '../components/modals/AddVaultDocModal';
 import {
   ReceiptLightboxItem,
   ReceiptLightboxModal,
 } from '../components/modals/ReceiptLightboxModal';
+import { VaultDocumentViewerModal } from '../components/modals/VaultDocumentViewerModal';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
@@ -113,6 +115,11 @@ import {
   exportTripSpendReportPdf,
 } from '../services/spendExportService';
 import { formatTimeHmInput } from '../services/timeInputUtils';
+import { buildActiveTripTodaySummary } from '../services/todayModeService';
+import {
+  authenticateForVaultDocument,
+  VAULT_CATEGORY_META,
+} from '../services/vaultService';
 import { PlaceAddressHelper } from '../components/forms/PlaceAddressHelper';
 import {
   formatTripTitleWithFlags,
@@ -145,6 +152,7 @@ import {
   TripStop,
   TransportLeg,
   TripVibe,
+  VaultDocument,
 } from '../types/models';
 
 interface Props {
@@ -218,6 +226,10 @@ export const TripDetailScreen: React.FC<Props> = ({
     customPaymentMethods,
     addCustomPaymentMethod,
     removeCustomPaymentMethod,
+    getVaultDocsForTrip,
+    addVaultDoc,
+    editVaultDoc,
+    removeVaultDoc,
   } = useApp();
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -364,6 +376,10 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [keepsakeStudioOpen, setKeepsakeStudioOpen] = useState(false);
   const [exportingKeepsakePdf, setExportingKeepsakePdf] = useState(false);
   const [refreshingFlightId, setRefreshingFlightId] = useState<string | null>(null);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [editingVaultDoc, setEditingVaultDoc] = useState<VaultDocument | null>(null);
+  const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
+  const [todayCollapsed, setTodayCollapsed] = useState(false);
   const [postcardRenderJob, setPostcardRenderJob] = useState<{
     jobKey: string;
     memories: Memory[];
@@ -397,7 +413,52 @@ export const TripDetailScreen: React.FC<Props> = ({
   const stays = getStaysForTrip(trip.id);
   const expenses = getExpensesForTrip(trip.id);
   const memories = getMemoriesForTrip(trip.id);
+  const vaultDocs = getVaultDocsForTrip(trip.id);
   const summary = getSummaryForTrip(trip.id);
+  const todaySummary = buildActiveTripTodaySummary({
+    trip,
+    flights,
+    transports,
+    stays,
+    vaultDocs,
+  });
+
+  const handleOpenVaultDoc = async (doc: VaultDocument) => {
+    const auth = await authenticateForVaultDocument(doc);
+    if (!auth.ok) return;
+    Haptics.selectionAsync().catch(() => {});
+    setViewingVaultDoc(doc);
+  };
+
+  const handleSaveVaultDoc = (doc: VaultDocument) => {
+    if (editingVaultDoc) {
+      editVaultDoc(doc);
+    } else {
+      addVaultDoc(doc);
+    }
+    if (viewingVaultDoc && viewingVaultDoc.id === doc.id) {
+      setViewingVaultDoc(doc);
+    }
+    setEditingVaultDoc(null);
+    setVaultModalOpen(false);
+  };
+
+  const handleTogglePinVaultDoc = (doc: VaultDocument) => {
+    const updated: VaultDocument = { ...doc, isPinned: !doc.isPinned };
+    editVaultDoc(updated);
+    setViewingVaultDoc(updated);
+  };
+
+  const handleToggleProtectVaultDoc = (doc: VaultDocument) => {
+    const updated: VaultDocument = { ...doc, isProtected: !doc.isProtected };
+    editVaultDoc(updated);
+    setViewingVaultDoc(updated);
+  };
+
+  const handleDeleteVaultDoc = async (doc: VaultDocument) => {
+    await removeVaultDoc(doc.id);
+    setViewingVaultDoc(null);
+  };
 
   const myRole = FEATURE_FLAGS.CLOUD_COLLAB_ENABLED
     ? getTripAccessRole(trip, profile)
@@ -1820,6 +1881,168 @@ export const TripDetailScreen: React.FC<Props> = ({
         </View>
       </View>
 
+      {/* ACTIVE TRIP "TODAY / UP NEXT" MODE (auto-shown while active or departing within 48h) */}
+      {todaySummary.shouldShow && (
+        <View style={styles.todayCard}>
+          <TouchableOpacity
+            onPress={() => setTodayCollapsed((v) => !v)}
+            style={styles.todayHeaderRow}
+            activeOpacity={0.85}
+          >
+            <View style={styles.todayBadgeRow}>
+              <View style={styles.todayLiveDot} />
+              <Text style={styles.todayBadgeText}>{todaySummary.badgeLabel}</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {!isViewer && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setEditingVaultDoc(null);
+                    setVaultModalOpen(true);
+                  }}
+                  style={styles.todayQuickAddBtn}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.todayQuickAddText}>+ Vault Doc</Text>
+                </TouchableOpacity>
+              )}
+              <Text style={styles.todayChevron}>{todayCollapsed ? '▸' : '▾'}</Text>
+            </View>
+          </TouchableOpacity>
+
+          {!todayCollapsed && (
+            <View style={styles.todayBody}>
+              {todaySummary.nextFlight && (
+                <TouchableOpacity
+                  onPress={() => setTab('bookings')}
+                  style={styles.todayItemRow}
+                  activeOpacity={0.82}
+                >
+                  <Text style={styles.todayItemEmoji}>✈️</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.todayItemTitle} numberOfLines={1}>
+                      {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
+                      {todaySummary.nextFlight.destIata}
+                      {todaySummary.nextFlight.departureTime.length >= 16 &&
+                      todaySummary.nextFlight.departureTime.slice(11, 16) !== '00:00'
+                        ? ` · ${todaySummary.nextFlight.departureTime.slice(11, 16)}`
+                        : ''}
+                    </Text>
+                    <Text style={styles.todayItemSub} numberOfLines={1}>
+                      {[
+                        todaySummary.nextFlight.pnr ? `PNR ${todaySummary.nextFlight.pnr}` : null,
+                        todaySummary.nextFlight.seat ? `Seat ${todaySummary.nextFlight.seat}` : null,
+                        todaySummary.nextFlight.gate ? `Gate ${todaySummary.nextFlight.gate}` : null,
+                        todaySummary.nextFlight.terminal ? `T${todaySummary.nextFlight.terminal}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || todaySummary.nextFlight.airlineName}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
+
+              {todaySummary.nextTransport && (
+                <TouchableOpacity
+                  onPress={() => setTab('bookings')}
+                  style={styles.todayItemRow}
+                  activeOpacity={0.82}
+                >
+                  <Text style={styles.todayItemEmoji}>
+                    {transportMeta[todaySummary.nextTransport.mode]?.emoji || '🚆'}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.todayItemTitle} numberOfLines={1}>
+                      {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
+                      {todaySummary.nextTransport.destination}
+                    </Text>
+                    <Text style={styles.todayItemSub} numberOfLines={1}>
+                      {[
+                        todaySummary.nextTransport.referenceCode
+                          ? `Ref ${todaySummary.nextTransport.referenceCode}`
+                          : null,
+                        todaySummary.nextTransport.seatOrVehicle || null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || todaySummary.nextTransport.startDate}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
+
+              {todaySummary.todayStay && (
+                <View style={styles.todayItemRow}>
+                  <Text style={styles.todayItemEmoji}>🏨</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.todayItemTitle} numberOfLines={1}>
+                      {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
+                    </Text>
+                    <Text style={styles.todayItemSub} numberOfLines={1}>
+                      {[
+                        todaySummary.todayStay.confirmationCode
+                          ? `#${todaySummary.todayStay.confirmationCode}`
+                          : null,
+                        `${todaySummary.todayStay.checkIn} → ${todaySummary.todayStay.checkOut}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      openPropertyInGoogleMaps(
+                        todaySummary.todayStay!.name,
+                        todaySummary.todayStay!.address,
+                        trip.destinationCity
+                      );
+                    }}
+                    style={styles.todayMapsBtn}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {todaySummary.pinnedDocs.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.todayPinnedRow}
+                >
+                  {todaySummary.pinnedDocs.map((doc) => {
+                    const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+                    return (
+                      <TouchableOpacity
+                        key={doc.id}
+                        onPress={() => handleOpenVaultDoc(doc)}
+                        style={styles.todayDocChip}
+                        activeOpacity={0.82}
+                      >
+                        <Text style={styles.todayDocChipText} numberOfLines={1}>
+                          {meta.emoji} {doc.title}
+                          {doc.isProtected ? ' 🔒' : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
+
+              {!todaySummary.nextFlight &&
+                !todaySummary.nextTransport &&
+                !todaySummary.todayStay &&
+                todaySummary.pinnedDocs.length === 0 && (
+                  <Text style={styles.todayEmptyHint}>
+                    Pin your Visa, Hotel Voucher, or QR tickets to the Travel Vault for instant 1-tap offline access here.
+                  </Text>
+                )}
+            </View>
+          )}
+        </View>
+      )}
+
       {/* Focused Tabs: 📸 Memories | 🧭 Bookings | 🧾 Spend (Spend hidden for Viewers) */}
       <View style={styles.tabsWrap}>
         <TabPill
@@ -1829,7 +2052,7 @@ export const TripDetailScreen: React.FC<Props> = ({
         />
         <TabPill
           active={tab === 'bookings'}
-          label={`🧭 Bookings (${flights.length + transports.length + stays.length})`}
+          label={`🧭 Bookings (${flights.length + transports.length + stays.length + vaultDocs.length})`}
           onPress={() => setTab('bookings')}
         />
         {!isViewer && (
@@ -2424,6 +2647,94 @@ export const TripDetailScreen: React.FC<Props> = ({
                 );
               })
             )}
+
+            {/* OFFLINE TRAVEL VAULT (TRIP VISAS, HOTEL VOUCHERS, QR TICKETS, RENTALS) */}
+            <View style={styles.vaultSectionWrap}>
+              <View style={styles.sectionHeaderRow}>
+                <View style={styles.sectionHeaderLeft}>
+                  <Text style={styles.subHeading}>🔐 Travel Vault ({vaultDocs.length})</Text>
+                  <Text style={styles.tinyNote}>
+                    Offline visas, hotel vouchers &amp; QR tickets — synced privately to Drive
+                  </Text>
+                </View>
+                {!isViewer && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setEditingVaultDoc(null);
+                      setVaultModalOpen(true);
+                    }}
+                    style={styles.actionPill}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.actionPillText}>+ Add Doc</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {vaultDocs.length === 0 ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    if (isViewer) return;
+                    setEditingVaultDoc(null);
+                    setVaultModalOpen(true);
+                  }}
+                  style={styles.vaultEmptyCard}
+                  activeOpacity={0.85}
+                >
+                  <Text style={{ fontSize: 26 }}>🛂🏨🎫</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.vaultEmptyTitle}>Keep trip papers offline</Text>
+                    <Text style={styles.vaultEmptySub}>
+                      Add a Schengen visa PDF, hotel voucher, or museum QR code for instant offline access at borders &amp; check-in.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              ) : (
+                <View style={{ gap: 8 }}>
+                  {vaultDocs.map((doc) => {
+                    const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+                    const pageCount = doc.pageUris?.length ?? 0;
+                    return (
+                      <TouchableOpacity
+                        key={doc.id}
+                        onPress={() => handleOpenVaultDoc(doc)}
+                        style={styles.vaultDocCard}
+                        activeOpacity={0.84}
+                      >
+                        <View
+                          style={[
+                            styles.vaultDocIconWrap,
+                            { backgroundColor: `${meta.color}18`, borderColor: `${meta.color}40` },
+                          ]}
+                        >
+                          <Text style={{ fontSize: 20 }}>{meta.emoji}</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text style={styles.vaultDocTitle} numberOfLines={1}>
+                              {doc.title}
+                            </Text>
+                            {doc.isProtected && <Text style={styles.vaultBadgeIcon}>🔒</Text>}
+                            {doc.isPinned && <Text style={styles.vaultBadgeIcon}>📌</Text>}
+                          </View>
+                          <Text style={styles.vaultDocSub} numberOfLines={1}>
+                            {[
+                              meta.label,
+                              doc.referenceCode ? `#${doc.referenceCode}` : null,
+                              doc.expiryDate ? `Valid ${doc.expiryDate}` : null,
+                              pageCount > 0 ? `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </Text>
+                        </View>
+                        <Text style={styles.vaultDocChevron}>→</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
           </View>
         )}
 
@@ -4148,6 +4459,36 @@ export const TripDetailScreen: React.FC<Props> = ({
         scopedTripId={trip.id}
         onClose={() => setAskModalOpen(false)}
       />
+
+      {/* ADD / EDIT TRIP VAULT DOCUMENT MODAL */}
+      <AddVaultDocModal
+        visible={vaultModalOpen}
+        tripId={trip.id}
+        editingDoc={editingVaultDoc}
+        onClose={() => {
+          setVaultModalOpen(false);
+          setEditingVaultDoc(null);
+        }}
+        onSave={handleSaveVaultDoc}
+      />
+
+      {/* FULL-SCREEN OFFLINE MULTI-PAGE VAULT VIEWER */}
+      <VaultDocumentViewerModal
+        doc={viewingVaultDoc}
+        onClose={() => setViewingVaultDoc(null)}
+        onTogglePin={!isViewer ? handleTogglePinVaultDoc : undefined}
+        onToggleProtect={!isViewer ? handleToggleProtectVaultDoc : undefined}
+        onEdit={
+          !isViewer
+            ? (doc) => {
+                setViewingVaultDoc(null);
+                setEditingVaultDoc(doc);
+                setVaultModalOpen(true);
+              }
+            : undefined
+        }
+        onDelete={!isViewer ? handleDeleteVaultDoc : undefined}
+      />
       </View>
     </View>
   );
@@ -5294,5 +5635,193 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 11,
       color: COLORS.inkMuted,
       marginTop: 2,
+    },
+
+    // Active Trip "Today / Up Next" Card
+    todayCard: {
+      marginHorizontal: 16,
+      marginTop: 10,
+      backgroundColor: isDark ? '#162033' : '#FFF9F2',
+      borderRadius: 16,
+      borderWidth: 1.2,
+      borderColor: isDark ? '#2B3E5F' : COLORS.coralBorder,
+      paddingHorizontal: 13,
+      paddingVertical: 10,
+      ...SHADOWS.card,
+    },
+    todayHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    todayBadgeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    todayLiveDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: COLORS.emerald,
+    },
+    todayBadgeText: {
+      fontSize: 11,
+      fontWeight: '900',
+      letterSpacing: 0.6,
+      color: isDark ? '#6EE7B7' : COLORS.coralDark,
+    },
+    todayQuickAddBtn: {
+      backgroundColor: isDark ? 'rgba(99,102,241,0.22)' : COLORS.card,
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(129,140,248,0.4)' : COLORS.border,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 99,
+    },
+    todayQuickAddText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    todayChevron: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    todayBody: {
+      marginTop: 8,
+      gap: 7,
+    },
+    todayItemRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 9,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : COLORS.card,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
+    todayItemEmoji: {
+      fontSize: 17,
+    },
+    todayItemTitle: {
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    todayItemSub: {
+      fontSize: 11,
+      color: COLORS.inkMuted,
+      marginTop: 1,
+    },
+    todayMapsBtn: {
+      backgroundColor: COLORS.emeraldSoft,
+      borderWidth: 1,
+      borderColor: COLORS.emeraldBorder,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 9,
+    },
+    todayMapsBtnText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.emeraldText,
+    },
+    todayPinnedRow: {
+      gap: 7,
+      paddingTop: 2,
+    },
+    todayDocChip: {
+      backgroundColor: isDark ? '#1E293B' : COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.indigo,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 99,
+      maxWidth: 210,
+    },
+    todayDocChipText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    todayEmptyHint: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      lineHeight: 16,
+    },
+
+    // Offline Travel Vault (Bookings tab)
+    vaultSectionWrap: {
+      marginTop: 8,
+      paddingTop: 14,
+      borderTopWidth: 1,
+      borderTopColor: COLORS.border,
+      gap: 10,
+    },
+    vaultEmptyCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: COLORS.card,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: COLORS.border,
+      padding: 14,
+    },
+    vaultEmptyTitle: {
+      fontSize: 13.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    vaultEmptySub: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+      lineHeight: 16,
+    },
+    vaultDocCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 11,
+      backgroundColor: COLORS.card,
+      borderRadius: 15,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      ...SHADOWS.card,
+    },
+    vaultDocIconWrap: {
+      width: 40,
+      height: 40,
+      borderRadius: 12,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    vaultDocTitle: {
+      fontSize: 13.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+      flexShrink: 1,
+    },
+    vaultBadgeIcon: {
+      fontSize: 12,
+    },
+    vaultDocSub: {
+      fontSize: 11.5,
+      color: COLORS.inkMuted,
+      marginTop: 2,
+    },
+    vaultDocChevron: {
+      fontSize: 16,
+      fontWeight: '800',
+      color: COLORS.indigo,
     },
   });

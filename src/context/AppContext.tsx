@@ -21,6 +21,7 @@ import {
   deleteTransport,
   deleteTrip,
   deleteTripStop,
+  deleteVaultDocument,
   FlightEditablePatch,
   getDb,
   getPendingSyncCount,
@@ -32,6 +33,7 @@ import {
   insertTransport,
   insertTrip,
   insertTripStop,
+  insertVaultDocument,
   listExpenses,
   listFlights,
   listLoyaltyAccounts,
@@ -40,6 +42,7 @@ import {
   listTransports,
   listTrips,
   listTripStops,
+  listVaultDocuments,
   loadAllFxRateSnapshots,
   loadCachedFxRates,
   MemoryEditablePatch,
@@ -129,6 +132,7 @@ import {
   TripStop,
   TripSummaryStats,
   UserProfile,
+  VaultDocument,
 } from '../types/models';
 
 export type DriveBusyMode =
@@ -260,6 +264,12 @@ interface AppContextValue {
   customPaymentMethods: string[];
   addCustomPaymentMethod: (label: string) => string[];
   removeCustomPaymentMethod: (label: string) => string[];
+  allVaultDocs: VaultDocument[];
+  addVaultDoc: (doc: VaultDocument) => void;
+  editVaultDoc: (doc: VaultDocument) => void;
+  removeVaultDoc: (docId: string) => Promise<void>;
+  getVaultDocsForTrip: (tripId: string) => VaultDocument[];
+  getPersonalVaultDocs: () => VaultDocument[];
   getFlightsForTrip: (tripId: string) => Flight[];
   getTransportsForTrip: (tripId: string) => TransportLeg[];
   getStopsForTrip: (tripId: string) => TripStop[];
@@ -294,6 +304,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [allMemories, setAllMemories] = useState<Memory[]>([]);
   const [loyaltyAccounts, setLoyaltyAccounts] = useState<LoyaltyAccount[]>([]);
   const [customPaymentMethods, setCustomPaymentMethods] = useState<string[]>([]);
+  const [allVaultDocs, setAllVaultDocs] = useState<VaultDocument[]>([]);
   const [fxRates, setFxRates] = useState<FxRatesMap>(DEFAULT_USD_RATES);
   const [fxSnapshots, setFxSnapshots] = useState<FxRateSnapshotsMap>({});
   const [fxSource, setFxSource] = useState<'live' | 'fallback'>('fallback');
@@ -376,6 +387,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAllMemories(listMemories());
     setLoyaltyAccounts(listLoyaltyAccounts());
     setCustomPaymentMethods(loadCustomPaymentMethods());
+    setAllVaultDocs(listVaultDocuments());
     setPendingSyncCount(getPendingSyncCount());
     setFxSnapshots(storedFxSnapshots);
     fxSnapshotsRef.current = storedFxSnapshots;
@@ -1294,6 +1306,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return next;
   }, []);
 
+  const addVaultDoc = useCallback(
+    (doc: VaultDocument) => {
+      insertVaultDocument(doc);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const editVaultDoc = useCallback(
+    (doc: VaultDocument) => {
+      insertVaultDocument(doc);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const removeVaultDoc = useCallback(
+    async (docId: string) => {
+      const existing = listVaultDocuments().find((d) => d.id === docId);
+      deleteVaultDocument(docId);
+      refreshAll();
+      if (existing?.pageUris?.length) {
+        await deleteLocalPhotoFiles(existing.pageUris).catch(() => {});
+      }
+    },
+    [refreshAll]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -1333,6 +1373,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customPaymentMethods,
         addCustomPaymentMethod,
         removeCustomPaymentMethod,
+        allVaultDocs,
+        addVaultDoc,
+        editVaultDoc,
+        removeVaultDoc,
+        getVaultDocsForTrip: (id) => listVaultDocuments(id),
+        getPersonalVaultDocs: () => listVaultDocuments(null),
         fxRates,
         fxSnapshots,
         fxSource,
