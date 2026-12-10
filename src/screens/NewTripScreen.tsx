@@ -11,6 +11,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
+import { CountryMultiPicker } from '../components/forms/CountryMultiPicker';
 import { DatePickerField } from '../components/forms/DatePickerField';
 import { CurrencySuggestionsBar } from '../components/forms/CurrencyField';
 import {
@@ -27,7 +28,13 @@ import { FEATURE_FLAGS } from '../config/featureFlags';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
-import { AirportInfo, inferDestinationVibe } from '../db/airportsData';
+import {
+  AirportInfo,
+  CountryInfo,
+  inferCountriesFromText,
+  inferDestinationVibe,
+  lookupCountryByCode,
+} from '../db/airportsData';
 import { generateId } from '../db/database';
 import { convertToKm } from '../services/distanceUtils';
 import { convertCurrency } from '../services/fxService';
@@ -92,6 +99,8 @@ export const NewTripScreen: React.FC<Props> = ({
   const [destination, setDestination] = useState('');
   const [title, setTitle] = useState('');
   const [stopsInput, setStopsInput] = useState('');
+  const [selectedCountryCodes, setSelectedCountryCodes] = useState<string[]>([]);
+  const [manualCountries, setManualCountries] = useState(false);
   const [startDate, setStartDate] = useState(fmt(0));
   const [endDate, setEndDate] = useState(fmt(5));
   const [budget, setBudget] = useState('');
@@ -148,11 +157,44 @@ export const NewTripScreen: React.FC<Props> = ({
     }));
   };
 
+  const syncAutoCountries = (nextTitle: string, nextDest: string, nextStops: string) => {
+    const combined = `${nextTitle} ${nextDest} ${nextStops}`.trim();
+    if (!manualCountries) {
+      const detected = inferCountriesFromText(combined);
+      setSelectedCountryCodes(detected.map((c) => c.code));
+    }
+    if (combined.length >= 3) {
+      const inferred = inferDestinationVibe(nextDest.trim() || nextTitle.trim());
+      if (inferred.countryCode || nextDest.trim().length >= 3) {
+        setVibe(inferred.vibe);
+      }
+    }
+  };
+
   const handleDestinationChange = (text: string) => {
     setDestination(text);
-    if (text.trim().length >= 3) {
-      const inferred = inferDestinationVibe(text);
-      setVibe(inferred.vibe);
+    syncAutoCountries(title, text, stopsInput);
+  };
+
+  const handleTitleChange = (text: string) => {
+    setTitle(text);
+    syncAutoCountries(text, destination, stopsInput);
+  };
+
+  const handleStopsChange = (text: string) => {
+    setStopsInput(text);
+    syncAutoCountries(title, destination, text);
+  };
+
+  const handleManualCountriesChange = (codes: string[]) => {
+    setSelectedCountryCodes(codes);
+    setManualCountries(true);
+    if (codes.length > 0 && !destination.trim()) {
+      const first = lookupCountryByCode(codes[0]);
+      if (first) {
+        const inferred = inferDestinationVibe(first.name);
+        setVibe(inferred.vibe);
+      }
     }
   };
 
@@ -160,6 +202,11 @@ export const NewTripScreen: React.FC<Props> = ({
     if (!destination.trim()) {
       setDestination(ap.city);
       setVibe(ap.vibe);
+    }
+    if (!manualCountries && ap.countryCode) {
+      setSelectedCountryCodes((prev) =>
+        prev.includes(ap.countryCode) ? prev : [...prev, ap.countryCode]
+      );
     }
   };
 
@@ -211,7 +258,28 @@ export const NewTripScreen: React.FC<Props> = ({
           lat: resolvedDestFromFlight.airport.lat,
           lng: resolvedDestFromFlight.airport.lng,
         }
-      : inferDestinationVibe(dest);
+      : inferDestinationVibe(`${title.trim()} ${dest}`);
+
+    const pickedCountries: CountryInfo[] = selectedCountryCodes
+      .map((code) => lookupCountryByCode(code))
+      .filter((c): c is CountryInfo => Boolean(c));
+    const fallbackCountries: CountryInfo[] =
+      pickedCountries.length > 0
+        ? pickedCountries
+        : manualCountries
+          ? []
+          : resolvedDestFromFlight?.airport
+            ? [lookupCountryByCode(resolvedDestFromFlight.airport.countryCode)].filter(
+                (c): c is CountryInfo => Boolean(c)
+              )
+            : inferCountriesFromText(`${title.trim()} ${dest} ${stopsInput}`);
+
+    const primaryCountry = fallbackCountries[0] ?? null;
+    const finalDestCountry = fallbackCountries.map((c) => c.name).join(', ');
+    const finalCountryCode = primaryCountry?.code ?? '';
+    const finalFlag = primaryCountry?.flag ?? inferred.flag ?? '🌍';
+    const finalLat = inferred.lat || primaryCountry?.lat || 0;
+    const finalLng = inferred.lng || primaryCountry?.lng || 0;
 
     const id = generateId('trip');
     const now = new Date().toISOString();
@@ -234,9 +302,9 @@ export const NewTripScreen: React.FC<Props> = ({
       ownerId: profile?.id || 'local_user',
       title: title.trim() || `${dest} Trip`,
       destinationCity: dest,
-      destinationCountry: inferred.country,
-      countryCode: inferred.countryCode,
-      flagEmoji: inferred.flag,
+      destinationCountry: finalDestCountry,
+      countryCode: finalCountryCode,
+      flagEmoji: finalFlag,
       startDate: cleanStart,
       endDate: cleanEnd,
       homeCurrency,
@@ -246,19 +314,21 @@ export const NewTripScreen: React.FC<Props> = ({
       shareToken: companions.length > 0 ? `wl_${id.slice(-8)}` : undefined,
       coTravelers: companions,
       coTravelerRoles: companionRoles,
-      lat: inferred.lat,
-      lng: inferred.lng,
+      lat: finalLat,
+      lng: finalLng,
       createdAt: now,
       updatedAt: now,
     });
 
     // Save optional multi-hop stops if entered
+    const savedStopNames: string[] = [];
     if (stopsInput.trim()) {
       const stopCities = stopsInput
         .split(',')
         .map((c) => c.trim())
         .filter(Boolean);
       stopCities.forEach((cityName, idx) => {
+        savedStopNames.push(cityName);
         addTripStop({
           id: generateId('stop'),
           tripId: id,
@@ -267,6 +337,43 @@ export const NewTripScreen: React.FC<Props> = ({
           createdAt: now,
         });
       });
+    }
+
+    // If user also logged a flight/transport/stops AND selected multiple countries, ensure every
+    // selected country not already represented by stops/flight is synced so Passport & Map match.
+    const hasFlightOrTransportOrStops =
+      savedStopNames.length > 0 ||
+      (travelTab === 'flight' && hasAnyFlightDraftData(flightDraft)) ||
+      (travelTab === 'transport' &&
+        Boolean(
+          transportDraft.origin.trim() ||
+            transportDraft.destination.trim() ||
+            transportDraft.title.trim()
+        ));
+    if (hasFlightOrTransportOrStops && fallbackCountries.length > 0) {
+      const coveredCodes = new Set<string>();
+      if (resolvedDestFromFlight?.airport?.countryCode) {
+        coveredCodes.add(resolvedDestFromFlight.airport.countryCode);
+      }
+      for (const sName of savedStopNames) {
+        for (const c of inferCountriesFromText(sName)) {
+          coveredCodes.add(c.code);
+        }
+      }
+      let extraOrder = savedStopNames.length;
+      for (const c of fallbackCountries) {
+        if (!coveredCodes.has(c.code)) {
+          addTripStop({
+            id: generateId('stop'),
+            tripId: id,
+            cityName: c.name,
+            startDate: cleanStart,
+            endDate: cleanEnd,
+            sortOrder: extraOrder++,
+            createdAt: now,
+          });
+        }
+      }
     }
 
     // Save optional travel leg (Flight OR Train/Bus/Ferry/Car)
@@ -408,7 +515,7 @@ export const NewTripScreen: React.FC<Props> = ({
         title: `${dest} Notes`,
         note: tripNote.trim(),
         capturedAt: `${cleanStart}T12:00:00`,
-        placeName: `${dest}, ${inferred.country}`,
+        placeName: [dest, finalDestCountry].filter(Boolean).join(', '),
         moodSticker: '✨ Trip Note',
         isHighlight: true,
         authorName: profile?.displayName.split(' ')[0] || 'You',
@@ -484,16 +591,22 @@ export const NewTripScreen: React.FC<Props> = ({
         <Text style={styles.label}>Trip Name (Optional)</Text>
         <TextInput
           value={title}
-          onChangeText={setTitle}
-          placeholder="e.g. Swiss Alps Loop, Goa Road Trip"
+          onChangeText={handleTitleChange}
+          placeholder="e.g. Swiss Alps Loop, Masinagudi Trip"
           placeholderTextColor={colors.inkSoft}
           style={styles.input}
+        />
+
+        <CountryMultiPicker
+          selectedCodes={selectedCountryCodes}
+          onChange={handleManualCountriesChange}
+          autoDetected={!manualCountries && selectedCountryCodes.length > 0}
         />
 
         <Text style={styles.label}>Multi-City Stops / Hops (Optional, comma-separated)</Text>
         <TextInput
           value={stopsInput}
-          onChangeText={setStopsInput}
+          onChangeText={handleStopsChange}
           placeholder="e.g. Zurich, Lucerne, Interlaken"
           placeholderTextColor={colors.inkSoft}
           style={styles.input}

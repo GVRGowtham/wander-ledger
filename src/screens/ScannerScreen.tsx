@@ -1390,13 +1390,17 @@ export const ScannerScreen: React.FC<Props> = ({
           ? lookupAirport(inferPrimaryDestinationFromLegs(getFlightLegs(scanResult)))?.city ??
             auto.city
           : auto.city;
-      const inferred = inferDestinationVibe(vibeHint);
+      const inferredFromHint = inferDestinationVibe(vibeHint);
+      const inferred =
+        inferredFromHint.countryCode || !auto.title
+          ? inferredFromHint
+          : inferDestinationVibe(`${auto.title} ${vibeHint}`);
       finalTripId = generateId('trip');
       addTrip({
         id: finalTripId,
         ownerId: profile?.id || 'local_user',
         title: auto.title,
-        destinationCity: inferred.country === auto.city ? auto.city : vibeHint,
+        destinationCity: vibeHint || auto.city,
         destinationCountry: inferred.country,
         countryCode: inferred.countryCode,
         flagEmoji: inferred.flag,

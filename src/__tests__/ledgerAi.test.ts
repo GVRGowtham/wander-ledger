@@ -616,4 +616,75 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     expect(ans.headline).toContain('21,475');
     expect(ans.matchedStays).toHaveLength(1);
   });
+
+  it('v0.9.11: never treats "Rasta Cafe" as a country, infers India from "Masinagudi Trip", and supports multi-country selection', () => {
+    const {
+      inferCountriesFromText,
+      inferDestinationVibe,
+      lookupCountryByCode,
+      resolveTripFallbackCountries,
+      searchWorldCountries,
+    } = require('../db/airportsData');
+
+    // 1. Strict ISO-249 lookup & search
+    expect(lookupCountryByCode('RA')).toBeNull();
+    expect(lookupCountryByCode('EU')).toBeNull();
+    expect(lookupCountryByCode('IN')?.name).toBe('India');
+    expect(searchWorldCountries('switz').some((c: { code: string }) => c.code === 'CH')).toBe(true);
+    expect(searchWorldCountries('uae').some((c: { code: string }) => c.code === 'AE')).toBe(true);
+
+    // 2. inferCountriesFromText handles titles, multi-country names, and rejects arbitrary venues
+    expect(inferCountriesFromText('Masinagudi Trip').map((c: { code: string }) => c.code)).toEqual(['IN']);
+    expect(inferCountriesFromText('Japan & South Korea').map((c: { code: string }) => c.code)).toEqual(['JP', 'KR']);
+    expect(inferCountriesFromText('Rasta Cafe')).toEqual([]);
+
+    // 3. inferDestinationVibe never copies unknown venue text into country
+    const rastaVibe = inferDestinationVibe('Rasta Cafe');
+    expect(rastaVibe.country).toBe('');
+    expect(rastaVibe.countryCode).toBe('');
+
+    // 4. Legacy Masinagudi trip with 🌍 / 'US' / 'Rasta Cafe' resolves cleanly to India in Ask My Ledger
+    const legacyRastaDataset: LedgerQueryDataset = {
+      ...SAMPLE_DATASET,
+      trips: [
+        {
+          ...SAMPLE_DATASET.trips[0],
+          title: 'Masinagudi Trip',
+          destinationCity: 'Rasta Cafe',
+          destinationCountry: 'Rasta Cafe',
+          countryCode: 'US',
+          flagEmoji: '🌍',
+        },
+        {
+          ...SAMPLE_DATASET.trips[0],
+          id: 'trip_coffee_unknown',
+          title: 'Coffee Run',
+          destinationCity: 'Rasta Cafe',
+          destinationCountry: 'Rasta Cafe',
+          countryCode: 'US',
+          flagEmoji: '🌍',
+        },
+        SAMPLE_DATASET.trips[1],
+      ],
+    };
+
+    const geoAns = answerLedgerQuestion('How many countries have I visited?', legacyRastaDataset);
+    expect(geoAns.kind).toBe('geography');
+    const matched = geoAns.matchedCountries ?? [];
+    const codes = matched.map((c) => c.code);
+    const names = matched.map((c) => c.country);
+    expect(codes).toContain('IN');
+    expect(codes).not.toContain('US');
+    expect(names.some((n) => n.toLowerCase().includes('rasta'))).toBe(false);
+
+    // 5. Multi-country manual selection stored in destinationCountry resolves all picked ISO countries
+    const multiCountries = resolveTripFallbackCountries({
+      title: 'Summer Euro Drive',
+      destinationCity: 'Alps',
+      destinationCountry: 'Switzerland, Italy, France',
+      countryCode: 'CH',
+      flagEmoji: '🇨🇭',
+    });
+    expect(multiCountries.map((c: { code: string }) => c.code)).toEqual(['CH', 'IT', 'FR']);
+  });
 });

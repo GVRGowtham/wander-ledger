@@ -1,3 +1,4 @@
+import { isLegacyUnknownCountryPlaceholder } from '../db/airportsData';
 import { Flight, Trip, TripStop, TransportLeg } from '../types/models';
 import { deriveTripGeography } from './travelGeography';
 
@@ -105,13 +106,6 @@ export function getCurrenciesForCountries(countryCodes: string[]): string[] {
   return out;
 }
 
-function isLegacyUnknownUsPlaceholder(trip: Trip): boolean {
-  if ((trip.countryCode || '').trim().toUpperCase() !== 'US') return false;
-  if (trip.flagEmoji !== '🌍') return false;
-  const countryText = `${trip.destinationCountry || ''} ${trip.destinationCity || ''}`.toLowerCase();
-  return !/\b(?:usa|u\.s\.a\.?|united states|america)\b/.test(countryText);
-}
-
 /**
  * Returns the distinct local currencies spanned by a trip (e.g. ['INR'] for Mysore,
  * ['EUR', 'PLN', 'CHF'] for a multi-country Europe trip).
@@ -132,7 +126,7 @@ export function resolveTripCurrencies(
 
   // Fallback to trip-level countryCode when no flights/stops have been logged yet,
   // ignoring the legacy unknown-destination placeholder (flagEmoji: '🌍', countryCode: 'US').
-  if (!isLegacyUnknownUsPlaceholder(trip)) {
+  if (!isLegacyUnknownCountryPlaceholder(trip)) {
     const fromTrip = getCurrencyForCountry(trip.countryCode);
     if (fromTrip) return [fromTrip];
   }

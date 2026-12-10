@@ -2,5 +2,5 @@
  * Single source of truth for JS-visible app version & build number.
  * Keep in sync with `app.json` (`version` / `versionCode`) and `android/app/build.gradle`.
  */
-export const APP_VERSION = '0.9.10';
-export const APP_BUILD = 39;
+export const APP_VERSION = '0.9.11';
+export const APP_BUILD = 40;

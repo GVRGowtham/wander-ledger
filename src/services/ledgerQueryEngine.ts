@@ -1,3 +1,4 @@
+import { resolveTripFallbackCountries } from '../db/airportsData';
 import { formatDistance, milesToKm } from './distanceUtils';
 import { FxRateSnapshotsMap } from './fxService';
 import {
@@ -805,9 +806,10 @@ export function buildTripDataDossier(
     );
     const totalSpent = Math.round((expSum + staySum + transSum) * 100) / 100;
     const days = tripDurationDays(t);
-    const countriesText = tGeo?.visitedCountries.length
-      ? tGeo.visitedCountries.map((c) => c.country).join(', ')
-      : t.destinationCountry;
+    const countriesText =
+      tGeo?.visitedCountries.length
+        ? tGeo.visitedCountries.map((c) => c.country).join(', ')
+        : resolveTripFallbackCountries(t).map((c) => c.name).join(', ') || 'Unspecified';
 
     lines.push(
       `TRIP: "${t.title}" | Countries: ${countriesText} | ${t.startDate} to ${t.endDate} (${days}d) | Vibe: ${t.vibe} | Budget: ${t.budget > 0 ? formatMoney(t.budget, t.homeCurrency || homeCurr) : 'none'} | Total Spent: ${formatMoney(totalSpent, homeCurr)}${t.coTravelers?.length ? ` | Co-travelers: ${t.coTravelers.join(', ')}` : ''}`
@@ -1606,53 +1608,26 @@ export function executeLedgerQueryPlan(
 
   // --- 0A. GEOGRAPHY / COUNTRIES / CITIES / PASSPORT ---
   if (plan.intent === 'geography') {
-    const REGIONAL_SKIP = new Set([
-      'europe',
-      'asia',
-      'africa',
-      'america',
-      'americas',
-      'north america',
-      'south america',
-      'oceania',
-      'world',
-      'global',
-      'international',
-      'various',
-      'multi-country',
-    ]);
     const countryMap = new Map<string, CountryStamp>();
     for (const c of scopedGeo.countryStamps) {
       countryMap.set(c.code.toUpperCase(), { ...c, cities: [...c.cities] });
     }
-    // Include single-country road trips (e.g. Coorg/Masinagudi in India) that have no flights/stops
+    // Defensive strict ISO-249 fallback for road/non-flight trips (never admits "Rasta Cafe" or "Europe")
     for (const t of targetTrips) {
       const tGeo = scopedGeo.byTripId[t.id];
       if (tGeo && tGeo.visitedCountries.length > 0) continue;
-      const rawCountry = (t.destinationCountry || '').trim();
-      const rawCode = (t.countryCode || '').trim().toUpperCase();
-      if (
-        !rawCountry ||
-        REGIONAL_SKIP.has(rawCountry.toLowerCase()) ||
-        !/^[A-Z]{2}$/.test(rawCode) ||
-        rawCode === 'EU' ||
-        rawCode === 'XX'
-      ) {
-        continue;
-      }
-      const existing = countryMap.get(rawCode);
-      const city = (t.destinationCity || '').trim();
-      if (!existing) {
-        countryMap.set(rawCode, {
-          code: rawCode,
-          country: rawCountry,
-          flag: t.flagEmoji || '🌍',
-          date: t.startDate,
-          lastVisitedDate: t.endDate || t.startDate,
-          cities: city ? [city] : [],
-        });
-      } else if (city && !existing.cities.some((x) => x.toLowerCase() === city.toLowerCase())) {
-        existing.cities.push(city);
+      const fallbackCountries = resolveTripFallbackCountries(t);
+      for (const fc of fallbackCountries) {
+        if (!countryMap.has(fc.code)) {
+          countryMap.set(fc.code, {
+            code: fc.code,
+            country: fc.name,
+            flag: fc.flag,
+            date: t.startDate,
+            lastVisitedDate: t.endDate || t.startDate,
+            cities: [],
+          });
+        }
       }
     }
 
@@ -1732,7 +1707,10 @@ export function executeLedgerQueryPlan(
     const tripFacts = sortedTrips.map((t) => {
       const days = tripDurationDays(t);
       const tGeo = scopedGeo.byTripId[t.id];
-      const countries = tGeo?.visitedCountries.map((c) => c.country).join(', ') || t.destinationCountry;
+      const countries =
+        tGeo?.visitedCountries.map((c) => c.country).join(', ') ||
+        resolveTripFallbackCountries(t).map((c) => c.name).join(', ') ||
+        'Unspecified';
       const tFlights = dataset.flights.filter((f) => f.tripId === t.id).length;
       const tStays = dataset.stays.filter((s) => s.tripId === t.id).length;
       return `"${t.title}" (${t.startDate} to ${t.endDate}, ${days} days, countries: ${countries}, ${tFlights} flights, ${tStays} stays)`;

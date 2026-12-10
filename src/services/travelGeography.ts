@@ -3,6 +3,7 @@ import {
   findCountryInText,
   lookupAirport,
   normalizeSearchText,
+  resolveTripFallbackCountries,
 } from '../db/airportsData';
 import { Flight, TransportLeg, Trip, TripStop } from '../types/models';
 
@@ -113,14 +114,27 @@ const EXTRA_CITIES: Record<
 
   // India
   coorg: { city: 'Coorg', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 12.3375, lng: 75.8069 },
+  kodagu: { city: 'Coorg', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 12.3375, lng: 75.8069 },
+  masinagudi: { city: 'Masinagudi', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 11.5736, lng: 76.6478 },
   mysuru: { city: 'Mysuru', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 12.2958, lng: 76.6394 },
   mysore: { city: 'Mysuru', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 12.2958, lng: 76.6394 },
   udaipur: { city: 'Udaipur', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 24.5854, lng: 73.7125 },
   ooty: { city: 'Ooty', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 11.4102, lng: 76.695 },
+  munnar: { city: 'Munnar', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 10.0889, lng: 77.0595 },
+  wayanad: { city: 'Wayanad', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 11.6854, lng: 76.132 },
+  chikmagalur: { city: 'Chikmagalur', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 13.3161, lng: 75.772 },
+  kodaikanal: { city: 'Kodaikanal', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 10.2381, lng: 77.4892 },
+  kabini: { city: 'Kabini', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 11.9333, lng: 76.2667 },
+  bandipur: { city: 'Bandipur', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 11.6664, lng: 76.6292 },
   hampi: { city: 'Hampi', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 15.335, lng: 76.46 },
   agra: { city: 'Agra', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 27.1767, lng: 78.0081 },
   varanasi: { city: 'Varanasi', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 25.3176, lng: 82.9739 },
   rishikesh: { city: 'Rishikesh', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 30.0869, lng: 78.2676 },
+  manali: { city: 'Manali', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 32.2396, lng: 77.1887 },
+  shimla: { city: 'Shimla', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 31.1048, lng: 77.1734 },
+  darjeeling: { city: 'Darjeeling', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 27.041, lng: 88.2663 },
+  gangtok: { city: 'Gangtok', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 27.3389, lng: 88.6065 },
+  shillong: { city: 'Shillong', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 25.5788, lng: 91.8933 },
   leh: { city: 'Leh', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 34.1526, lng: 77.5771 },
   pondicherry: { city: 'Pondicherry', country: 'India', countryCode: 'IN', flag: '🇮🇳', lat: 11.9416, lng: 79.8083 },
 };
@@ -366,6 +380,46 @@ export function deriveTripGeography(
     }
   }
 
+  // 5. Strict ISO-249 fallback for road/non-flight trips (e.g. "Masinagudi Trip" or explicitly
+  // picked countries in CountryMultiPicker). Regional names ("Europe") and arbitrary venues
+  // ("Rasta Cafe") are strictly rejected by resolveTripFallbackCountries.
+  if (countryMap.size === 0) {
+    const fallbackCountries = resolveTripFallbackCountries(trip);
+    const resolvedDestPlace =
+      resolvePlaceLocation(trip.destinationCity || '', trip.startDate) ??
+      resolvePlaceLocation(trip.title || '', trip.startDate);
+    for (const c of fallbackCountries) {
+      const matchingCity =
+        resolvedDestPlace &&
+        resolvedDestPlace.countryCode === c.code &&
+        resolvedDestPlace.city.toLowerCase() !== c.name.toLowerCase()
+          ? resolvedDestPlace.city
+          : '';
+      countryMap.set(c.code, {
+        code: c.code,
+        country: c.name,
+        flag: c.flag,
+        date: trip.startDate,
+        lastVisitedDate: trip.endDate || trip.startDate,
+        cities: matchingCity ? [matchingCity] : [],
+      });
+      if (matchingCity && resolvedDestPlace) {
+        addVisited(resolvedDestPlace);
+      } else if (c.lat !== 0 || c.lng !== 0) {
+        addVisited({
+          city: c.name,
+          country: c.name,
+          countryCode: c.code,
+          flag: c.flag,
+          lat: c.lat,
+          lng: c.lng,
+          date: trip.startDate,
+        });
+      }
+    }
+  }
+
+  const finalVisitedPlaces = Array.from(visitedByKey.values());
   const visitedCountries = Array.from(countryMap.values());
   const flagsLabel =
     visitedCountries.length > 0
@@ -378,7 +432,7 @@ export function deriveTripGeography(
 
   return {
     tripId: trip.id,
-    visitedPlaces,
+    visitedPlaces: finalVisitedPlaces,
     visitedCountries,
     transitHubs,
     flagsLabel,

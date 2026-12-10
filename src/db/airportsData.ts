@@ -276,6 +276,7 @@ const COUNTRY_ALIASES: Record<string, string> = {
   britain: 'GB',
   'great britain': 'GB',
   'united arab emirates': 'AE',
+  uae: 'AE',
   emirates: 'AE',
   'czech republic': 'CZ',
   holland: 'NL',
@@ -304,6 +305,98 @@ for (const [alias, cc] of Object.entries(COUNTRY_ALIASES)) {
   if (COUNTRIES[cc]) {
     COUNTRY_INDEX.set(alias, COUNTRIES[cc]);
   }
+}
+
+export const WORLD_COUNTRIES_LIST: ReadonlyArray<CountryInfo> = Object.values(COUNTRIES).sort(
+  (a, b) => a.name.localeCompare(b.name)
+);
+
+const POPULAR_COUNTRY_CODES: ReadonlyArray<string> = [
+  'IN', 'US', 'GB', 'CH', 'IT', 'FR', 'JP', 'AE', 'TH', 'SG', 'DE', 'ES',
+  'PL', 'AU', 'CA', 'ID', 'GR', 'PT', 'KR', 'VN', 'NL', 'AT', 'NZ', 'MY',
+];
+
+/**
+ * Strictly validates a 2-letter ISO-3166 country code against all 249 real countries.
+ * Returns null for empty strings, regional placeholders ('EU', 'XX'), or garbage codes.
+ */
+export function lookupCountryByCode(code?: string | null): CountryInfo | null {
+  const clean = (code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(clean)) return null;
+  return COUNTRIES[clean] ?? null;
+}
+
+export function getAllWorldCountries(): ReadonlyArray<CountryInfo> {
+  return WORLD_COUNTRIES_LIST;
+}
+
+/**
+ * Fast offline search across all 249 ISO countries by name, code, or common alias
+ * (e.g. "UK", "UAE", "Holland", "Switzerland", "IN").
+ */
+export function searchWorldCountries(query: string, limit = 24): CountryInfo[] {
+  const norm = normalizeSearchText(query);
+  if (!norm) {
+    const out: CountryInfo[] = [];
+    const seen = new Set<string>();
+    for (const code of POPULAR_COUNTRY_CODES) {
+      const c = COUNTRIES[code];
+      if (c && !seen.has(c.code)) {
+        seen.add(c.code);
+        out.push(c);
+      }
+    }
+    if (limit <= 0 || out.length < limit) {
+      for (const c of WORLD_COUNTRIES_LIST) {
+        if (!seen.has(c.code)) {
+          seen.add(c.code);
+          out.push(c);
+          if (limit > 0 && out.length >= limit) break;
+        }
+      }
+    }
+    return limit > 0 ? out.slice(0, limit) : out;
+  }
+
+  const scored: Array<{ country: CountryInfo; score: number }> = [];
+  const seen = new Set<string>();
+  const addScore = (country: CountryInfo, score: number) => {
+    if (seen.has(country.code)) return;
+    seen.add(country.code);
+    scored.push({ country, score });
+  };
+
+  // Exact ISO code match (e.g. "IN", "CH", "AE")
+  if (norm.length === 2 && COUNTRIES[norm.toUpperCase()]) {
+    addScore(COUNTRIES[norm.toUpperCase()], 100);
+  }
+  // Exact alias match (e.g. "uk", "usa", "uae", "holland")
+  const aliasExact = COUNTRY_INDEX.get(norm);
+  if (aliasExact) {
+    addScore(aliasExact, 95);
+  }
+  // Alias prefix match
+  for (const [alias, cc] of Object.entries(COUNTRY_ALIASES)) {
+    if (alias.startsWith(norm) && COUNTRIES[cc]) {
+      addScore(COUNTRIES[cc], 85);
+    }
+  }
+  for (const c of WORLD_COUNTRIES_LIST) {
+    const cname = normalizeSearchText(c.name);
+    if (cname === norm) {
+      addScore(c, 98);
+    } else if (cname.startsWith(norm)) {
+      addScore(c, 80);
+    } else if (cname.split(/\s+/).some((w) => w.startsWith(norm))) {
+      addScore(c, 65);
+    } else if (cname.includes(norm)) {
+      addScore(c, 45);
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.country.name.localeCompare(b.country.name));
+  const results = scored.map((s) => s.country);
+  return limit > 0 ? results.slice(0, limit) : results;
 }
 
 // Hydrate all 988 active commercial IATA airlines worldwide
@@ -490,6 +583,233 @@ export function formatDuration(minutes: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
+const CURATED_PLACE_COUNTRY_MAP: Record<string, string> = {
+  // India
+  coorg: 'IN', kodagu: 'IN', masinagudi: 'IN', ooty: 'IN', munnar: 'IN', ladakh: 'IN',
+  leh: 'IN', manali: 'IN', shimla: 'IN', udaipur: 'IN', mysore: 'IN', mysuru: 'IN',
+  varanasi: 'IN', rishikesh: 'IN', hampi: 'IN', wayanad: 'IN', chikmagalur: 'IN',
+  kodaikanal: 'IN', darjeeling: 'IN', gangtok: 'IN', shillong: 'IN', goa: 'IN',
+  kerala: 'IN', andaman: 'IN', lakshadweep: 'IN', pondicherry: 'IN', puducherry: 'IN',
+  jaipur: 'IN', agra: 'IN', mahabaleshwar: 'IN', lonavala: 'IN', alleppey: 'IN',
+  alappuzha: 'IN', gokarna: 'IN', spiti: 'IN', kasol: 'IN', kashmir: 'IN',
+  srinagar: 'IN', nainital: 'IN', mussoorie: 'IN', kabini: 'IN', bandipur: 'IN',
+  nagarhole: 'IN', madikeri: 'IN', yercaud: 'IN', valparai: 'IN', varkala: 'IN',
+  kovalam: 'IN', rameswaram: 'IN', madurai: 'IN', pushkar: 'IN', jodhpur: 'IN',
+  jaisalmer: 'IN', ranthambore: 'IN', 'jim corbett': 'IN', corbett: 'IN',
+  meghalaya: 'IN', sikkim: 'IN', himachal: 'IN', uttarakhand: 'IN', rajasthan: 'IN',
+  karnataka: 'IN', 'tamil nadu': 'IN', bengaluru: 'IN', bangalore: 'IN', mumbai: 'IN',
+  delhi: 'IN', chennai: 'IN', hyderabad: 'IN', kolkata: 'IN', kochi: 'IN', pune: 'IN',
+  // Switzerland
+  swiss: 'CH', lucerne: 'CH', luzern: 'CH', interlaken: 'CH', zermatt: 'CH',
+  grindelwald: 'CH', lauterbrunnen: 'CH', montreux: 'CH', jungfrau: 'CH',
+  jungfraujoch: 'CH', 'st moritz': 'CH', davos: 'CH', bern: 'CH', basel: 'CH',
+  geneva: 'CH', zurich: 'CH',
+  // Japan
+  kyoto: 'JP', tokyo: 'JP', osaka: 'JP', fuji: 'JP', 'mt fuji': 'JP', 'mount fuji': 'JP',
+  hakone: 'JP', nara: 'JP', hiroshima: 'JP', sapporo: 'JP', hokkaido: 'JP',
+  okinawa: 'JP', kanazawa: 'JP', takayama: 'JP', nikko: 'JP', kamakura: 'JP',
+  fukuoka: 'JP', shibuya: 'JP', shinjuku: 'JP',
+  // Italy
+  amalfi: 'IT', 'amalfi coast': 'IT', 'cinque terre': 'IT', florence: 'IT',
+  tuscany: 'IT', como: 'IT', 'lake como': 'IT', dolomites: 'IT', positano: 'IT',
+  sorrento: 'IT', capri: 'IT', venice: 'IT', milan: 'IT', rome: 'IT', naples: 'IT',
+  sicily: 'IT', sardinia: 'IT', verona: 'IT', pisa: 'IT', bologna: 'IT',
+  // France
+  paris: 'FR', nice: 'FR', cannes: 'FR', chamonix: 'FR', annecy: 'FR',
+  strasbourg: 'FR', colmar: 'FR', lyon: 'FR', provence: 'FR', normandy: 'FR',
+  bordeaux: 'FR', marseille: 'FR', 'mont saint michel': 'FR',
+  // Germany, Benelux, Austria
+  'black forest': 'DE', heidelberg: 'DE', munich: 'DE', berlin: 'DE', frankfurt: 'DE',
+  cologne: 'DE', hamburg: 'DE', stuttgart: 'DE', freiburg: 'DE', bavaria: 'DE',
+  amsterdam: 'NL', rotterdam: 'NL', utrecht: 'NL', giethoorn: 'NL',
+  brussels: 'BE', bruges: 'BE', ghent: 'BE', antwerp: 'BE',
+  vienna: 'AT', salzburg: 'AT', innsbruck: 'AT', hallstatt: 'AT', tyrol: 'AT',
+  // Spain, Portugal, Greece, UK, Poland
+  barcelona: 'ES', madrid: 'ES', seville: 'ES', granada: 'ES', ibiza: 'ES',
+  mallorca: 'ES', majorca: 'ES', tenerife: 'ES', valencia: 'ES', malaga: 'ES',
+  andalusia: 'ES', lisbon: 'PT', porto: 'PT', algarve: 'PT', sintra: 'PT',
+  madeira: 'PT', azores: 'PT', santorini: 'GR', mykonos: 'GR', athens: 'GR',
+  crete: 'GR', rhodes: 'GR', corfu: 'GR', zakynthos: 'GR',
+  london: 'GB', edinburgh: 'GB', 'scottish highlands': 'GB', cotswolds: 'GB',
+  'lake district': 'GB', cornwall: 'GB', bath: 'GB', oxford: 'GB', cambridge: 'GB',
+  warsaw: 'PL', krakow: 'PL', gdansk: 'PL', wroclaw: 'PL', zakopane: 'PL',
+  // Middle East & Africa
+  dubai: 'AE', 'abu dhabi': 'AE', sharjah: 'AE', doha: 'QA',
+  istanbul: 'TR', cappadocia: 'TR', antalya: 'TR', bodrum: 'TR', pamukkale: 'TR',
+  cairo: 'EG', luxor: 'EG', aswan: 'EG', giza: 'EG', 'sharm el sheikh': 'EG',
+  marrakech: 'MA', marrakesh: 'MA', casablanca: 'MA', chefchaouen: 'MA',
+  petra: 'JO', 'wadi rum': 'JO', amman: 'JO',
+  'cape town': 'ZA', kruger: 'ZA', 'masai mara': 'KE', 'maasai mara': 'KE',
+  serengeti: 'TZ', zanzibar: 'TZ', kilimanjaro: 'TZ',
+  // Asia-Pacific
+  bangkok: 'TH', phuket: 'TH', krabi: 'TH', 'chiang mai': 'TH', 'koh samui': 'TH',
+  pattaya: 'TH', 'phi phi': 'TH',
+  bali: 'ID', ubud: 'ID', seminyak: 'ID', canggu: 'ID', lombok: 'ID', komodo: 'ID',
+  maldives: 'MV', hanoi: 'VN', 'ho chi minh': 'VN', saigon: 'VN', 'da nang': 'VN',
+  'hoi an': 'VN', 'ha long': 'VN', halong: 'VN', 'phu quoc': 'VN', sapa: 'VN',
+  'kuala lumpur': 'MY', penang: 'MY', langkawi: 'MY', malacca: 'MY', melaka: 'MY',
+  singapore: 'SG', sentosa: 'SG',
+  colombo: 'LK', kandy: 'LK', ella: 'LK', galle: 'LK', sigiriya: 'LK', mirissa: 'LK',
+  kathmandu: 'NP', pokhara: 'NP', everest: 'NP', annapurna: 'NP',
+  seoul: 'KR', busan: 'KR', jeju: 'KR', gyeongju: 'KR',
+  sydney: 'AU', melbourne: 'AU', brisbane: 'AU', 'gold coast': 'AU', perth: 'AU', tasmania: 'AU',
+  queenstown: 'NZ', auckland: 'NZ', rotorua: 'NZ', 'milford sound': 'NZ',
+  // Americas & North Atlantic
+  reykjavik: 'IS', 'golden circle': 'IS',
+  hawaii: 'US', maui: 'US', oahu: 'US', honolulu: 'US', aspen: 'US',
+  yosemite: 'US', yellowstone: 'US', 'grand canyon': 'US', 'las vegas': 'US',
+  'new york': 'US', nyc: 'US', 'san francisco': 'US', 'los angeles': 'US',
+  miami: 'US', chicago: 'US', seattle: 'US', boston: 'US', orlando: 'US', alaska: 'US',
+  banff: 'CA', jasper: 'CA', whistler: 'CA', vancouver: 'CA', toronto: 'CA', montreal: 'CA',
+  cancun: 'MX', tulum: 'MX', 'playa del carmen': 'MX', cabo: 'MX', 'mexico city': 'MX',
+  'machu picchu': 'PE', cusco: 'PE', lima: 'PE',
+};
+
+const NON_PLACE_WORDS = new Set([
+  'trip', 'trips', 'road', 'cafe', 'rasta', 'park', 'camp', 'lake', 'hill', 'hills',
+  'beach', 'island', 'coast', 'north', 'south', 'east', 'west', 'new', 'old',
+  'spring', 'summer', 'autumn', 'winter', 'fall', 'holiday', 'holidays', 'tour',
+  'drive', 'loop', 'escape', 'getaway', 'weekend', 'family', 'friends', 'work',
+  'business', 'honeymoon', 'anniversary', 'vacation', 'adventure', 'journey',
+  'diary', 'ledger', 'note', 'notes', 'bill', 'receipt', 'hotel', 'resort',
+  'stay', 'flight', 'train', 'bus', 'car', 'ferry', 'walk', 'trek', 'hike',
+  'ski', 'snow', 'mountain', 'mountains', 'desert', 'city', 'town', 'village',
+  'retreat', 'valley', 'secret', 'europe', 'asia', 'africa', 'world', 'global',
+  'international', 'coffee', 'dinner', 'lunch', 'breakfast', 'food', 'run',
+  'day', 'days', 'night', 'nights', 'long', 'short', 'first', 'last', 'home',
+]);
+
+/**
+ * Extracts 1 or more real ISO-249 countries mentioned anywhere in free-form text
+ * (e.g. Trip Title + Destination: "Masinagudi Trip" -> [India],
+ * "Japan & South Korea" -> [Japan, South Korea], "Rasta Cafe" -> []).
+ * Never invents fake countries from arbitrary venue/business names.
+ */
+export function inferCountriesFromText(rawText: string): CountryInfo[] {
+  const norm = normalizeSearchText(rawText);
+  if (!norm) return [];
+
+  const tokens = norm.split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const found: Array<{ country: CountryInfo; pos: number }> = [];
+  const seen = new Set<string>();
+  const record = (country: CountryInfo | undefined, pos: number) => {
+    if (!country || seen.has(country.code)) return;
+    seen.add(country.code);
+    found.push({ country, pos });
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    let matchedLen = 0;
+    for (let n = Math.min(4, tokens.length - i); n >= 1; n--) {
+      const phrase = tokens.slice(i, i + n).join(' ');
+      if (n === 1 && NON_PLACE_WORDS.has(phrase)) continue;
+
+      // 1. Direct ISO country name / alias (allow 2-letter "uk", require >= 3 chars otherwise to avoid "us" pronoun)
+      if (phrase === 'uk' || phrase.length >= 3) {
+        const cHit = COUNTRY_INDEX.get(phrase);
+        if (cHit) {
+          record(cHit, i);
+          matchedLen = n;
+          break;
+        }
+      }
+
+      // 2. Curated popular travel towns & regions (Masinagudi, Coorg, Kyoto, Lucerne, Bali, etc.)
+      const curatedCode = CURATED_PLACE_COUNTRY_MAP[phrase];
+      if (curatedCode && COUNTRIES[curatedCode]) {
+        record(COUNTRIES[curatedCode], i);
+        matchedLen = n;
+        break;
+      }
+
+      // 3. Known commercial airport cities (major/regional airports only to avoid tiny airstrip false positives)
+      if (phrase.length >= 4) {
+        const cityAp = CITY_INDEX.get(phrase);
+        if (cityAp && cityAp.sizeRank >= 1 && COUNTRIES[cityAp.countryCode]) {
+          record(COUNTRIES[cityAp.countryCode], i);
+          matchedLen = n;
+          break;
+        }
+      }
+    }
+    if (matchedLen > 1) {
+      i += matchedLen - 1;
+    }
+  }
+
+  found.sort((a, b) => a.pos - b.pos);
+  return found.map((f) => f.country);
+}
+
+/**
+ * Detects legacy trips created by older builds that stamped unknown destinations
+ * with `{ flagEmoji: '🌍', countryCode: 'US' }` (e.g. "Rasta Cafe" or "Europe").
+ */
+export function isLegacyUnknownCountryPlaceholder(trip: {
+  countryCode?: string | null;
+  flagEmoji?: string | null;
+  destinationCountry?: string | null;
+  destinationCity?: string | null;
+}): boolean {
+  if ((trip.countryCode || '').trim().toUpperCase() !== 'US') return false;
+  if (trip.flagEmoji !== '🌍') return false;
+  const countryText = `${trip.destinationCountry || ''} ${trip.destinationCity || ''}`.toLowerCase();
+  return !/\b(?:usa|u\.s\.a\.?|united states|america)\b/.test(countryText);
+}
+
+/**
+ * Strictly resolves real ISO-249 countries for a trip that has no flights/stops yet
+ * (e.g. road trips like "Masinagudi Trip" or multi-country trips picked in CountryMultiPicker).
+ * Guarantees non-countries like "Rasta Cafe", "Europe", or "World Adventure" are NEVER emitted.
+ */
+export function resolveTripFallbackCountries(trip: {
+  title?: string | null;
+  destinationCity?: string | null;
+  destinationCountry?: string | null;
+  countryCode?: string | null;
+  flagEmoji?: string | null;
+}): CountryInfo[] {
+  const out: CountryInfo[] = [];
+  const seen = new Set<string>();
+  const add = (c: CountryInfo | null | undefined) => {
+    if (!c || seen.has(c.code)) return;
+    seen.add(c.code);
+    out.push(c);
+  };
+
+  // 1. Explicit comma/bullet-separated ISO country names stored in destinationCountry
+  //    (e.g. "India" or "Switzerland, Italy, France" from CountryMultiPicker)
+  const rawDestCountry = (trip.destinationCountry || '').trim();
+  if (rawDestCountry) {
+    const parts = rawDestCountry
+      .split(/[,•/|&]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      const exact = lookupCountry(part);
+      if (exact) add(exact);
+    }
+  }
+  if (out.length > 0) return out;
+
+  // 2. Validated trip.countryCode (strictly ignoring legacy 🌍 + 'US' unknown placeholder!)
+  if (!isLegacyUnknownCountryPlaceholder(trip)) {
+    const byCode = lookupCountryByCode(trip.countryCode);
+    if (byCode) {
+      add(byCode);
+      return out;
+    }
+  }
+
+  // 3. Auto-interpret from Trip Title + Destination City (fixes legacy "Masinagudi Trip" / "Rasta Cafe"!)
+  const inferred = inferCountriesFromText(`${trip.title || ''} ${trip.destinationCity || ''}`);
+  for (const c of inferred) add(c);
+
+  return out;
+}
+
 export function inferDestinationVibe(destinationText: string): {
   vibe: TripVibe;
   flag: string;
@@ -516,9 +836,23 @@ export function inferDestinationVibe(destinationText: string): {
     }
   }
 
-  // 2. Match any known airport city
+  // 2. Specific regional vibe overrides before generic country vibes
+  if (/(kyoto|tokyo|osaka|japan|fuji|sapporo)/.test(q)) {
+    return { vibe: 'japan', flag: '🇯🇵', country: 'Japan', countryCode: 'JP', lat: 35.6762, lng: 139.6503 };
+  }
+  if (/(goa|kerala|andaman|lakshadweep|pondicherry|puducherry)/.test(q)) {
+    return { vibe: 'tropical', flag: '🇮🇳', country: 'India', countryCode: 'IN', lat: 15.2993, lng: 74.124 };
+  }
+  if (/(swiss|zurich|lucerne|interlaken|zermatt)/.test(q)) {
+    return { vibe: 'alpine', flag: '🇨🇭', country: 'Switzerland', countryCode: 'CH', lat: 46.8182, lng: 8.2275 };
+  }
+  if (/(amalfi|cinque terre|positano|sorrento|capri)/.test(q)) {
+    return { vibe: 'coastal', flag: '🇮🇹', country: 'Italy', countryCode: 'IT', lat: 40.6333, lng: 14.6029 };
+  }
+
+  // 3. Match any known commercial airport city
   const cityHit = findCityAirportInText(trimmed, 3);
-  if (cityHit) {
+  if (cityHit && cityHit.sizeRank >= 1) {
     return {
       vibe: cityHit.vibe,
       flag: cityHit.flag,
@@ -529,45 +863,37 @@ export function inferDestinationVibe(destinationText: string): {
     };
   }
 
-  // 3. Match any of the 249 countries
-  const countryHit = findCountryInText(trimmed, 3);
-  if (countryHit) {
+  // 4. Match any of the 249 ISO countries or curated travel places (e.g. Masinagudi, Coorg, Bali, Nepal, Iceland)
+  const inferredCountries = inferCountriesFromText(trimmed);
+  if (inferredCountries.length > 0) {
+    const first = inferredCountries[0];
+    let vibe: TripVibe = COUNTRY_VIBE_MAP[first.code] ?? 'city';
+    if (/(jaipur|rajasthan|jaisalmer|jodhpur|udaipur)/.test(q)) vibe = 'desert';
+    else if (/(hawaii|cancun|tulum|bali|maldives|phuket|krabi|beach|island|tropical)/.test(q)) vibe = 'tropical';
+    else if (/(banff|aspen|alps|ladakh|manali|shimla|spiti|everest|annapurna|mountain|snow|ski)/.test(q)) vibe = 'alpine';
+    else if (/(coast|santorini|mykonos|algarve|lisbon|barcelona|mallorca|ibiza)/.test(q)) vibe = 'coastal';
     return {
-      vibe: COUNTRY_VIBE_MAP[countryHit.code] ?? 'city',
-      flag: countryHit.flag,
-      country: countryHit.name,
-      countryCode: countryHit.code,
-      lat: countryHit.lat,
-      lng: countryHit.lng,
+      vibe,
+      flag: first.flag,
+      country: first.name,
+      countryCode: first.code,
+      lat: first.lat,
+      lng: first.lng,
     };
   }
 
-  if (/(kyoto|tokyo|osaka|japan|fuji|sapporo)/.test(q)) {
-    return { vibe: 'japan', flag: '🇯🇵', country: 'Japan', countryCode: 'JP', lat: 35.6762, lng: 139.6503 };
+  // 5. Generic vibe-only fallbacks — NEVER stamp arbitrary venue/text as a country!
+  if (/(alps|mountain|snow|ski)/.test(q)) {
+    return { vibe: 'alpine', flag: '🏔️', country: '', countryCode: '', lat: 0, lng: 0 };
   }
-  if (/(swiss|alps|zurich)/.test(q)) {
-    return { vibe: 'alpine', flag: '🇨🇭', country: 'Switzerland', countryCode: 'CH', lat: 46.8182, lng: 8.2275 };
+  if (/(beach|island|tropical)/.test(q)) {
+    return { vibe: 'tropical', flag: '🏝️', country: '', countryCode: '', lat: 0, lng: 0 };
   }
-  if (/(nepal|banff|aspen|iceland|mountain|snow|ski)/.test(q)) {
-    return { vibe: 'alpine', flag: '🏔️', country: destinationText || 'Alpine Escape', countryCode: '', lat: 0, lng: 0 };
+  if (/(desert|safari)/.test(q)) {
+    return { vibe: 'desert', flag: '🐪', country: '', countryCode: '', lat: 0, lng: 0 };
   }
-  if (/(goa|kerala|andaman|lakshadweep|pondicherry|puducherry)/.test(q)) {
-    return { vibe: 'tropical', flag: '🇮🇳', country: 'India', countryCode: 'IN', lat: 15.2993, lng: 74.124 };
+  if (/(coast|sea|ocean)/.test(q)) {
+    return { vibe: 'coastal', flag: '🌊', country: '', countryCode: '', lat: 0, lng: 0 };
   }
-  if (/(bali|maldives|hawaii|phuket|beach|island|cancun|tropical)/.test(q)) {
-    return { vibe: 'tropical', flag: '🏝️', country: destinationText || 'Tropical Escape', countryCode: '', lat: 0, lng: 0 };
-  }
-  if (/(jaipur|india|coorg|kodagu|masinagudi|ooty|munnar|ladakh|manali|shimla|udaipur|mysore|mysuru|varanasi|rishikesh|hampi|wayanad|chikmagalur|kodaikanal|darjeeling|gangtok|shillong)/.test(q)) {
-    return { vibe: 'desert', flag: '🇮🇳', country: 'India', countryCode: 'IN', lat: 20.5937, lng: 78.9629 };
-  }
-  if (/(dubai|doha)/.test(q)) {
-    return { vibe: 'desert', flag: '🇦🇪', country: 'United Arab Emirates', countryCode: 'AE', lat: 25.2048, lng: 55.2708 };
-  }
-  if (/(morocco|egypt|desert|jordan)/.test(q)) {
-    return { vibe: 'desert', flag: '🐪', country: destinationText || 'Desert Journey', countryCode: '', lat: 0, lng: 0 };
-  }
-  if (/(italy|rome|amalfi|lisbon|portugal|greece|santorini|spain|barcelona|coast)/.test(q)) {
-    return { vibe: 'coastal', flag: '🌊', country: destinationText || 'Coastal Escape', countryCode: '', lat: 0, lng: 0 };
-  }
-  return { vibe: 'city', flag: '🌍', country: destinationText || 'World Adventure', countryCode: '', lat: 0, lng: 0 };
+  return { vibe: 'city', flag: '🌍', country: '', countryCode: '', lat: 0, lng: 0 };
 }

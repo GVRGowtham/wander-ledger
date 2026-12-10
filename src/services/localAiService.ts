@@ -1,3 +1,4 @@
+import { resolveTripFallbackCountries } from '../db/airportsData';
 import { ExpenseCategory } from '../types/models';
 import {
   EMPTY_CONVERSATION_CONTEXT,
@@ -380,9 +381,10 @@ export async function planLedgerQueryWithOnDeviceAi(
   const tripCatalog = sortedTrips
     .map((t) => {
       const tGeo = geo.byTripId[t.id];
-      const countries = tGeo?.visitedCountries.length
-        ? tGeo.visitedCountries.map((c) => c.country).join('/')
-        : t.destinationCountry;
+      const countries =
+        tGeo?.visitedCountries.length
+          ? tGeo.visitedCountries.map((c) => c.country).join('/')
+          : resolveTripFallbackCountries(t).map((c) => c.name).join('/') || 'Unspecified';
       return `${t.id}="${t.title}" (${countries}, ${t.startDate.slice(0, 4)})`;
     })
     .join('; ');

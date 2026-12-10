@@ -38,6 +38,7 @@ import {
   IgSingleCanvas,
 } from '../components/instagram/IgPostcardCanvas';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
+import { CountryMultiPicker } from '../components/forms/CountryMultiPicker';
 import { AskLedgerModal } from '../components/modals/AskLedgerModal';
 import {
   ReceiptLightboxItem,
@@ -48,10 +49,16 @@ import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import {
   calculateDistanceMiles,
+  CountryInfo,
   estimateFlightDurationMinutes,
+  inferCountriesFromText,
   inferDestinationVibe,
+  isLegacyUnknownCountryPlaceholder,
   lookupAirline,
   lookupAirport,
+  lookupCountry,
+  lookupCountryByCode,
+  resolveTripFallbackCountries,
 } from '../db/airportsData';
 import { generateId } from '../db/database';
 import {
@@ -210,6 +217,8 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [editModal, setEditModal] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editDestination, setEditDestination] = useState('');
+  const [editCountryCodes, setEditCountryCodes] = useState<string[]>([]);
+  const [editManualCountries, setEditManualCountries] = useState(false);
   const [editStartDate, setEditStartDate] = useState('');
   const [editEndDate, setEditEndDate] = useState('');
   const [editBudget, setEditBudget] = useState('');
@@ -438,12 +447,35 @@ export const TripDetailScreen: React.FC<Props> = ({
   const openEditTripModal = () => {
     setEditTitle(trip.title);
     setEditDestination(trip.destinationCity);
+    const initialCodes =
+      tripGeo.visitedCountries.length > 0
+        ? tripGeo.visitedCountries.map((c) => c.code)
+        : resolveTripFallbackCountries(trip).map((c) => c.code);
+    setEditCountryCodes(initialCodes);
+    setEditManualCountries(false);
     setEditStartDate(trip.startDate);
     setEditEndDate(trip.endDate);
     setEditBudget(convertedTripBudget > 0 ? String(convertedTripBudget) : '');
     setEditCurrency(preferredCurrency);
     setEditVibe(trip.vibe);
     setEditModal(true);
+  };
+
+  const syncEditAutoCountries = (nextTitle: string, nextDest: string) => {
+    if (editManualCountries) return;
+    if (flights.length > 0 || transports.length > 0 || stops.length > 0) return;
+    const detected = inferCountriesFromText(`${nextTitle} ${nextDest}`);
+    setEditCountryCodes(detected.map((c) => c.code));
+  };
+
+  const handleEditTitleChange = (val: string) => {
+    setEditTitle(val);
+    syncEditAutoCountries(val, editDestination);
+  };
+
+  const handleEditDestinationChange = (val: string) => {
+    setEditDestination(val);
+    syncEditAutoCountries(editTitle, val);
   };
 
   const handleSaveTripEdit = () => {
@@ -454,23 +486,80 @@ export const TripDetailScreen: React.FC<Props> = ({
       return;
     }
 
-    const destChanged = cleanDest.toLowerCase() !== trip.destinationCity.toLowerCase();
-    const inferred = destChanged ? inferDestinationVibe(cleanDest) : null;
+    const titleOrDestChanged =
+      cleanTitle.toLowerCase() !== trip.title.toLowerCase() ||
+      cleanDest.toLowerCase() !== trip.destinationCity.toLowerCase();
+    const inferred = titleOrDestChanged ? inferDestinationVibe(`${cleanTitle} ${cleanDest}`) : null;
+
+    const pickedCountries: CountryInfo[] = editCountryCodes
+      .map((code) => lookupCountryByCode(code))
+      .filter((c): c is CountryInfo => Boolean(c));
+    const resolvedCountries: CountryInfo[] =
+      pickedCountries.length > 0
+        ? pickedCountries
+        : editManualCountries
+          ? []
+          : inferCountriesFromText(`${cleanTitle} ${cleanDest}`);
+
+    const primaryCountry = resolvedCountries[0] ?? null;
+    const nextDestCountry = resolvedCountries.map((c) => c.name).join(', ');
+    const nextCountryCode = primaryCountry?.code ?? '';
+    const nextFlag =
+      primaryCountry?.flag ??
+      inferred?.flag ??
+      (isLegacyUnknownCountryPlaceholder(trip) ? '🌍' : trip.flagEmoji);
+    const nextLat = inferred?.lat || primaryCountry?.lat || trip.lat;
+    const nextLng = inferred?.lng || primaryCountry?.lng || trip.lng;
+    const cleanStart = editStartDate.trim() || trip.startDate;
+    const cleanEnd = editEndDate.trim() || trip.endDate;
 
     editTrip(trip.id, {
       title: cleanTitle,
       destinationCity: cleanDest,
-      destinationCountry: inferred ? inferred.country : trip.destinationCountry,
-      countryCode: inferred ? inferred.countryCode : trip.countryCode,
-      flagEmoji: inferred ? inferred.flag : trip.flagEmoji,
-      lat: inferred ? inferred.lat : trip.lat,
-      lng: inferred ? inferred.lng : trip.lng,
-      startDate: editStartDate.trim() || trip.startDate,
-      endDate: editEndDate.trim() || trip.endDate,
+      destinationCountry: nextDestCountry,
+      countryCode: nextCountryCode,
+      flagEmoji: nextFlag,
+      lat: nextLat,
+      lng: nextLng,
+      startDate: cleanStart,
+      endDate: cleanEnd,
       budget: parseFloat(editBudget) || 0,
       homeCurrency: editCurrency.trim().toUpperCase() || trip.homeCurrency,
       vibe: editVibe,
     });
+
+    // If user manually added/removed countries on a trip that already has flights/transports/stops,
+    // sync country-level stops so Passport, Globe Map, and Ask My Ledger immediately match!
+    if (editManualCountries && (flights.length > 0 || transports.length > 0 || stops.length > 0)) {
+      const selectedCodeSet = new Set(resolvedCountries.map((c) => c.code));
+      const existingGeoCodes = new Set(tripGeo.visitedCountries.map((c) => c.code));
+      const now = new Date().toISOString();
+
+      // Remove country-only stops for countries the user unchecked
+      for (const s of stops) {
+        const exactCountry = lookupCountry(s.cityName);
+        if (exactCountry && !selectedCodeSet.has(exactCountry.code)) {
+          removeTripStop(s.id);
+        }
+      }
+
+      // Add a country stop for any newly checked country not already covered by flights/stops
+      let nextOrder = stops.length;
+      for (const c of resolvedCountries) {
+        if (!existingGeoCodes.has(c.code)) {
+          addTripStop({
+            id: generateId('stop'),
+            tripId: trip.id,
+            cityName: c.name,
+            startDate: cleanStart,
+            endDate: cleanEnd,
+            sortOrder: nextOrder++,
+            createdAt: now,
+          });
+        }
+      }
+    }
+
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setEditModal(false);
   };
@@ -2559,7 +2648,7 @@ export const TripDetailScreen: React.FC<Props> = ({
         <Text style={styles.fieldLabel}>Trip Name</Text>
         <TextInput
           value={editTitle}
-          onChangeText={setEditTitle}
+          onChangeText={handleEditTitleChange}
           placeholder="e.g. Kyoto Autumn Escape"
           placeholderTextColor={colors.inkSoft}
           style={styles.input}
@@ -2568,10 +2657,19 @@ export const TripDetailScreen: React.FC<Props> = ({
         <Text style={styles.fieldLabel}>Destination</Text>
         <TextInput
           value={editDestination}
-          onChangeText={setEditDestination}
+          onChangeText={handleEditDestinationChange}
           placeholder="e.g. Europe, Swiss Alps, Japan, Goa"
           placeholderTextColor={colors.inkSoft}
           style={styles.input}
+        />
+
+        <CountryMultiPicker
+          selectedCodes={editCountryCodes}
+          onChange={(codes) => {
+            setEditCountryCodes(codes);
+            setEditManualCountries(true);
+          }}
+          autoDetected={!editManualCountries && editCountryCodes.length > 0}
         />
 
         <View style={{ flexDirection: 'row', gap: 10 }}>
