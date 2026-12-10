@@ -53,5 +53,14 @@
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/patch-expo-camera-portrait.js"
   },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": [
+          "expo-camera"
+        ]
+      }
+    }
+  },
   "private": true
 }
