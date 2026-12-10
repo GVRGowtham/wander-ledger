@@ -1,4 +1,12 @@
 import { ExpenseCategory } from '../types/models';
+import {
+  EMPTY_CONVERSATION_CONTEXT,
+  LedgerConversationContext,
+  LedgerQueryPlan,
+  RecentChatTurn,
+  RichQueryIntent,
+} from './ledgerChatTypes';
+import type { LedgerAnswer, LedgerQueryDataset } from './ledgerQueryEngine';
 
 export type LocalAiAvailability =
   | 'available'
@@ -307,3 +315,244 @@ export async function summarizeLedgerFactsWithOnDeviceAi(
   });
   return out ? out.trim() : null;
 }
+
+const VALID_RICH_INTENTS: RichQueryIntent[] = [
+  'spend_total',
+  'budget_check',
+  'daily_average',
+  'day_breakdown',
+  'category_compare',
+  'threshold_filter',
+  'superlative',
+  'trip_compare',
+  'receipt_search',
+  'stays',
+  'flights_distance',
+  'memories',
+  'summary',
+  'open_qa',
+];
+
+function sanitizeCategories(raw: unknown): ExpenseCategory[] {
+  if (!Array.isArray(raw)) return [];
+  const valid = new Set<string>(VALID_RECEIPT_CATEGORIES);
+  const out: ExpenseCategory[] = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim().toLowerCase();
+    if (valid.has(clean) && !out.includes(clean as ExpenseCategory)) {
+      out.push(clean as ExpenseCategory);
+    }
+  }
+  return out;
+}
+
+/**
+ * Stage 1 (NLU): Uses on-device Gemini Nano to translate casual natural language
+ * or conversational follow-ups into a validated `LedgerQueryPlan`.
+ * Strictly validates all IDs/categories and returns `null` on failure so the
+ * deterministic parser always serves as a rock-solid fallback.
+ */
+export async function planLedgerQueryWithOnDeviceAi(
+  message: string,
+  dataset: LedgerQueryDataset,
+  prevContext: LedgerConversationContext = EMPTY_CONVERSATION_CONTEXT,
+  recentTurns: RecentChatTurn[] = [],
+  scopedTripId?: string
+): Promise<LedgerQueryPlan | null> {
+  const cleanMsg = message.trim();
+  if (!cleanMsg) return null;
+  const ready = await isOnDeviceAiReady();
+  if (!ready) return null;
+
+  const sortedTrips = [...dataset.trips]
+    .sort((a, b) => b.startDate.localeCompare(a.startDate))
+    .slice(0, 15);
+  const tripCatalog = sortedTrips
+    .map((t) => `${t.id}="${t.title}" (${t.destinationCity}, ${t.destinationCountry}, ${t.startDate.slice(0, 4)})`)
+    .join('; ');
+
+  const activeTripSummary =
+    prevContext.activeTripIds.length > 0
+      ? prevContext.activeTripIds.join(',')
+      : scopedTripId || 'none';
+  const contextLine =
+    `activeTripIds=[${activeTripSummary}], year=${prevContext.activeYear || 'none'}, month=${prevContext.activeMonth || 'none'}, ` +
+    `includeCats=[${prevContext.includeCategories.join(',')}], excludeCats=[${prevContext.excludeCategories.join(',')}], ` +
+    `lastIntent=${prevContext.lastIntent || 'none'}`;
+
+  const historyBlock =
+    recentTurns.length > 0
+      ? recentTurns
+          .slice(-4)
+          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 120)}`)
+          .join('\n')
+      : 'none';
+
+  const prompt =
+    `Convert the traveler's message into a single minified JSON query plan.\n` +
+    `Valid intents: ${VALID_RICH_INTENTS.join('|')}.\n` +
+    `Use "open_qa" for general trip questions (itinerary, vibe, co-travelers, captions, advice, PNRs, confirmation codes, stops, or questions about all trip data).\n` +
+    `Valid categories: ${VALID_RECEIPT_CATEGORIES.join('|')}.\n` +
+    `Schema: {"intent":"spend_total","tripIds":[],"year":null,"month":null,"includeCategories":[],"excludeCategories":[],"minAmountHome":null,"maxAmountHome":null,"direction":"highest","perDay":false,"searchText":null,"isFollowUp":false}\n` +
+    `TRIPS: ${tripCatalog || 'none'}\n` +
+    `PREV_CONTEXT: ${contextLine}\n` +
+    `RECENT_CHAT:\n${historyBlock}\n` +
+    `MESSAGE: ${cleanMsg.slice(0, 260)}\n` +
+    `Rules: Return ONLY valid JSON. Match tripIds strictly from TRIPS (or carry PREV_CONTEXT activeTripIds when isFollowUp=true and no new trip is named). Never invent IDs.\n` +
+    `JSON:`;
+
+  const output = await activeProvider.generateText(prompt, {
+    temperature: 0.0,
+    maxOutputTokens: 180,
+  });
+
+  const parsed = extractJsonObjectFromLlmOutput(output);
+  if (!parsed) return null;
+
+  const rawIntent = String(parsed.intent || '').trim().toLowerCase();
+  if (!VALID_RICH_INTENTS.includes(rawIntent as RichQueryIntent)) {
+    return null;
+  }
+  const intent = rawIntent as RichQueryIntent;
+
+  // Resolve tripIds strictly against actual trips (supports ID or title/city match)
+  const validTripIds = new Set(dataset.trips.map((t) => t.id));
+  const resolvedTripIds: string[] = [];
+  if (scopedTripId && validTripIds.has(scopedTripId)) {
+    resolvedTripIds.push(scopedTripId);
+  } else if (Array.isArray(parsed.tripIds)) {
+    for (const rawId of parsed.tripIds) {
+      const s = String(rawId || '').trim();
+      if (!s) continue;
+      if (validTripIds.has(s)) {
+        if (!resolvedTripIds.includes(s)) resolvedTripIds.push(s);
+      } else {
+        const low = s.toLowerCase();
+        const byName = dataset.trips.find(
+          (t) =>
+            t.title.toLowerCase() === low ||
+            t.destinationCity.toLowerCase() === low ||
+            t.title.toLowerCase().includes(low)
+        );
+        if (byName && !resolvedTripIds.includes(byName.id)) {
+          resolvedTripIds.push(byName.id);
+        }
+      }
+    }
+  }
+
+  const isFollowUp = Boolean(parsed.isFollowUp);
+  if (
+    resolvedTripIds.length === 0 &&
+    isFollowUp &&
+    prevContext.activeTripIds.length > 0 &&
+    !scopedTripId
+  ) {
+    for (const id of prevContext.activeTripIds) {
+      if (validTripIds.has(id)) resolvedTripIds.push(id);
+    }
+  }
+
+  const rawYear = parsed.year != null ? String(parsed.year).trim() : '';
+  const year = /^20\d{2}$/.test(rawYear)
+    ? rawYear
+    : isFollowUp && resolvedTripIds.length === 0
+    ? prevContext.activeYear
+    : null;
+
+  const rawMonth = Number(parsed.month);
+  const month =
+    Number.isInteger(rawMonth) && rawMonth >= 1 && rawMonth <= 12
+      ? rawMonth
+      : isFollowUp && resolvedTripIds.length === 0
+      ? prevContext.activeMonth
+      : null;
+
+  const includeCategories = sanitizeCategories(parsed.includeCategories);
+  const excludeCategories = sanitizeCategories(parsed.excludeCategories).filter(
+    (c) => !includeCategories.includes(c)
+  );
+
+  const rawMin = Number(parsed.minAmountHome);
+  const minAmountHome = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : null;
+  const rawMax = Number(parsed.maxAmountHome);
+  const maxAmountHome = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : null;
+
+  const direction =
+    String(parsed.direction || '').toLowerCase() === 'lowest' ? 'lowest' : 'highest';
+  const perDay = Boolean(parsed.perDay) || intent === 'daily_average';
+  const searchText =
+    typeof parsed.searchText === 'string' && parsed.searchText.trim().length > 0
+      ? parsed.searchText.trim().slice(0, 80)
+      : null;
+
+  return {
+    intent,
+    tripIds: resolvedTripIds,
+    year,
+    month,
+    includeCategories,
+    excludeCategories,
+    minAmountHome,
+    maxAmountHome,
+    direction,
+    perDay,
+    searchText,
+    isFollowUp,
+  };
+}
+
+/**
+ * Stage 3 (Narrate): Generates a natural, conversational offline reply using
+ * Gemini Nano grounded strictly in the verified math facts AND (for open-ended
+ * or contextual trip questions) the full compact Trip Data Dossier.
+ */
+export async function generateConversationalReplyWithOnDeviceAi(
+  userMessage: string,
+  answer: LedgerAnswer,
+  recentTurns: RecentChatTurn[] = []
+): Promise<string | null> {
+  const facts = answer.factSummaryForAi?.trim();
+  const dossier = answer.tripDossier?.trim();
+  if (!facts && !dossier) return null;
+
+  const ready = await isOnDeviceAiReady();
+  if (!ready) return null;
+
+  const isOpen = answer.kind === 'open_qa';
+  const historyBlock =
+    recentTurns.length > 0
+      ? `RECENT CHAT:\n${recentTurns
+          .slice(-4)
+          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 120)}`)
+          .join('\n')}\n\n`
+      : '';
+
+  // For exact math queries: lead with verified exact figures + brief trip context.
+  // For open-ended questions: provide the full compact Trip Data Dossier so Nano can answer any question about the trip.
+  const dataBlock = isOpen
+    ? `TRIP DATA:\n${(dossier || facts || '').slice(0, 2400)}`
+    : `VERIFIED EXACT FIGURES:\n${(facts || '').slice(0, 1400)}${
+        dossier ? `\n\nADDITIONAL TRIP CONTEXT:\n${dossier.slice(0, 1000)}` : ''
+      }`;
+
+  const styleGuide = isOpen
+    ? `Answer the traveler's question directly, helpfully, and conversationally in 2 to 5 concise sentences (or short bullets if asked for an itinerary/list) using ONLY the TRIP DATA below. If a detail is not in the data, say so clearly without guessing.`
+    : `Reply directly to the traveler in 1 to 3 warm, natural sentences using ONLY the VERIFIED EXACT FIGURES below. Never change or invent any amount, currency, date, or name. Keep it crisp and mobile-friendly.`;
+
+  const prompt =
+    `You are Wanderer's Ledger, a private 100% offline AI travel companion.\n` +
+    `${styleGuide}\n\n` +
+    `${historyBlock}` +
+    `TRAVELER: ${userMessage.trim().slice(0, 260)}\n\n` +
+    `${dataBlock}\n\n` +
+    `REPLY:`;
+
+  const out = await activeProvider.generateText(prompt, {
+    temperature: isOpen ? 0.35 : 0.25,
+    maxOutputTokens: isOpen ? 240 : 160,
+  });
+
+  return out ? out.trim() : null;
+}
+

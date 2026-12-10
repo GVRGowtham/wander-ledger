@@ -1,15 +1,21 @@
 import { extractDocumentWithAi } from '../services/aiDocumentExtractor';
+import { EMPTY_CONVERSATION_CONTEXT } from '../services/ledgerChatTypes';
 import {
   answerLedgerQuestion,
   buildSuggestedQuestions,
+  buildTripDataDossier,
+  executeLedgerQueryPlan,
   isLikelyLedgerQuestion,
   LedgerQueryDataset,
+  parseDeterministicQueryPlan,
 } from '../services/ledgerQueryEngine';
 import {
   extractJsonObjectFromLlmOutput,
+  generateConversationalReplyWithOnDeviceAi,
   getOnDeviceAiDownloadState,
   getOnDeviceAiStatus,
   LocalAiProvider,
+  planLedgerQueryWithOnDeviceAi,
   setLocalAiProvider,
   startOnDeviceAiDownload,
   summarizeLedgerFactsWithOnDeviceAi,
@@ -390,5 +396,153 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     const errored = await getOnDeviceAiDownloadState();
     expect(errored.status).toBe('downloadable');
     expect(errored.error).toContain('save battery');
+  });
+
+  it('supports rich natural-language queries: exclusions, budget checks, daily avg, day spikes, amount thresholds, category compare, and month filters', () => {
+    const excl = answerLedgerQuestion(
+      'How much did I spend in Masinagudi excluding hotel?',
+      SAMPLE_DATASET
+    );
+    expect(excl.kind).toBe('spend_total');
+    expect(excl.headline).toContain('5,475');
+    expect(excl.matchedStays).toHaveLength(0);
+
+    const budget = answerLedgerQuestion('Did I go over budget in Masinagudi?', SAMPLE_DATASET);
+    expect(budget.kind).toBe('budget_check');
+    expect(budget.headline).toContain('Under budget');
+    expect(budget.headline).toContain('28,525');
+
+    const daily = answerLedgerQuestion(
+      'How much did I spend per day in Masinagudi?',
+      SAMPLE_DATASET
+    );
+    expect(daily.kind).toBe('daily_average');
+    // 21,475 across 3 days (Dec 5-7) = 7,158.33/day
+    expect(daily.headline).toContain('7,158.33');
+
+    const spike = answerLedgerQuestion(
+      'Which day did I spend the most in Masinagudi?',
+      SAMPLE_DATASET
+    );
+    expect(spike.kind).toBe('day_breakdown');
+    // Dec 5: 3200 fuel + 16000 stay = 19,200; Dec 6: 1045 + 1230 = 2,275
+    expect(spike.headline).toContain('2026-12-05');
+    expect(spike.headline).toContain('19,200');
+    expect(spike.dayBreakdown).toHaveLength(2);
+
+    const threshold = answerLedgerQuestion(
+      'Show bills over ₹2,000 in Masinagudi',
+      SAMPLE_DATASET
+    );
+    expect(threshold.kind).toBe('threshold_filter');
+    // Jungle Hut Resort (16,000) + IndianOil Petrol Bunk (3,200) = 2 items
+    expect(threshold.headline).toContain('2 items');
+    expect(threshold.matchedExpenses).toHaveLength(1);
+    expect(threshold.matchedStays).toHaveLength(1);
+
+    const catCmp = answerLedgerQuestion(
+      'Did I spend more on food or fuel in Masinagudi?',
+      SAMPLE_DATASET
+    );
+    expect(catCmp.kind).toBe('category_compare');
+    expect(catCmp.headline).toContain('Fuel & Tolls');
+    expect(catCmp.headline).toContain('925');
+
+    const oct = answerLedgerQuestion('Total spend in October', SAMPLE_DATASET);
+    expect(oct.kind).toBe('spend_total');
+    expect(oct.headline).toContain('52,870');
+  });
+
+  it('carries conversation context smoothly across multi-turn follow-ups and exposes full trip dossier for open-ended Q&A', () => {
+    // Turn 1: Masinagudi total
+    const p1 = parseDeterministicQueryPlan(
+      'How much did I spend on my Masinagudi trip?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT
+    );
+    const r1 = executeLedgerQueryPlan(p1, SAMPLE_DATASET, 'How much did I spend on my Masinagudi trip?');
+    expect(r1.answer.headline).toContain('21,475');
+    expect(r1.nextContext.activeTripIds).toEqual(['t_masi']);
+    expect(r1.followUpChips).toContain('Exclude stays');
+
+    // Turn 2: Follow-up exclusion retains Masinagudi
+    const p2 = parseDeterministicQueryPlan('Exclude the hotel', SAMPLE_DATASET, r1.nextContext);
+    const r2 = executeLedgerQueryPlan(p2, SAMPLE_DATASET, 'Exclude the hotel');
+    expect(r2.answer.headline).toContain('5,475');
+    expect(r2.appliedFilterTags).toContain('📍 Masinagudi Getaway');
+    expect(r2.appliedFilterTags).toContain('🚫 Excl. Stays');
+
+    // Turn 3: Follow-up category filter retains Masinagudi
+    const p3 = parseDeterministicQueryPlan('And just food?', SAMPLE_DATASET, r2.nextContext);
+    const r3 = executeLedgerQueryPlan(p3, SAMPLE_DATASET, 'And just food?');
+    expect(r3.answer.headline).toContain('2,275');
+    expect(r3.nextContext.activeTripIds).toEqual(['t_masi']);
+    expect(r3.nextContext.includeCategories).toEqual(['dining']);
+
+    // Turn 4: Switching trips carries forward the active food category
+    const p4 = parseDeterministicQueryPlan('What about Tokyo?', SAMPLE_DATASET, r3.nextContext);
+    const r4 = executeLedgerQueryPlan(p4, SAMPLE_DATASET, 'What about Tokyo?');
+    expect(r4.answer.headline).toContain('1,350');
+    expect(r4.nextContext.activeTripIds).toEqual(['t_tokyo']);
+
+    // Full Trip Dossier contains header, budget, stays, bills, receipt line items, and memories
+    const dossier = buildTripDataDossier([SAMPLE_DATASET.trips[0]], SAMPLE_DATASET);
+    expect(dossier).toContain('Masinagudi Getaway');
+    expect(dossier).toContain('Jungle Hut Resort');
+    expect(dossier).toContain('Saffron');
+    expect(dossier).toContain('Dal Fry');
+    expect(dossier).toContain('Spotted elephants near Mudumalai');
+
+    // Open-ended question routes to open_qa with full dossier attached
+    const openPlan = parseDeterministicQueryPlan(
+      'What was the vibe and itinerary of Masinagudi?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT
+    );
+    const openRes = executeLedgerQueryPlan(
+      openPlan,
+      SAMPLE_DATASET,
+      'What was the vibe and itinerary of Masinagudi?'
+    );
+    expect(openRes.answer.kind).toBe('open_qa');
+    expect(openRes.answer.tripDossier).toContain('Spotted elephants near Mudumalai');
+  });
+
+  it('validates Gemini Nano NLU query plans safely and generates grounded conversational replies', async () => {
+    const mockChatProvider: LocalAiProvider = {
+      id: 'gemini_nano',
+      displayName: 'Mock Gemini Nano Chat',
+      getStatus: async () => 'available',
+      prepare: async () => true,
+      generateText: async (prompt) => {
+        if (prompt.includes('minified JSON query plan')) {
+          // Includes a bogus trip ID alongside a real one to verify strict sanitization
+          return '{"intent":"spend_total","tripIds":["t_masi","hallucinated_id"],"excludeCategories":["lodging","bogus_cat"],"isFollowUp":true}';
+        }
+        return 'Excluding Jungle Hut Resort, your Masinagudi bills came to ₹5,475 across 3 receipts.';
+      },
+    };
+    setLocalAiProvider(mockChatProvider);
+
+    const plan = await planLedgerQueryWithOnDeviceAi(
+      'What did Masinagudi cost without the resort?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT,
+      []
+    );
+    expect(plan).not.toBeNull();
+    expect(plan!.intent).toBe('spend_total');
+    expect(plan!.tripIds).toEqual(['t_masi']);
+    expect(plan!.excludeCategories).toEqual(['lodging']);
+
+    const exec = executeLedgerQueryPlan(plan!, SAMPLE_DATASET, 'What did Masinagudi cost without the resort?');
+    expect(exec.answer.headline).toContain('5,475');
+
+    const reply = await generateConversationalReplyWithOnDeviceAi(
+      'What did Masinagudi cost without the resort?',
+      exec.answer,
+      []
+    );
+    expect(reply).toContain('₹5,475');
   });
 });

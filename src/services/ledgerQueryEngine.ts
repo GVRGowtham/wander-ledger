@@ -1,5 +1,11 @@
 import { formatDistance, milesToKm } from './distanceUtils';
 import { FxRateSnapshotsMap } from './fxService';
+import {
+  EMPTY_CONVERSATION_CONTEXT,
+  LedgerConversationContext,
+  LedgerQueryPlan,
+  RichQueryIntent,
+} from './ledgerChatTypes';
 import { convertAmountToPreferred, resolveItemFxRateDate } from './spendCurrencyUtils';
 import { formatMoney } from '../theme/tokens';
 import {
@@ -49,8 +55,19 @@ export interface MatchedTripComparison {
   topCategory?: { category: ExpenseCategory; amountHome: number };
 }
 
+export interface DaySpendPoint {
+  date: string;
+  amountHome: number;
+  count: number;
+}
+
 export type LedgerAnswerKind =
   | 'spend_total'
+  | 'budget_check'
+  | 'daily_average'
+  | 'day_breakdown'
+  | 'category_compare'
+  | 'threshold_filter'
   | 'superlative'
   | 'compare'
   | 'receipt_search'
@@ -58,6 +75,7 @@ export type LedgerAnswerKind =
   | 'stays'
   | 'memories'
   | 'summary'
+  | 'open_qa'
   | 'empty';
 
 export interface LedgerAnswer {
@@ -70,6 +88,7 @@ export interface LedgerAnswer {
     amountHome: number;
     count: number;
   }>;
+  dayBreakdown?: DaySpendPoint[];
   matchedExpenses: MatchedExpenseHit[];
   matchedTrips: Trip[];
   matchedStays: Array<{ stay: Stay; tripTitle: string; homeCost: number }>;
@@ -78,9 +97,30 @@ export interface LedgerAnswer {
   comparison?: MatchedTripComparison[];
   /** Compact, 100% verified text facts safe to pass to on-device Gemini Nano for narration. */
   factSummaryForAi: string;
-  /** True when the user explicitly asked for a summary/recap (auto-trigger Gemini Nano if ready). */
+  /** Compact full trip dossier (stops, flights, stays, bills, receipt snippets, memories, co-travelers) for open-ended Q&A. */
+  tripDossier?: string;
+  /** True when the user explicitly asked for a summary/recap or open-ended answer. */
   prefersAiSummary: boolean;
 }
+
+export interface LedgerPlanExecutionResult {
+  answer: LedgerAnswer;
+  nextContext: LedgerConversationContext;
+  followUpChips: string[];
+  appliedFilterTags: string[];
+  deterministicReply: string;
+}
+
+export const CATEGORY_LABELS: Record<ExpenseCategory, string> = {
+  dining: 'Food & Drink',
+  fuel: 'Fuel & Tolls',
+  lodging: 'Stays',
+  flights: 'Flights',
+  transit: 'Transit',
+  activities: 'Activities',
+  shopping: 'Shopping',
+  other: 'Other',
+};
 
 const CATEGORY_ALIASES: Record<ExpenseCategory, string[]> = {
   dining: [
@@ -151,6 +191,7 @@ const CATEGORY_ALIASES: Record<ExpenseCategory, string[]> = {
   transit: [
     'transit',
     'transport',
+    'transports',
     'train',
     'trains',
     'bus',
@@ -169,6 +210,8 @@ const CATEGORY_ALIASES: Record<ExpenseCategory, string[]> = {
   activities: [
     'activity',
     'activities',
+    'experience',
+    'experiences',
     'tour',
     'tours',
     'safari',
@@ -199,16 +242,62 @@ const CATEGORY_ALIASES: Record<ExpenseCategory, string[]> = {
   other: ['other', 'misc', 'miscellaneous'],
 };
 
-const CATEGORY_LABELS: Record<ExpenseCategory, string> = {
-  dining: 'Food & Drink',
-  fuel: 'Fuel & Tolls',
-  lodging: 'Stays',
-  flights: 'Flights',
-  transit: 'Transit',
-  activities: 'Activities',
-  shopping: 'Shopping',
-  other: 'Other',
-};
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const MONTH_PATTERNS: Array<{ month: number; rx: RegExp }> = [
+  { month: 1, rx: /\b(?:january|jan)\b/ },
+  { month: 2, rx: /\b(?:february|feb)\b/ },
+  { month: 3, rx: /\b(?:march|mar)\b/ },
+  { month: 4, rx: /\b(?:april|apr)\b/ },
+  { month: 5, rx: /\b(?:in|during|for|of|from)\s+may\b/ },
+  { month: 6, rx: /\b(?:june|jun)\b/ },
+  { month: 7, rx: /\b(?:july|jul)\b/ },
+  { month: 8, rx: /\b(?:august|aug)\b/ },
+  { month: 9, rx: /\b(?:september|sept|sep)\b/ },
+  { month: 10, rx: /\b(?:october|oct)\b/ },
+  { month: 11, rx: /\b(?:november|nov)\b/ },
+  { month: 12, rx: /\b(?:december|dec)\b/ },
+];
+
+const MONTH_WORDS = new Set([
+  'january',
+  'jan',
+  'february',
+  'feb',
+  'march',
+  'mar',
+  'april',
+  'apr',
+  'may',
+  'june',
+  'jun',
+  'july',
+  'jul',
+  'august',
+  'aug',
+  'september',
+  'sept',
+  'sep',
+  'october',
+  'oct',
+  'november',
+  'nov',
+  'december',
+  'dec',
+]);
 
 const STOP_WORDS = new Set([
   'a',
@@ -223,6 +312,16 @@ const STOP_WORDS = new Set([
   'from',
   'by',
   'with',
+  'without',
+  'excluding',
+  'exclude',
+  'except',
+  'minus',
+  'apart',
+  'other',
+  'than',
+  'no',
+  'not',
   'my',
   'our',
   'me',
@@ -248,6 +347,15 @@ const STOP_WORDS = new Set([
   'list',
   'get',
   'all',
+  'just',
+  'only',
+  'now',
+  'also',
+  'that',
+  'those',
+  'this',
+  'it',
+  'instead',
   'spent',
   'spend',
   'spending',
@@ -275,13 +383,40 @@ const STOP_WORDS = new Set([
   'tell',
   'give',
   'most',
+  'more',
+  'less',
+  'over',
+  'under',
+  'above',
+  'below',
+  'greater',
+  'least',
+  'exceeding',
+  'budget',
+  'left',
+  'remaining',
+  'within',
+  'blow',
+  'blew',
+  'per',
+  'day',
+  'days',
+  'daily',
+  'average',
+  'avg',
+  'each',
+  'breakdown',
   'biggest',
   'largest',
   'highest',
   'top',
   'expensive',
+  'pricier',
+  'priciest',
   'cheapest',
+  'cheaper',
   'lowest',
+  'smallest',
   'have',
   'had',
   'eat',
@@ -294,18 +429,31 @@ const STOP_WORDS = new Set([
   'went',
   'stay',
   'stayed',
+  'inr',
+  'usd',
+  'eur',
+  'gbp',
+  'jpy',
+  'rs',
+  'rupees',
+  'dollars',
 ]);
+
+export function formatMonthLabel(month: number): string {
+  return MONTH_NAMES[month - 1] ?? `Month ${month}`;
+}
 
 function normalize(s: string): string {
   return s
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^a-z0-9\s.]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function tokenize(s: string): string[] {
   return normalize(s)
+    .replace(/\./g, ' ')
     .split(' ')
     .filter((w) => w.length >= 2);
 }
@@ -413,6 +561,34 @@ function extractMatchingOcrLine(rawText: string | undefined, needle: string): st
   return best ? best.slice(0, 96) : undefined;
 }
 
+function detectExcludedCategories(queryNorm: string): {
+  excluded: ExpenseCategory[];
+  cleanedQuery: string;
+} {
+  const excluded: ExpenseCategory[] = [];
+  let cleaned = queryNorm;
+  const exclRx =
+    /\b(?:excluding|exclude|without|except|minus|apart from|other than|no)\s+(?:the\s+|my\s+|our\s+|any\s+)?([a-z]+(?:\s+(?:and|&)\s+[a-z]+)?)\b/g;
+
+  let m: RegExpExecArray | null;
+  while ((m = exclRx.exec(queryNorm)) !== null) {
+    const phraseWords = m[1].split(/\s+/).filter((w) => w !== 'and');
+    let matchedAny = false;
+    for (const [cat, aliases] of Object.entries(CATEGORY_ALIASES) as Array<
+      [ExpenseCategory, string[]]
+    >) {
+      if (phraseWords.some((w) => aliases.includes(w))) {
+        if (!excluded.includes(cat)) excluded.push(cat);
+        matchedAny = true;
+      }
+    }
+    if (matchedAny) {
+      cleaned = cleaned.replace(m[0], ' ');
+    }
+  }
+  return { excluded, cleanedQuery: cleaned.replace(/\s+/g, ' ').trim() };
+}
+
 function detectCategories(queryNorm: string): ExpenseCategory[] {
   const words = new Set(queryNorm.split(' '));
   const found: ExpenseCategory[] = [];
@@ -433,6 +609,46 @@ function detectYear(queryNorm: string): string | null {
   if (/\bthis year\b/.test(queryNorm)) return String(nowYear);
   if (/\blast year\b/.test(queryNorm)) return String(nowYear - 1);
   return null;
+}
+
+function detectMonth(queryNorm: string): number | null {
+  for (const { month, rx } of MONTH_PATTERNS) {
+    if (rx.test(queryNorm)) return month;
+  }
+  return null;
+}
+
+function parseNumericToken(rawNum: string): number | null {
+  const clean = rawNum.replace(/,/g, '').trim().toLowerCase();
+  if (!clean) return null;
+  const mult = clean.endsWith('k') ? 1000 : 1;
+  const val = parseFloat(mult === 1000 ? clean.slice(0, -1) : clean);
+  return Number.isFinite(val) && val > 0 ? Math.round(val * mult * 100) / 100 : null;
+}
+
+function detectAmountThresholds(rawQuery: string): {
+  minAmountHome: number | null;
+  maxAmountHome: number | null;
+} {
+  const lower = rawQuery.toLowerCase();
+  let minAmountHome: number | null = null;
+  let maxAmountHome: number | null = null;
+
+  const minRx =
+    /\b(?:over|above|more than|greater than|exceeding|at least|>=)\s*(?:₹|\$|€|£|¥|rs\.?|inr|usd|eur|gbp|jpy)?\s*([\d,]+(?:\.\d+)?k?)\b/i;
+  const maxRx =
+    /\b(?:under|below|less than|at most|up to|<=)\s*(?:₹|\$|€|£|¥|rs\.?|inr|usd|eur|gbp|jpy)?\s*([\d,]+(?:\.\d+)?k?)\b/i;
+
+  const minMatch = lower.match(minRx);
+  if (minMatch) {
+    minAmountHome = parseNumericToken(minMatch[1]);
+  }
+  const maxMatch = lower.match(maxRx);
+  if (maxMatch) {
+    maxAmountHome = parseNumericToken(maxMatch[1]);
+  }
+
+  return { minAmountHome, maxAmountHome };
 }
 
 function matchTripsInQuery(
@@ -461,7 +677,6 @@ function matchTripsInQuery(
       if (queryNorm.includes(c)) {
         best = Math.max(best, c.length + 10);
       } else {
-        // Match significant individual words from multi-word trip titles (e.g. "Masinagudi" from "Masinagudi Getaway")
         const parts = c.split(' ').filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
         for (const part of parts) {
           if (new RegExp(`\\b${part}\\b`).test(queryNorm)) {
@@ -480,6 +695,140 @@ function matchTripsInQuery(
 }
 
 /**
+ * Compiles a compact, factual snapshot of ALL data for the active trip(s)
+ * (header, budget, co-travelers, stops, flights, transports, stays, category totals,
+ * itemized bills with receipt highlights, and memories) sized cleanly for on-device Gemini Nano.
+ */
+export function buildTripDataDossier(
+  targetTrips: Trip[],
+  dataset: LedgerQueryDataset,
+  maxChars = 2300
+): string {
+  const homeCurr = (dataset.homeCurrency || 'USD').toUpperCase();
+  const tripsToPack =
+    targetTrips.length > 0
+      ? targetTrips.slice(0, 3)
+      : [...dataset.trips]
+          .sort((a, b) => b.startDate.localeCompare(a.startDate))
+          .slice(0, 3);
+
+  if (tripsToPack.length === 0) {
+    return 'No trips recorded in the ledger yet.';
+  }
+
+  const lines: string[] = [];
+
+  for (const t of tripsToPack) {
+    const tExps = dataset.expenses.filter((e) => e.tripId === t.id);
+    const tStays = dataset.stays.filter((s) => s.tripId === t.id);
+    const tFlights = dataset.flights.filter((f) => f.tripId === t.id);
+    const tTrans = dataset.transports.filter((tr) => tr.tripId === t.id);
+    const tStops = dataset.stops.filter((st) => st.tripId === t.id);
+    const tMems = dataset.memories.filter((m) => m.tripId === t.id);
+
+    const expSum = tExps.reduce(
+      (s, e) => s + expenseHomeAmount(e, homeCurr, dataset.fxRates, dataset.fxSnapshots),
+      0
+    );
+    const staySum = tStays.reduce(
+      (s, st) => s + stayHomeAmount(st, homeCurr, dataset.fxRates, dataset.fxSnapshots),
+      0
+    );
+    const transSum = tTrans.reduce(
+      (s, tr) => s + transportHomeAmount(tr, homeCurr, dataset.fxRates, dataset.fxSnapshots),
+      0
+    );
+    const totalSpent = Math.round((expSum + staySum + transSum) * 100) / 100;
+    const days = tripDurationDays(t);
+
+    lines.push(
+      `TRIP: "${t.title}" (${t.destinationCity}, ${t.destinationCountry}) | ${t.startDate} to ${t.endDate} (${days}d) | Vibe: ${t.vibe} | Budget: ${t.budget > 0 ? formatMoney(t.budget, t.homeCurrency || homeCurr) : 'none'} | Total Spent: ${formatMoney(totalSpent, homeCurr)}${t.coTravelers?.length ? ` | Co-travelers: ${t.coTravelers.join(', ')}` : ''}`
+    );
+
+    if (tStops.length > 0) {
+      lines.push(
+        `STOPS: ${tStops
+          .map((s) => `${s.cityName}${s.startDate ? ` (${s.startDate})` : ''}`)
+          .join(' -> ')}`
+      );
+    }
+
+    if (tFlights.length > 0) {
+      lines.push(
+        `FLIGHTS: ${tFlights
+          .slice(0, 5)
+          .map(
+            (f) =>
+              `${f.airlineName} ${f.flightNumber} ${f.originIata}->${f.destIata} (${f.departureTime.slice(0, 10)}${f.pnr ? `, PNR ${f.pnr}` : ''}, ${f.distanceMiles}mi)`
+          )
+          .join('; ')}`
+      );
+    }
+
+    if (tTrans.length > 0) {
+      lines.push(
+        `TRANSPORTS: ${tTrans
+          .slice(0, 5)
+          .map(
+            (tr) =>
+              `${tr.mode} ${tr.origin}->${tr.destination} (${tr.startDate}${tr.costAmount ? `, ${formatMoney(tr.costAmount, tr.currency || homeCurr)}` : ''})`
+          )
+          .join('; ')}`
+      );
+    }
+
+    if (tStays.length > 0) {
+      lines.push(
+        `STAYS: ${tStays
+          .slice(0, 5)
+          .map(
+            (st) =>
+              `${st.name} (${st.stayType}, ${st.checkIn} to ${st.checkOut}, ${st.nights}n, cash ${formatMoney(st.costCash, st.currency)}${st.pointsRedeemed > 0 ? `, ${st.pointsRedeemed} pts` : ''}${st.confirmationCode ? `, conf ${st.confirmationCode}` : ''}${st.address ? `, ${st.address}` : ''})`
+          )
+          .join('; ')}`
+      );
+    }
+
+    if (tExps.length > 0) {
+      const sortedBills = [...tExps].sort(
+        (a, b) =>
+          expenseHomeAmount(b, homeCurr, dataset.fxRates, dataset.fxSnapshots) -
+          expenseHomeAmount(a, homeCurr, dataset.fxRates, dataset.fxSnapshots)
+      );
+      const billLimit = tripsToPack.length === 1 ? 18 : 6;
+      const billItems = sortedBills.slice(0, billLimit).map((e) => {
+        const snippet = e.receiptRawText
+          ? e.receiptRawText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => l.length >= 4 && !/^(?:total|gst|cgst|sgst|tax|date)/i.test(l))
+              .slice(0, 3)
+              .join(' / ')
+              .slice(0, 60)
+          : e.notes?.slice(0, 50) || '';
+        return `${e.expenseDate} ${e.merchant} [${CATEGORY_LABELS[e.category]}] ${formatMoney(e.localAmount, e.localCurrency)}${snippet ? ` (${snippet})` : ''}`;
+      });
+      lines.push(`BILLS (${tExps.length} total): ${billItems.join('; ')}`);
+    }
+
+    if (tMems.length > 0) {
+      lines.push(
+        `MEMORIES: ${tMems
+          .slice(0, 6)
+          .map(
+            (m) =>
+              `${m.capturedAt.slice(0, 10)} "${m.title}"${m.placeName ? ` @ ${m.placeName}` : ''}${m.note ? `: ${m.note.slice(0, 70)}` : ''}`
+          )
+          .join('; ')}`
+      );
+    }
+  }
+
+  const joined = lines.join('\n');
+  return joined.length <= maxChars ? joined : `${joined.slice(0, maxChars - 1)}…`;
+}
+
+/**
  * Heuristic used by the Option-C Trips Hub Search Bar to recognize when a user
  * typed a natural-language question (e.g. "how much food in Coorg" or "Dal Fry?")
  * and offer a 1-tap "✨ Ask your ledger" handoff.
@@ -488,7 +837,7 @@ export function isLikelyLedgerQuestion(rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (q.length < 4) return false;
   if (q.endsWith('?')) return true;
-  return /^(?:how\s+(?:much|many)|what(?:'s|\s+is|\s+was|\s+were)|where\s+did|which\s+|when\s+did|compare\s+|summarize\s+|recap\s+|total\s+|biggest\s+|most\s+expensive|top\s+spend|find\s+bill|show\s+bills)\b/.test(
+  return /^(?:how\s+(?:much|many)|what(?:'s|\s+is|\s+was|\s+were|\s+did)|where\s+did|which\s+|when\s+did|who\s+|did\s+i|was\s+|compare\s+|summarize\s+|recap\s+|total\s+|biggest\s+|most\s+expensive|top\s+spend|find\s+bill|show\s+bills|exclude\s+|without\s+|write\s+|give\s+me)\b/.test(
     q
   );
 }
@@ -512,29 +861,21 @@ export function buildSuggestedQuestions(
 
   if (scopedTrip) {
     const place = scopedTrip.destinationCity || scopedTrip.title;
-    suggestions.push(`How much did I spend on food in ${place}?`);
-    suggestions.push(`Biggest expense in ${place}?`);
-    suggestions.push(`Summarize my ${place} trip`);
-    const sampleExp = dataset.expenses.find(
-      (e) => e.tripId === scopedTrip.id && e.merchant.length >= 3
-    );
-    if (sampleExp) {
-      suggestions.push(`All bills from ${sampleExp.merchant}`);
+    suggestions.push(`How much did I spend on my ${place} trip?`);
+    if (scopedTrip.budget > 0) {
+      suggestions.push(`Did I stay under budget in ${place}?`);
     } else {
-      suggestions.push(`Which hotel did I stay at in ${place}?`);
+      suggestions.push(`Which day cost the most in ${place}?`);
     }
+    suggestions.push(`How much did I spend per day in ${place}?`);
+    suggestions.push(`Summarize my ${place} trip`);
     return suggestions.slice(0, 4);
   }
 
   if (latestTrip) {
     const place = latestTrip.destinationCity || latestTrip.title;
-    suggestions.push(`How much did I spend on food in ${place}?`);
-    suggestions.push(`Summarize my ${place} trip`);
-  }
-
-  const latestYear = latestTrip?.startDate?.slice(0, 4);
-  if (latestYear) {
-    suggestions.push(`Total spend in ${latestYear}`);
+    suggestions.push(`How much did I spend on my ${place} trip?`);
+    suggestions.push(`Which day cost the most in ${place}?`);
   }
 
   if (dataset.trips.length >= 2) {
@@ -548,84 +889,287 @@ export function buildSuggestedQuestions(
     }
   }
 
-  if (dataset.flights.length > 0) {
+  const latestYear = latestTrip?.startDate?.slice(0, 4);
+  if (latestYear) {
+    suggestions.push(`Total spend in ${latestYear}`);
+  }
+
+  if (dataset.flights.length > 0 && suggestions.length < 4) {
     suggestions.push('How many miles did I fly?');
-  } else {
-    suggestions.push('Biggest expense across all trips');
   }
 
   return Array.from(new Set(suggestions)).slice(0, 4);
 }
 
 /**
- * Deterministic, 100% offline query engine over Wanderer's Ledger data.
- * Computes exact multi-currency totals, rankings, comparisons, bookings, and
- * deep receipt line-item hits (`receiptRawText`) in < 10 ms.
+ * Parses a natural-language or follow-up message deterministically into a
+ * structured `LedgerQueryPlan`, carrying over relevant context from `prevContext`.
  */
-export function answerLedgerQuestion(
+export function parseDeterministicQueryPlan(
   rawQuery: string,
   dataset: LedgerQueryDataset,
+  prevContext: LedgerConversationContext = EMPTY_CONVERSATION_CONTEXT,
   scopedTripId?: string
-): LedgerAnswer {
+): LedgerQueryPlan {
+  const query = rawQuery.trim();
+  const queryNorm = normalize(query);
+  const tripMap = new Map(dataset.trips.map((t) => [t.id, t]));
+  const scopedTrip = scopedTripId ? tripMap.get(scopedTripId) : undefined;
+  const poolTrips = scopedTrip ? [scopedTrip] : dataset.trips;
+  const poolTripIds = new Set(poolTrips.map((t) => t.id));
+  const poolStops = dataset.stops.filter((s) => poolTripIds.has(s.tripId));
+
+  const { excluded: newlyExcluded, cleanedQuery } = detectExcludedCategories(queryNorm);
+  const newlyIncluded = detectCategories(cleanedQuery).filter(
+    (c) => !newlyExcluded.includes(c)
+  );
+  const detectedYear = detectYear(queryNorm);
+  const detectedMonth = detectMonth(queryNorm);
+  const { minAmountHome, maxAmountHome } = detectAmountThresholds(query);
+  const matchedTrips = scopedTrip
+    ? [scopedTrip]
+    : matchTripsInQuery(queryNorm, poolTrips, poolStops);
+
+  const hasPrevContext =
+    prevContext.activeTripIds.length > 0 ||
+    prevContext.activeYear !== null ||
+    prevContext.activeMonth !== null ||
+    prevContext.includeCategories.length > 0 ||
+    prevContext.excludeCategories.length > 0 ||
+    prevContext.lastIntent !== null;
+
+  const isExplicitFollowUpCue =
+    /^(?:and\b|what about\b|how about\b|now\b|also\b|exclude\b|excluding\b|without\b|except\b|minus\b|only\b|just\b|instead\b|per day\b|daily\b|check budget\b|compare that\b|compare it\b|show me those\b|show those\b|which day\b|most expensive day\b)/.test(
+      queryNorm
+    ) ||
+    /\b(?:instead|that trip|those bills|same trip|excluding|without)\b/.test(queryNorm);
+
+  const isGlobalResetCue = /\b(?:all trips|across all|overall|every trip|in total across)\b/.test(
+    queryNorm
+  );
+
+  const isFollowUp =
+    hasPrevContext &&
+    !isGlobalResetCue &&
+    (isExplicitFollowUpCue ||
+      (matchedTrips.length === 0 &&
+        detectedYear === null &&
+        (newlyExcluded.length > 0 ||
+          newlyIncluded.length > 0 ||
+          minAmountHome !== null ||
+          maxAmountHome !== null ||
+          /\b(?:per day|daily|budget|which day|biggest|cheapest)\b/.test(queryNorm))));
+
+  // Resolve tripIds with follow-up carryover
+  let tripIds: string[] = matchedTrips.map((t) => t.id);
+  const isCompareCue = /\b(?:compare|vs|versus)\b/.test(queryNorm);
+
+  if (
+    isCompareCue &&
+    tripIds.length === 1 &&
+    prevContext.activeTripIds.length > 0 &&
+    !tripIds.includes(prevContext.activeTripIds[0])
+  ) {
+    // "Compare that with Tokyo" -> [prevTrip, Tokyo]
+    tripIds = [prevContext.activeTripIds[0], tripIds[0]];
+  } else if (tripIds.length === 0 && isFollowUp && !scopedTrip) {
+    tripIds = [...prevContext.activeTripIds];
+  } else if (scopedTrip) {
+    tripIds = [scopedTrip.id];
+  }
+
+  // Resolve categories & exclusions with carryover
+  let includeCategories = [...newlyIncluded];
+  let excludeCategories = [...newlyExcluded];
+
+  if (isFollowUp) {
+    // Switching trip ("What about Tokyo?") -> carry forward previous categories & exclusions
+    if (matchedTrips.length > 0 && newlyIncluded.length === 0 && newlyExcluded.length === 0) {
+      includeCategories = [...prevContext.includeCategories];
+      excludeCategories = [...prevContext.excludeCategories];
+    } else if (newlyExcluded.length > 0 && newlyIncluded.length === 0) {
+      // Adding an exclusion ("Exclude hotel") -> keep previous includes & merge exclusions
+      includeCategories = prevContext.includeCategories.filter(
+        (c) => !newlyExcluded.includes(c)
+      );
+      excludeCategories = Array.from(
+        new Set([...prevContext.excludeCategories, ...newlyExcluded])
+      );
+    } else if (newlyIncluded.length > 0 && newlyExcluded.length === 0) {
+      // Narrowing to a specific category ("And just food?") -> replace includeCategories, clear conflicting exclusions
+      excludeCategories = prevContext.excludeCategories.filter(
+        (c) => !newlyIncluded.includes(c)
+      );
+    } else if (
+      newlyIncluded.length === 0 &&
+      newlyExcluded.length === 0 &&
+      (minAmountHome !== null ||
+        maxAmountHome !== null ||
+        /\b(?:per day|daily|which day|biggest|cheapest)\b/.test(queryNorm))
+    ) {
+      includeCategories = [...prevContext.includeCategories];
+      excludeCategories = [...prevContext.excludeCategories];
+    }
+  }
+
+  const year =
+    detectedYear ?? (isFollowUp && matchedTrips.length === 0 ? prevContext.activeYear : null);
+  const month =
+    detectedMonth ?? (isFollowUp && matchedTrips.length === 0 ? prevContext.activeMonth : null);
+
+  // Detect intents
+  const isBudgetIntent =
+    /\b(?:over budget|under budget|within budget|budget left|remaining budget|how much budget|vs budget|check budget|blow.*budget|blew.*budget|exceed.*budget|my budget)\b/.test(
+      queryNorm
+    );
+  const isDayBreakdownIntent =
+    /\b(?:which day|what day|most expensive day|cheapest day|busiest day|highest spend day|day by day|daily breakdown|spend by day|each day)\b/.test(
+      queryNorm
+    );
+  const isDailyAvgIntent =
+    /\b(?:per day|daily average|avg per day|average per day|a day|daily spend)\b/.test(
+      queryNorm
+    );
+  const isSummaryIntent =
+    /\b(?:summarize|summary|recap|overview|highlight|highlights)\b/.test(queryNorm);
+  const isSuperlative =
+    /\b(?:biggest|largest|highest|most expensive|priciest|top spend|cheapest|lowest|smallest)\b/.test(
+      queryNorm
+    ) && !isDayBreakdownIntent;
+  const isCheapest = /\b(?:cheapest|lowest|smallest)\b/.test(queryNorm);
+  const isCategoryCompareIntent =
+    includeCategories.length >= 2 &&
+    (/\b(?:vs|versus|compare|more on|higher|pricier|cheaper|or)\b/.test(queryNorm));
+  const isFlightDistance =
+    /\b(?:miles|km|kilometers|distance|how far|flew|fly|flights|airlines|indigo|emirates|air india|lufthansa|delta|united|ana|jal)\b/.test(
+      queryNorm
+    ) && !/\b(?:spend|spent|cost|how much|expense|bill|pnr|confirmation)\b/.test(queryNorm);
+  const isStaysIntent =
+    /\b(?:which hotel|what hotel|where did i stay|where did we stay|hotels|stays|resort|airbnb)\b/.test(
+      queryNorm
+    ) &&
+    !/\b(?:how much|total spend|spent|spend|cost|costs|expense|expenses|excluding|exclude|without)\b/.test(
+      queryNorm
+    );
+  const isMemoriesIntent =
+    /\b(?:memories|memory|journal|stories|story|photos)\b/.test(queryNorm) &&
+    !isSummaryIntent;
+  const isSpendIntent =
+    /\b(?:how much|spend|spent|spending|total|cost|costs|expense|expenses|bill|bills)\b/.test(
+      queryNorm
+    );
+  const isOpenQaCue =
+    /\b(?:vibe|itinerary|schedule|co traveler|co travelers|cotraveler|who came|who went|who traveled|caption|instagram|write a|suggest|advice|tip|tips|worth it|describe|tell me about|what did we do|what did i do|pnr|confirmation code|points|address|stops|route)\b/.test(
+      queryNorm
+    );
+
+  // Residual search terms beyond trip names, category aliases, month, year, and threshold numbers
+  const resolvedTripObjs = tripIds
+    .map((id) => tripMap.get(id))
+    .filter((t): t is Trip => Boolean(t));
+  const matchedTripWords = new Set(
+    resolvedTripObjs.flatMap((t) =>
+      tokenize(`${t.title} ${t.destinationCity} ${t.destinationCountry}`)
+    )
+  );
+  const matchedCatWords = new Set(
+    [...includeCategories, ...excludeCategories].flatMap((c) => CATEGORY_ALIASES[c])
+  );
+  const residualTerms = tokenize(cleanedQuery).filter(
+    (w) =>
+      !STOP_WORDS.has(w) &&
+      !matchedTripWords.has(w) &&
+      !matchedCatWords.has(w) &&
+      !MONTH_WORDS.has(w) &&
+      w !== year &&
+      !/^\d+k?$/.test(w)
+  );
+
+  let intent: RichQueryIntent = 'spend_total';
+
+  if (isCompareCue && tripIds.length >= 2) {
+    intent = 'trip_compare';
+  } else if (isCategoryCompareIntent) {
+    intent = 'category_compare';
+  } else if (isBudgetIntent) {
+    intent = 'budget_check';
+  } else if (isDayBreakdownIntent) {
+    intent = 'day_breakdown';
+  } else if (isDailyAvgIntent) {
+    intent = 'daily_average';
+  } else if (minAmountHome !== null || maxAmountHome !== null) {
+    intent = 'threshold_filter';
+  } else if (isOpenQaCue) {
+    intent = 'open_qa';
+  } else if (isSummaryIntent) {
+    intent = 'summary';
+  } else if (isFlightDistance) {
+    intent = 'flights_distance';
+  } else if (isStaysIntent) {
+    intent = 'stays';
+  } else if (isMemoriesIntent) {
+    intent = 'memories';
+  } else if (isSuperlative) {
+    intent = 'superlative';
+  } else if (
+    (isSpendIntent ||
+      includeCategories.length > 0 ||
+      excludeCategories.length > 0 ||
+      month !== null ||
+      (isFollowUp && matchedTrips.length > 0)) &&
+    residualTerms.length === 0
+  ) {
+    // If user switched trips ("What about Tokyo?") after a budget/daily/summary turn, preserve that intent
+    if (
+      isFollowUp &&
+      matchedTrips.length > 0 &&
+      newlyIncluded.length === 0 &&
+      newlyExcluded.length === 0 &&
+      prevContext.lastIntent &&
+      ['budget_check', 'daily_average', 'day_breakdown', 'summary', 'stays'].includes(
+        prevContext.lastIntent
+      )
+    ) {
+      intent = prevContext.lastIntent;
+    } else {
+      intent = 'spend_total';
+    }
+  } else {
+    intent = 'receipt_search';
+  }
+
+  return {
+    intent,
+    tripIds,
+    year,
+    month,
+    includeCategories,
+    excludeCategories,
+    minAmountHome,
+    maxAmountHome,
+    direction: isCheapest ? 'lowest' : 'highest',
+    perDay: isDailyAvgIntent,
+    searchText: residualTerms.length > 0 ? residualTerms.join(' ') : null,
+    isFollowUp,
+  };
+}
+
+/**
+ * Deterministically executes a `LedgerQueryPlan` over the user's SQLite data
+ * (including bills, priced stays, priced ground transports, flights, stops,
+ * memories, and date-locked `fxSnapshots`) and returns exact results, updated
+ * conversation context, transparent filter tags, and contextual follow-up chips.
+ */
+export function executeLedgerQueryPlan(
+  plan: LedgerQueryPlan,
+  dataset: LedgerQueryDataset,
+  rawQuery = ''
+): LedgerPlanExecutionResult {
   const query = rawQuery.trim();
   const queryNorm = normalize(query);
   const homeCurr = (dataset.homeCurrency || 'USD').toUpperCase();
   const tripMap = new Map(dataset.trips.map((t) => [t.id, t]));
   const tripTitleOf = (tripId: string) => tripMap.get(tripId)?.title || 'Trip';
-
-  if (!queryNorm) {
-    return {
-      kind: 'empty',
-      headline: 'Ask anything about your trips & receipts',
-      subline: 'Try a starter question below or search for any restaurant, hotel, or dish on a bill.',
-      metrics: [],
-      categoryBreakdown: [],
-      matchedExpenses: [],
-      matchedTrips: [],
-      matchedStays: [],
-      matchedFlights: [],
-      matchedMemories: [],
-      factSummaryForAi: '',
-      prefersAiSummary: false,
-    };
-  }
-
-  const scopedTrip = scopedTripId ? tripMap.get(scopedTripId) : undefined;
-  const poolTrips = scopedTrip ? [scopedTrip] : dataset.trips;
-  const poolTripIds = new Set(poolTrips.map((t) => t.id));
-  const poolExpenses = dataset.expenses.filter((e) => poolTripIds.has(e.tripId));
-  const poolFlights = dataset.flights.filter((f) => poolTripIds.has(f.tripId));
-  const poolTransports = dataset.transports.filter((tr) => poolTripIds.has(tr.tripId));
-  const poolStays = dataset.stays.filter((st) => poolTripIds.has(st.tripId));
-  const poolMemories = dataset.memories.filter((m) => poolTripIds.has(m.tripId));
-  const poolStops = dataset.stops.filter((s) => poolTripIds.has(s.tripId));
-
-  const year = detectYear(queryNorm);
-  const categories = detectCategories(queryNorm);
-  const queryTrips = scopedTrip ? [scopedTrip] : matchTripsInQuery(queryNorm, poolTrips, poolStops);
-
-  const isCompare = /\b(?:compare|vs|versus)\b/.test(queryNorm);
-  const isSummary = /\b(?:summarize|summary|recap|overview|highlight|highlights)\b/.test(queryNorm);
-  const isSuperlative =
-    /\b(?:biggest|largest|highest|most expensive|priciest|top spend|cheapest|lowest)\b/.test(
-      queryNorm
-    );
-  const isCheapest = /\b(?:cheapest|lowest|smallest)\b/.test(queryNorm);
-  const isFlightDistance =
-    /\b(?:miles|km|kilometers|distance|how far|flew|fly|flights|airlines|indigo|emirates|air india|lufthansa|delta|united|ana|jal)\b/.test(
-      queryNorm
-    ) && !/\b(?:spend|spent|cost|how much|expense|bill)\b/.test(queryNorm);
-  const isStaysIntent =
-    /\b(?:which hotel|what hotel|where did i stay|where did we stay|hotels|stays|resort|airbnb)\b/.test(
-      queryNorm
-    ) && !/\b(?:how much|total spend|spent|spend|cost|costs|expense|expenses)\b/.test(queryNorm);
-  const isMemoriesIntent =
-    /\b(?:memories|memory|journal|stories|story|photos)\b/.test(queryNorm) &&
-    !isSummary;
-  const isSpendIntent =
-    /\b(?:how much|spend|spent|spending|total|cost|costs|expense|expenses|budget)\b/.test(
-      queryNorm
-    );
 
   const expHome = (e: Expense) =>
     expenseHomeAmount(e, homeCurr, dataset.fxRates, dataset.fxSnapshots);
@@ -634,7 +1178,87 @@ export function answerLedgerQuestion(
   const transHome = (tr: TransportLeg) =>
     transportHomeAmount(tr, homeCurr, dataset.fxRates, dataset.fxSnapshots);
 
-  // Build helper for category breakdown (expenses + priced stays as lodging + priced transports as transit)
+  const resolvedTrips = plan.tripIds
+    .map((id) => tripMap.get(id))
+    .filter((t): t is Trip => Boolean(t));
+
+  const targetTrips =
+    resolvedTrips.length > 0
+      ? resolvedTrips
+      : plan.year
+      ? dataset.trips.filter(
+          (t) => t.startDate.startsWith(plan.year!) || t.endDate.startsWith(plan.year!)
+        )
+      : dataset.trips;
+  const targetTripIds = new Set(targetTrips.map((t) => t.id));
+
+  const monthPadded = plan.month ? String(plan.month).padStart(2, '0') : null;
+
+  const filterByScope = <T extends { tripId: string }>(
+    items: T[],
+    getDate: (item: T) => string
+  ): T[] => {
+    return items.filter((it) => {
+      if (resolvedTrips.length > 0 && !targetTripIds.has(it.tripId)) return false;
+      const d = getDate(it) || '';
+      if (plan.year) {
+        if (resolvedTrips.length === 0 && !d.startsWith(plan.year)) return false;
+        if (resolvedTrips.length > 0 && !d.startsWith(plan.year) && !targetTripIds.has(it.tripId)) {
+          return false;
+        }
+      }
+      if (monthPadded && d.slice(5, 7) !== monthPadded) return false;
+      return true;
+    });
+  };
+
+  const scopedExpenses = filterByScope(dataset.expenses, (e) => e.expenseDate);
+  const scopedFlights = filterByScope(dataset.flights, (f) => f.departureTime);
+  const scopedTransports = filterByScope(dataset.transports, (tr) => tr.startDate);
+  const scopedStays = filterByScope(dataset.stays, (st) => st.checkIn);
+  const scopedMemories = filterByScope(dataset.memories, (m) => m.capturedAt);
+
+  const pricedScopedStays = scopedStays.filter((st) => (st.costCash ?? 0) > 0);
+  const pricedScopedTransports = scopedTransports.filter((tr) => (tr.costAmount ?? 0) > 0);
+
+  const includeCats = plan.includeCategories;
+  const excludeCats = plan.excludeCategories;
+
+  const isCatAllowed = (cat: ExpenseCategory): boolean => {
+    if (excludeCats.includes(cat)) return false;
+    if (includeCats.length > 0 && !includeCats.includes(cat)) return false;
+    return true;
+  };
+
+  const matchesAmountRange = (amt: number): boolean => {
+    if (plan.minAmountHome !== null && amt < plan.minAmountHome) return false;
+    if (plan.maxAmountHome !== null && amt > plan.maxAmountHome) return false;
+    return true;
+  };
+
+  const filteredExpenses = scopedExpenses.filter(
+    (e) => isCatAllowed(e.category) && matchesAmountRange(expHome(e))
+  );
+  const filteredStays = isCatAllowed('lodging')
+    ? pricedScopedStays.filter((st) => matchesAmountRange(stayHome(st)))
+    : [];
+  const filteredTransports = isCatAllowed('transit')
+    ? pricedScopedTransports.filter((tr) => matchesAmountRange(transHome(tr)))
+    : [];
+
+  const scopeLabel =
+    resolvedTrips.length === 1
+      ? resolvedTrips[0].title
+      : resolvedTrips.length > 1
+      ? resolvedTrips.map((t) => t.destinationCity || t.title).join(' & ')
+      : plan.month && plan.year
+      ? `${formatMonthLabel(plan.month)} ${plan.year}`
+      : plan.month
+      ? formatMonthLabel(plan.month)
+      : plan.year
+      ? `Year ${plan.year}`
+      : 'All Trips';
+
   const buildBreakdown = (
     exps: Expense[],
     stays: Stay[] = [],
@@ -669,24 +1293,156 @@ export function answerLedgerQuestion(
       .sort((a, b) => b.amountHome - a.amountHome);
   };
 
+  const buildDayBreakdown = (
+    exps: Expense[],
+    stays: Stay[],
+    transports: TransportLeg[]
+  ): DaySpendPoint[] => {
+    const byDay = new Map<string, { amountHome: number; count: number }>();
+    const add = (dateStr: string, amt: number) => {
+      const d = (dateStr || '').slice(0, 10);
+      if (!d) return;
+      const cur = byDay.get(d) ?? { amountHome: 0, count: 0 };
+      cur.amountHome = Math.round((cur.amountHome + amt) * 100) / 100;
+      cur.count += 1;
+      byDay.set(d, cur);
+    };
+    for (const e of exps) add(e.expenseDate, expHome(e));
+    for (const st of stays) add(st.checkIn, stayHome(st));
+    for (const tr of transports) add(tr.startDate, transHome(tr));
+    return Array.from(byDay.entries())
+      .map(([date, v]) => ({ date, amountHome: v.amountHome, count: v.count }))
+      .sort((a, b) => b.amountHome - a.amountHome);
+  };
+
+  const computeTotalHome = (exps: Expense[], stays: Stay[], transports: TransportLeg[]) =>
+    Math.round(
+      (exps.reduce((s, e) => s + expHome(e), 0) +
+        stays.reduce((s, st) => s + stayHome(st), 0) +
+        transports.reduce((s, tr) => s + transHome(tr), 0)) *
+        100
+    ) / 100;
+
+  const buildFilterTags = (): string[] => {
+    const tags: string[] = [];
+    if (resolvedTrips.length === 1) tags.push(`📍 ${resolvedTrips[0].title}`);
+    else if (resolvedTrips.length > 1) tags.push(`📍 ${resolvedTrips.length} trips`);
+    if (plan.month) tags.push(`📅 ${formatMonthLabel(plan.month)}`);
+    if (plan.year) tags.push(`🗓 ${plan.year}`);
+    for (const c of includeCats) tags.push(`🏷 ${CATEGORY_LABELS[c]}`);
+    for (const c of excludeCats) tags.push(`🚫 Excl. ${CATEGORY_LABELS[c]}`);
+    if (plan.minAmountHome !== null) {
+      tags.push(`≥ ${formatMoney(plan.minAmountHome, homeCurr)}`);
+    }
+    if (plan.maxAmountHome !== null) {
+      tags.push(`≤ ${formatMoney(plan.maxAmountHome, homeCurr)}`);
+    }
+    return tags;
+  };
+
+  const buildFollowUps = (
+    answer: LedgerAnswer,
+    activeIntent: RichQueryIntent
+  ): string[] => {
+    const chips: string[] = [];
+    const singleTrip = resolvedTrips.length === 1 ? resolvedTrips[0] : undefined;
+    const otherTrip = dataset.trips.find((t) => !targetTripIds.has(t.id));
+
+    if (
+      activeIntent === 'spend_total' ||
+      activeIntent === 'summary' ||
+      activeIntent === 'budget_check'
+    ) {
+      if (filteredStays.length > 0 && !excludeCats.includes('lodging')) {
+        chips.push('Exclude stays');
+      }
+      chips.push('How much per day?');
+      if (singleTrip && singleTrip.budget > 0 && activeIntent !== 'budget_check') {
+        chips.push('Check budget');
+      }
+      if (answer.categoryBreakdown.length >= 2) {
+        const topNonStay = answer.categoryBreakdown.find((b) => b.category !== 'lodging');
+        if (topNonStay && includeCats.length === 0) {
+          chips.push(`Only ${CATEGORY_LABELS[topNonStay.category]}`);
+        }
+      }
+      chips.push('Which day cost the most?');
+      if (singleTrip && otherTrip) {
+        chips.push(`Compare with ${otherTrip.destinationCity || otherTrip.title}`);
+      }
+    } else if (activeIntent === 'daily_average' || activeIntent === 'day_breakdown') {
+      if (filteredStays.length > 0 && !excludeCats.includes('lodging')) {
+        chips.push('Exclude stays');
+      }
+      chips.push('Biggest expense');
+      if (singleTrip && singleTrip.budget > 0) chips.push('Check budget');
+      if (otherTrip) chips.push(`What about ${otherTrip.destinationCity || otherTrip.title}?`);
+    } else if (activeIntent === 'trip_compare') {
+      chips.push('Exclude stays');
+      chips.push('Compare food only');
+      chips.push('Biggest expense');
+    } else if (activeIntent === 'stays') {
+      chips.push('Total spend excluding stays');
+      chips.push('Summarize this trip');
+    } else {
+      if (singleTrip) {
+        chips.push(`Summarize my ${singleTrip.destinationCity || singleTrip.title} trip`);
+        chips.push('Which day cost the most?');
+      }
+      if (otherTrip) {
+        chips.push(`What about ${otherTrip.destinationCity || otherTrip.title}?`);
+      }
+    }
+
+    return Array.from(new Set(chips)).slice(0, 3);
+  };
+
+  const nextContext: LedgerConversationContext = {
+    activeTripIds: resolvedTrips.map((t) => t.id),
+    activeYear: plan.year,
+    activeMonth: plan.month,
+    includeCategories: includeCats,
+    excludeCategories: excludeCats,
+    minAmountHome: plan.minAmountHome,
+    maxAmountHome: plan.maxAmountHome,
+    lastIntent: plan.intent,
+    lastSearchText: plan.searchText,
+  };
+
+  const appliedFilterTags = buildFilterTags();
+  const dossier = buildTripDataDossier(targetTrips, dataset);
+
+  const finalize = (
+    answer: LedgerAnswer,
+    deterministicReply: string,
+    overrideIntent: RichQueryIntent = plan.intent
+  ): LedgerPlanExecutionResult => ({
+    answer: {
+      ...answer,
+      tripDossier: answer.tripDossier ?? dossier,
+    },
+    nextContext: { ...nextContext, lastIntent: overrideIntent },
+    followUpChips: buildFollowUps(answer, overrideIntent),
+    appliedFilterTags,
+    deterministicReply,
+  });
+
   // --- 1. COMPARE TWO TRIPS ---
-  if (isCompare && queryTrips.length >= 2) {
-    const pair = queryTrips.slice(0, 2);
+  if (plan.intent === 'trip_compare' && resolvedTrips.length >= 2) {
+    const pair = resolvedTrips.slice(0, 2);
     const comparisons: MatchedTripComparison[] = pair.map((t) => {
-      const tExps = dataset.expenses.filter((e) => e.tripId === t.id);
+      const tExps = dataset.expenses.filter(
+        (e) => e.tripId === t.id && isCatAllowed(e.category)
+      );
       const tFlights = dataset.flights.filter((f) => f.tripId === t.id);
       const tTrans = dataset.transports.filter((tr) => tr.tripId === t.id);
-      const tPricedTrans = tTrans.filter((tr) => (tr.costAmount ?? 0) > 0);
-      const tPricedStays = dataset.stays.filter(
-        (st) => st.tripId === t.id && (st.costCash ?? 0) > 0
-      );
-      const totalHome =
-        Math.round(
-          (tExps.reduce((sum, e) => sum + expHome(e), 0) +
-            tPricedStays.reduce((sum, st) => sum + stayHome(st), 0) +
-            tPricedTrans.reduce((sum, tr) => sum + transHome(tr), 0)) *
-            100
-        ) / 100;
+      const tPricedTrans = isCatAllowed('transit')
+        ? tTrans.filter((tr) => (tr.costAmount ?? 0) > 0)
+        : [];
+      const tPricedStays = isCatAllowed('lodging')
+        ? dataset.stays.filter((st) => st.tripId === t.id && (st.costCash ?? 0) > 0)
+        : [];
+      const totalHome = computeTotalHome(tExps, tPricedStays, tPricedTrans);
       const distKm =
         tFlights.reduce((s, f) => s + milesToKm(f.distanceMiles), 0) +
         tTrans.reduce((s, tr) => s + (tr.distanceKm ?? 0), 0);
@@ -703,9 +1459,10 @@ export function answerLedgerQuestion(
       };
     });
 
-    const diff = Math.round(
-      Math.abs(comparisons[0].totalSpentHome - comparisons[1].totalSpentHome) * 100
-    ) / 100;
+    const diff =
+      Math.round(
+        Math.abs(comparisons[0].totalSpentHome - comparisons[1].totalSpentHome) * 100
+      ) / 100;
     const higher =
       comparisons[0].totalSpentHome >= comparisons[1].totalSpentHome
         ? comparisons[0]
@@ -714,95 +1471,356 @@ export function answerLedgerQuestion(
     const factSummaryForAi = comparisons
       .map(
         (c) =>
-          `Trip "${c.trip.title}" (${c.trip.startDate} to ${c.trip.endDate}, ${c.days} days): total spent ${formatMoney(c.totalSpentHome, homeCurr)} across ${c.expenseCount} spend items (bills, stays & transit), distance ${c.distanceLabel}${c.topCategory ? `, top category ${CATEGORY_LABELS[c.topCategory.category]} (${formatMoney(c.topCategory.amountHome, homeCurr)})` : ''}.`
+          `Trip "${c.trip.title}" (${c.trip.startDate} to ${c.trip.endDate}, ${c.days} days): total spent ${formatMoney(c.totalSpentHome, homeCurr)} (${formatMoney(c.totalSpentHome / c.days, homeCurr)}/day) across ${c.expenseCount} items, distance ${c.distanceLabel}${c.topCategory ? `, top category ${CATEGORY_LABELS[c.topCategory.category]} (${formatMoney(c.topCategory.amountHome, homeCurr)})` : ''}.`
       )
       .join('\n');
 
-    return {
-      kind: 'compare',
-      headline: `${comparisons[0].trip.title} vs ${comparisons[1].trip.title}`,
-      subline:
-        diff > 0
-          ? `${higher.trip.title} was ${formatMoney(diff, homeCurr)} higher in total spend.`
-          : 'Both trips have identical recorded spend.',
-      metrics: [
-        {
-          label: comparisons[0].trip.destinationCity || comparisons[0].trip.title,
-          value: formatMoney(comparisons[0].totalSpentHome, homeCurr),
-        },
-        {
-          label: comparisons[1].trip.destinationCity || comparisons[1].trip.title,
-          value: formatMoney(comparisons[1].totalSpentHome, homeCurr),
-        },
-      ],
-      categoryBreakdown: [],
-      matchedExpenses: [],
-      matchedTrips: pair,
-      matchedStays: [],
-      matchedFlights: [],
-      matchedMemories: [],
-      comparison: comparisons,
-      factSummaryForAi,
-      prefersAiSummary: true,
-    };
+    const sub =
+      diff > 0
+        ? `${higher.trip.title} was ${formatMoney(diff, homeCurr)} higher in total spend.`
+        : 'Both trips have identical recorded spend.';
+
+    return finalize(
+      {
+        kind: 'compare',
+        headline: `${comparisons[0].trip.title} vs ${comparisons[1].trip.title}`,
+        subline: sub,
+        metrics: [
+          {
+            label: comparisons[0].trip.destinationCity || comparisons[0].trip.title,
+            value: formatMoney(comparisons[0].totalSpentHome, homeCurr),
+          },
+          {
+            label: comparisons[1].trip.destinationCity || comparisons[1].trip.title,
+            value: formatMoney(comparisons[1].totalSpentHome, homeCurr),
+          },
+        ],
+        categoryBreakdown: [],
+        matchedExpenses: [],
+        matchedTrips: pair,
+        matchedStays: [],
+        matchedFlights: [],
+        matchedMemories: [],
+        comparison: comparisons,
+        factSummaryForAi,
+        prefersAiSummary: true,
+      },
+      `${comparisons[0].trip.title} came to ${formatMoney(comparisons[0].totalSpentHome, homeCurr)} vs ${formatMoney(comparisons[1].totalSpentHome, homeCurr)} for ${comparisons[1].trip.title} — ${sub}`
+    );
   }
 
-  // Apply trip + year filters for scoped analysis
-  const targetTrips =
-    queryTrips.length > 0
-      ? queryTrips
-      : year
-      ? poolTrips.filter((t) => t.startDate.startsWith(year) || t.endDate.startsWith(year))
-      : poolTrips;
-  const targetTripIds = new Set(targetTrips.map((t) => t.id));
-
-  const filterByScopeAndYear = <T extends { tripId: string }>(
-    items: T[],
-    getDate: (item: T) => string
-  ): T[] => {
-    return items.filter((it) => {
-      if (queryTrips.length > 0 && !targetTripIds.has(it.tripId)) return false;
-      if (year && !getDate(it).startsWith(year) && !targetTripIds.has(it.tripId)) {
-        return false;
-      }
-      if (year && queryTrips.length === 0 && !getDate(it).startsWith(year)) {
-        return false;
-      }
-      return true;
+  // --- 2. CATEGORY VS CATEGORY COMPARE ---
+  if (plan.intent === 'category_compare' && includeCats.length >= 2) {
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
+    const catStats = includeCats.map((c) => {
+      const hit = breakdown.find((b) => b.category === c);
+      return {
+        category: c,
+        amountHome: hit?.amountHome ?? 0,
+        count: hit?.count ?? 0,
+      };
     });
-  };
+    catStats.sort((a, b) => b.amountHome - a.amountHome);
+    const winner = catStats[0];
+    const runner = catStats[1];
+    const diff = Math.round(Math.abs(winner.amountHome - runner.amountHome) * 100) / 100;
 
-  const scopedExpenses = filterByScopeAndYear(poolExpenses, (e) => e.expenseDate);
-  const scopedFlights = filterByScopeAndYear(poolFlights, (f) => f.departureTime);
-  const scopedTransports = filterByScopeAndYear(poolTransports, (tr) => tr.startDate);
-  const scopedStays = filterByScopeAndYear(poolStays, (st) => st.checkIn);
-  const scopedMemories = filterByScopeAndYear(poolMemories, (m) => m.capturedAt);
-  const pricedScopedStays = scopedStays.filter((st) => (st.costCash ?? 0) > 0);
-  const pricedScopedTransports = scopedTransports.filter((tr) => (tr.costAmount ?? 0) > 0);
+    const headline =
+      diff > 0
+        ? `${CATEGORY_LABELS[winner.category]} is higher by ${formatMoney(diff, homeCurr)}`
+        : `${CATEGORY_LABELS[winner.category]} & ${CATEGORY_LABELS[runner.category]} are tied`;
+    const subline = `${scopeLabel} · ${catStats
+      .map((s) => `${CATEGORY_LABELS[s.category]} ${formatMoney(s.amountHome, homeCurr)}`)
+      .join(' vs ')}`;
 
-  const scopeLabel =
-    queryTrips.length === 1
-      ? queryTrips[0].title
-      : year
-      ? `Year ${year}`
-      : scopedTrip
-      ? scopedTrip.title
-      : 'All Trips';
+    return finalize(
+      {
+        kind: 'category_compare',
+        headline,
+        subline,
+        metrics: catStats.slice(0, 3).map((s) => ({
+          label: CATEGORY_LABELS[s.category],
+          value: formatMoney(s.amountHome, homeCurr),
+        })),
+        categoryBreakdown: catStats,
+        matchedExpenses: [...filteredExpenses]
+          .sort((a, b) => expHome(b) - expHome(a))
+          .slice(0, 10)
+          .map((e) => ({
+            expense: e,
+            tripTitle: tripTitleOf(e.tripId),
+            homeValue: expHome(e),
+          })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: filteredStays.slice(0, 6).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `Category comparison in ${scopeLabel}: ${catStats
+          .map((s) => `${CATEGORY_LABELS[s.category]} ${formatMoney(s.amountHome, homeCurr)} (${s.count} items)`)
+          .join(' vs ')}. Difference: ${formatMoney(diff, homeCurr)}.`,
+        prefersAiSummary: true,
+      },
+      `${headline} in ${scopeLabel} (${catStats
+        .map((s) => `${CATEGORY_LABELS[s.category]}: ${formatMoney(s.amountHome, homeCurr)}`)
+        .join(' vs ')}).`
+    );
+  }
 
-  // --- 2. TRIP / YEAR SUMMARY ---
-  if (isSummary) {
-    const totalHome =
+  // --- 3. BUDGET CHECK ---
+  if (plan.intent === 'budget_check') {
+    const totalSpent = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+    const totalBudget =
       Math.round(
-        (scopedExpenses.reduce((s, e) => s + expHome(e), 0) +
-          pricedScopedStays.reduce((s, st) => s + stayHome(st), 0) +
-          pricedScopedTransports.reduce((s, tr) => s + transHome(tr), 0)) *
-          100
+        targetTrips.reduce((s, t) => {
+          if (!t.budget || t.budget <= 0) return s;
+          const bCurr = (t.homeCurrency || homeCurr).toUpperCase();
+          if (bCurr === homeCurr) return s + t.budget;
+          return s + convertAmountToPreferred(t.budget, bCurr, homeCurr, dataset.fxRates).amount;
+        }, 0) * 100
       ) / 100;
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
+
+    if (totalBudget <= 0) {
+      return finalize(
+        {
+          kind: 'budget_check',
+          headline: `${formatMoney(totalSpent, homeCurr)} spent`,
+          subline: `No budget is set for ${scopeLabel} yet — you can set one in Trip settings.`,
+          metrics: [{ label: 'Total Spent', value: formatMoney(totalSpent, homeCurr) }],
+          categoryBreakdown: breakdown,
+          matchedExpenses: [],
+          matchedTrips: targetTrips.slice(0, 4),
+          matchedStays: filteredStays.slice(0, 5).map((stay) => ({
+            stay,
+            tripTitle: tripTitleOf(stay.tripId),
+            homeCost: stayHome(stay),
+          })),
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: `Scope: ${scopeLabel}. Total spent: ${formatMoney(totalSpent, homeCurr)}. No trip budget is configured yet.`,
+          prefersAiSummary: true,
+        },
+        `You spent ${formatMoney(totalSpent, homeCurr)} in ${scopeLabel}, and there's no budget cap set on this trip yet.`
+      );
+    }
+
+    const delta = Math.round((totalBudget - totalSpent) * 100) / 100;
+    const pctUsed = Math.round((totalSpent / totalBudget) * 100);
+    const isOver = delta < 0;
+    const headline = isOver
+      ? `Over budget by ${formatMoney(Math.abs(delta), homeCurr)}`
+      : `Under budget by ${formatMoney(delta, homeCurr)}`;
+    const subline = `${scopeLabel} · ${formatMoney(totalSpent, homeCurr)} of ${formatMoney(totalBudget, homeCurr)} (${pctUsed}% used)`;
+
+    return finalize(
+      {
+        kind: 'budget_check',
+        headline,
+        subline,
+        metrics: [
+          { label: 'Spent', value: formatMoney(totalSpent, homeCurr) },
+          { label: 'Budget', value: formatMoney(totalBudget, homeCurr) },
+          { label: isOver ? 'Over' : 'Remaining', value: formatMoney(Math.abs(delta), homeCurr) },
+        ],
+        categoryBreakdown: breakdown,
+        matchedExpenses: [...filteredExpenses]
+          .sort((a, b) => expHome(b) - expHome(a))
+          .slice(0, 6)
+          .map((e) => ({
+            expense: e,
+            tripTitle: tripTitleOf(e.tripId),
+            homeValue: expHome(e),
+          })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: filteredStays.slice(0, 5).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `Budget check for ${scopeLabel}: spent ${formatMoney(totalSpent, homeCurr)} out of ${formatMoney(totalBudget, homeCurr)} budget (${pctUsed}% used; ${isOver ? `over by ${formatMoney(Math.abs(delta), homeCurr)}` : `${formatMoney(delta, homeCurr)} remaining`}). Top categories: ${breakdown
+          .slice(0, 3)
+          .map((b) => `${CATEGORY_LABELS[b.category]} ${formatMoney(b.amountHome, homeCurr)}`)
+          .join(', ')}.`,
+        prefersAiSummary: true,
+      },
+      `${isOver ? 'You went over' : "You're under"} your ${scopeLabel} budget by ${formatMoney(Math.abs(delta), homeCurr)} — ${formatMoney(totalSpent, homeCurr)} spent out of ${formatMoney(totalBudget, homeCurr)} (${pctUsed}%).`
+    );
+  }
+
+  // --- 4. DAILY AVERAGE ---
+  if (plan.intent === 'daily_average') {
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+    const totalDays = Math.max(
+      1,
+      targetTrips.reduce((s, t) => s + tripDurationDays(t), 0)
+    );
+    const perDay = Math.round((totalHome / totalDays) * 100) / 100;
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
+    const days = buildDayBreakdown(filteredExpenses, filteredStays, filteredTransports);
+
+    return finalize(
+      {
+        kind: 'daily_average',
+        headline: `${formatMoney(perDay, homeCurr)} / day`,
+        subline: `${scopeLabel} · ${formatMoney(totalHome, homeCurr)} across ${totalDays} ${totalDays === 1 ? 'day' : 'days'}`,
+        metrics: [
+          { label: 'Per Day', value: formatMoney(perDay, homeCurr) },
+          { label: 'Total', value: formatMoney(totalHome, homeCurr) },
+          { label: 'Days', value: String(totalDays) },
+        ],
+        categoryBreakdown: breakdown,
+        dayBreakdown: days.slice(0, 7),
+        matchedExpenses: [],
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: filteredStays.slice(0, 5).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `Daily average in ${scopeLabel}: ${formatMoney(perDay, homeCurr)}/day (${formatMoney(totalHome, homeCurr)} total over ${totalDays} days).${days[0] ? ` Highest single day: ${days[0].date} (${formatMoney(days[0].amountHome, homeCurr)}).` : ''}`,
+        prefersAiSummary: true,
+      },
+      `You averaged ${formatMoney(perDay, homeCurr)} per day in ${scopeLabel} (${formatMoney(totalHome, homeCurr)} across ${totalDays} days).`
+    );
+  }
+
+  // --- 5. DAY-BY-DAY SPEND SPIKES ---
+  if (plan.intent === 'day_breakdown') {
+    const days = buildDayBreakdown(filteredExpenses, filteredStays, filteredTransports);
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+    if (days.length === 0) {
+      return finalize(
+        {
+          kind: 'day_breakdown',
+          headline: `No dated spend in ${scopeLabel}`,
+          subline: 'Add bills or stays to see a day-by-day spending breakdown.',
+          metrics: [],
+          categoryBreakdown: [],
+          dayBreakdown: [],
+          matchedExpenses: [],
+          matchedTrips: targetTrips.slice(0, 4),
+          matchedStays: [],
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: `No dated expenses or stays found in ${scopeLabel}.`,
+          prefersAiSummary: false,
+        },
+        `There are no dated expenses or stays logged for ${scopeLabel} yet.`
+      );
+    }
+
+    const picked = plan.direction === 'lowest' ? days[days.length - 1] : days[0];
+    const dayExps = filteredExpenses
+      .filter((e) => e.expenseDate.startsWith(picked.date))
+      .sort((a, b) => expHome(b) - expHome(a));
+    const dayStays = filteredStays.filter((st) => st.checkIn.startsWith(picked.date));
+
+    return finalize(
+      {
+        kind: 'day_breakdown',
+        headline: `${picked.date} — ${formatMoney(picked.amountHome, homeCurr)}`,
+        subline: `${plan.direction === 'lowest' ? 'Lightest' : 'Most expensive'} day in ${scopeLabel} · ${picked.count} ${picked.count === 1 ? 'item' : 'items'}`,
+        metrics: [
+          {
+            label: plan.direction === 'lowest' ? 'Lowest Day' : 'Peak Day',
+            value: formatMoney(picked.amountHome, homeCurr),
+          },
+          { label: 'Active Days', value: String(days.length) },
+          { label: 'Total', value: formatMoney(totalHome, homeCurr) },
+        ],
+        categoryBreakdown: buildBreakdown(dayExps, dayStays, []),
+        dayBreakdown: days.slice(0, 7),
+        matchedExpenses: dayExps.slice(0, 10).map((e) => ({
+          expense: e,
+          tripTitle: tripTitleOf(e.tripId),
+          homeValue: expHome(e),
+        })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: dayStays.map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `${plan.direction === 'lowest' ? 'Lightest' : 'Most expensive'} day in ${scopeLabel}: ${picked.date} with ${formatMoney(picked.amountHome, homeCurr)} across ${picked.count} items. All top days: ${days
+          .slice(0, 5)
+          .map((d) => `${d.date}: ${formatMoney(d.amountHome, homeCurr)} (${d.count})`)
+          .join('; ')}.`,
+        prefersAiSummary: true,
+      },
+      `${picked.date} was your ${plan.direction === 'lowest' ? 'lightest' : 'highest'} spending day in ${scopeLabel} at ${formatMoney(picked.amountHome, homeCurr)} across ${picked.count} ${picked.count === 1 ? 'item' : 'items'}.`
+    );
+  }
+
+  // --- 6. AMOUNT THRESHOLD FILTER ("bills over ₹1,000", "under ₹500") ---
+  if (plan.intent === 'threshold_filter') {
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+    const totalCount =
+      filteredExpenses.length + filteredStays.length + filteredTransports.length;
+    const rangeLabel =
+      plan.minAmountHome !== null && plan.maxAmountHome !== null
+        ? `between ${formatMoney(plan.minAmountHome, homeCurr)} and ${formatMoney(plan.maxAmountHome, homeCurr)}`
+        : plan.minAmountHome !== null
+        ? `over ${formatMoney(plan.minAmountHome, homeCurr)}`
+        : `under ${formatMoney(plan.maxAmountHome ?? 0, homeCurr)}`;
+    const sortedBills = [...filteredExpenses].sort((a, b) => expHome(b) - expHome(a));
+    const sortedStays = [...filteredStays].sort((a, b) => stayHome(b) - stayHome(a));
+
+    return finalize(
+      {
+        kind: 'threshold_filter',
+        headline:
+          totalCount > 0
+            ? `${totalCount} ${totalCount === 1 ? 'item' : 'items'} ${rangeLabel}`
+            : `No items ${rangeLabel}`,
+        subline: `${scopeLabel} · Combined total ${formatMoney(totalHome, homeCurr)}`,
+        metrics: [
+          { label: 'Matched', value: String(totalCount) },
+          { label: `Total (${homeCurr})`, value: formatMoney(totalHome, homeCurr) },
+        ],
+        categoryBreakdown: buildBreakdown(filteredExpenses, filteredStays, filteredTransports),
+        matchedExpenses: sortedBills.slice(0, 15).map((e) => ({
+          expense: e,
+          tripTitle: tripTitleOf(e.tripId),
+          homeValue: expHome(e),
+        })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: sortedStays.slice(0, 8).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `Items ${rangeLabel} in ${scopeLabel}: ${totalCount} items totaling ${formatMoney(totalHome, homeCurr)}. Top matches: ${[
+          ...sortedStays.slice(0, 3).map((st) => `${st.name} ${formatMoney(stayHome(st), homeCurr)}`),
+          ...sortedBills.slice(0, 5).map((e) => `${e.merchant} ${formatMoney(expHome(e), homeCurr)}`),
+        ].join('; ')}.`,
+        prefersAiSummary: true,
+      },
+      totalCount > 0
+        ? `Found ${totalCount} ${totalCount === 1 ? 'entry' : 'entries'} ${rangeLabel} in ${scopeLabel}, totaling ${formatMoney(totalHome, homeCurr)}.`
+        : `No bills or stays ${rangeLabel} were found in ${scopeLabel}.`
+    );
+  }
+
+  // --- 7. TRIP / YEAR SUMMARY ---
+  if (plan.intent === 'summary') {
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
     const distKm =
       scopedFlights.reduce((s, f) => s + milesToKm(f.distanceMiles), 0) +
       scopedTransports.reduce((s, tr) => s + (tr.distanceKm ?? 0), 0);
-    const breakdown = buildBreakdown(scopedExpenses, pricedScopedStays, pricedScopedTransports);
-    const topMerchants = [...scopedExpenses]
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
+    const topMerchants = [...filteredExpenses]
       .sort((a, b) => expHome(b) - expHome(a))
       .slice(0, 5);
     const staySummaryParts = scopedStays
@@ -817,19 +1835,22 @@ export function answerLedgerQuestion(
       .map((m) => m.title);
 
     const summaryCountParts: string[] = [];
-    if (scopedExpenses.length > 0 || (pricedScopedStays.length === 0 && pricedScopedTransports.length === 0)) {
+    if (
+      filteredExpenses.length > 0 ||
+      (filteredStays.length === 0 && filteredTransports.length === 0)
+    ) {
       summaryCountParts.push(
-        `${scopedExpenses.length} ${scopedExpenses.length === 1 ? 'bill' : 'bills'}`
+        `${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'bill' : 'bills'}`
       );
     }
-    if (pricedScopedStays.length > 0) {
+    if (filteredStays.length > 0) {
       summaryCountParts.push(
-        `${pricedScopedStays.length} ${pricedScopedStays.length === 1 ? 'stay' : 'stays'}`
+        `${filteredStays.length} ${filteredStays.length === 1 ? 'stay' : 'stays'}`
       );
     }
-    if (pricedScopedTransports.length > 0) {
+    if (filteredTransports.length > 0) {
       summaryCountParts.push(
-        `${pricedScopedTransports.length} ${pricedScopedTransports.length === 1 ? 'transport' : 'transports'}`
+        `${filteredTransports.length} ${filteredTransports.length === 1 ? 'transport' : 'transports'}`
       );
     }
 
@@ -849,51 +1870,66 @@ export function answerLedgerQuestion(
       memTitles.length > 0 ? `Highlights: ${memTitles.join(', ')}.` : '',
     ].filter(Boolean);
 
-    return {
-      kind: 'summary',
-      headline: `${scopeLabel} Recap`,
-      subline: `${formatMoney(totalHome, homeCurr)} spent · ${summaryCountParts.join(' · ')}${scopedMemories.length > 0 ? ` · ${scopedMemories.length} ${scopedMemories.length === 1 ? 'memory' : 'memories'}` : ''}`,
-      metrics: [
-        { label: 'Total Spend', value: formatMoney(totalHome, homeCurr) },
-        { label: 'Bills', value: String(scopedExpenses.length) },
-        ...(distKm > 0
-          ? [{ label: 'Distance', value: formatDistance(distKm, dataset.distanceUnit) }]
-          : []),
-        ...(scopedStays.length > 0
-          ? [{ label: 'Stays', value: String(scopedStays.length) }]
-          : []),
-      ],
-      categoryBreakdown: breakdown,
-      matchedExpenses: topMerchants.map((e) => ({
-        expense: e,
-        tripTitle: tripTitleOf(e.tripId),
-        homeValue: expHome(e),
-      })),
-      matchedTrips: targetTrips.slice(0, 6),
-      matchedStays: scopedStays.slice(0, 5).map((stay) => ({
-        stay,
-        tripTitle: tripTitleOf(stay.tripId),
-        homeCost: stayHome(stay),
-      })),
-      matchedFlights: scopedFlights.slice(0, 5).map((flight) => ({
-        flight,
-        tripTitle: tripTitleOf(flight.tripId),
-      })),
-      matchedMemories: scopedMemories.slice(0, 5).map((memory) => ({
-        memory,
-        tripTitle: tripTitleOf(memory.tripId),
-      })),
-      factSummaryForAi: factLines.join('\n'),
-      prefersAiSummary: true,
-    };
+    return finalize(
+      {
+        kind: 'summary',
+        headline: `${scopeLabel} Recap`,
+        subline: `${formatMoney(totalHome, homeCurr)} spent · ${summaryCountParts.join(' · ')}${scopedMemories.length > 0 ? ` · ${scopedMemories.length} ${scopedMemories.length === 1 ? 'memory' : 'memories'}` : ''}`,
+        metrics: [
+          { label: 'Total Spend', value: formatMoney(totalHome, homeCurr) },
+          { label: 'Bills', value: String(filteredExpenses.length) },
+          ...(distKm > 0
+            ? [{ label: 'Distance', value: formatDistance(distKm, dataset.distanceUnit) }]
+            : []),
+          ...(scopedStays.length > 0
+            ? [{ label: 'Stays', value: String(scopedStays.length) }]
+            : []),
+        ],
+        categoryBreakdown: breakdown,
+        matchedExpenses: topMerchants.map((e) => ({
+          expense: e,
+          tripTitle: tripTitleOf(e.tripId),
+          homeValue: expHome(e),
+        })),
+        matchedTrips: targetTrips.slice(0, 6),
+        matchedStays: scopedStays.slice(0, 5).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: scopedFlights.slice(0, 5).map((flight) => ({
+          flight,
+          tripTitle: tripTitleOf(flight.tripId),
+        })),
+        matchedMemories: scopedMemories.slice(0, 5).map((memory) => ({
+          memory,
+          tripTitle: tripTitleOf(memory.tripId),
+        })),
+        factSummaryForAi: factLines.join('\n'),
+        prefersAiSummary: true,
+      },
+      `Here's your ${scopeLabel} recap: ${formatMoney(totalHome, homeCurr)} total across ${summaryCountParts.join(', ')}.`
+    );
   }
 
-  // --- 3. FLIGHTS & DISTANCE ---
-  if (isFlightDistance) {
+  // --- 8. FLIGHTS & DISTANCE ---
+  if (plan.intent === 'flights_distance') {
     const queryWords = tokenize(queryNorm).filter(
       (w) =>
         !STOP_WORDS.has(w) &&
-        !['miles', 'km', 'kilometers', 'distance', 'far', 'flew', 'fly', 'flights', 'flight', 'airline', 'airlines'].includes(w)
+        ![
+          'miles',
+          'km',
+          'kilometers',
+          'distance',
+          'far',
+          'flew',
+          'fly',
+          'flights',
+          'flight',
+          'airline',
+          'airlines',
+        ].includes(w)
     );
     const matchingFlights =
       queryWords.length > 0
@@ -907,182 +1943,210 @@ export function answerLedgerQuestion(
     const finalFlights = matchingFlights.length > 0 ? matchingFlights : scopedFlights;
     const totalFlightMiles = finalFlights.reduce((s, f) => s + (f.distanceMiles || 0), 0);
     const totalGroundKm = scopedTransports.reduce((s, tr) => s + (tr.distanceKm || 0), 0);
-    const totalKm = milesToKm(totalFlightMiles) + (matchingFlights.length === scopedFlights.length ? totalGroundKm : 0);
+    const totalKm =
+      milesToKm(totalFlightMiles) +
+      (matchingFlights.length === scopedFlights.length ? totalGroundKm : 0);
 
-    return {
-      kind: 'flights_distance',
-      headline:
-        finalFlights.length > 0
-          ? `${formatDistance(totalKm, dataset.distanceUnit)} across ${finalFlights.length} ${finalFlights.length === 1 ? 'flight' : 'flights'}`
-          : `No flights recorded for ${scopeLabel}`,
-      subline:
-        finalFlights.length > 0
-          ? `${scopeLabel} · ${Math.round(totalFlightMiles).toLocaleString()} air miles logged`
-          : 'Scan a boarding pass or e-ticket PDF to log flights automatically.',
-      metrics: [
-        { label: 'Flights', value: String(finalFlights.length) },
-        { label: 'Distance', value: formatDistance(totalKm, dataset.distanceUnit) },
-      ],
-      categoryBreakdown: [],
-      matchedExpenses: [],
-      matchedTrips: targetTrips.slice(0, 4),
-      matchedStays: [],
-      matchedFlights: finalFlights.slice(0, 12).map((flight) => ({
-        flight,
-        tripTitle: tripTitleOf(flight.tripId),
-      })),
-      matchedMemories: [],
-      factSummaryForAi: `Scope: ${scopeLabel}. Flights: ${finalFlights.length}, total distance ${formatDistance(totalKm, dataset.distanceUnit)}. Routes: ${finalFlights
-        .slice(0, 6)
-        .map((f) => `${f.airlineName} ${f.flightNumber} ${f.originIata}->${f.destIata} (${f.departureTime.slice(0, 10)})`)
-        .join('; ')}.`,
-      prefersAiSummary: false,
-    };
+    return finalize(
+      {
+        kind: 'flights_distance',
+        headline:
+          finalFlights.length > 0
+            ? `${formatDistance(totalKm, dataset.distanceUnit)} across ${finalFlights.length} ${finalFlights.length === 1 ? 'flight' : 'flights'}`
+            : `No flights recorded for ${scopeLabel}`,
+        subline:
+          finalFlights.length > 0
+            ? `${scopeLabel} · ${Math.round(totalFlightMiles).toLocaleString()} air miles logged`
+            : 'Scan a boarding pass or e-ticket PDF to log flights automatically.',
+        metrics: [
+          { label: 'Flights', value: String(finalFlights.length) },
+          { label: 'Distance', value: formatDistance(totalKm, dataset.distanceUnit) },
+        ],
+        categoryBreakdown: [],
+        matchedExpenses: [],
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: [],
+        matchedFlights: finalFlights.slice(0, 12).map((flight) => ({
+          flight,
+          tripTitle: tripTitleOf(flight.tripId),
+        })),
+        matchedMemories: [],
+        factSummaryForAi: `Scope: ${scopeLabel}. Flights: ${finalFlights.length}, total distance ${formatDistance(totalKm, dataset.distanceUnit)}. Routes: ${finalFlights
+          .slice(0, 6)
+          .map(
+            (f) =>
+              `${f.airlineName} ${f.flightNumber} ${f.originIata}->${f.destIata} (${f.departureTime.slice(0, 10)})`
+          )
+          .join('; ')}.`,
+        prefersAiSummary: false,
+      },
+      finalFlights.length > 0
+        ? `You logged ${formatDistance(totalKm, dataset.distanceUnit)} across ${finalFlights.length} ${finalFlights.length === 1 ? 'flight' : 'flights'} in ${scopeLabel}.`
+        : `No flights are recorded for ${scopeLabel} yet.`
+    );
   }
 
-  // --- 4. STAYS / HOTELS ---
-  if (isStaysIntent) {
+  // --- 9. STAYS / HOTELS ---
+  if (plan.intent === 'stays') {
     const totalNights = scopedStays.reduce((s, st) => s + Math.max(1, st.nights || 1), 0);
     const totalCashHome =
       Math.round(scopedStays.reduce((s, st) => s + stayHome(st), 0) * 100) / 100;
-    return {
-      kind: 'stays',
-      headline:
-        scopedStays.length > 0
-          ? `${scopedStays.length} ${scopedStays.length === 1 ? 'Stay' : 'Stays'} in ${scopeLabel}`
-          : `No stays recorded for ${scopeLabel}`,
-      subline:
-        scopedStays.length > 0
-          ? `${totalNights} total ${totalNights === 1 ? 'night' : 'nights'} · ${formatMoney(totalCashHome, homeCurr)}`
-          : 'Add or scan a hotel confirmation to see stays here.',
-      metrics: [
-        { label: 'Stays', value: String(scopedStays.length) },
-        { label: 'Nights', value: String(totalNights) },
-        ...(totalCashHome > 0
-          ? [{ label: 'Total Cost', value: formatMoney(totalCashHome, homeCurr) }]
-          : []),
-      ],
-      categoryBreakdown: [],
-      matchedExpenses: [],
-      matchedTrips: targetTrips.slice(0, 4),
-      matchedStays: scopedStays.slice(0, 12).map((stay) => ({
-        stay,
-        tripTitle: tripTitleOf(stay.tripId),
-        homeCost: stayHome(stay),
-      })),
-      matchedFlights: [],
-      matchedMemories: [],
-      factSummaryForAi: `Scope: ${scopeLabel}. Stays (${scopedStays.length}, ${totalNights} nights, ${formatMoney(totalCashHome, homeCurr)}): ${scopedStays
-        .map((st) => `${st.name} (${st.checkIn} to ${st.checkOut}, ${formatMoney(st.costCash, st.currency)})`)
-        .join('; ')}.`,
-      prefersAiSummary: false,
-    };
+    return finalize(
+      {
+        kind: 'stays',
+        headline:
+          scopedStays.length > 0
+            ? `${scopedStays.length} ${scopedStays.length === 1 ? 'Stay' : 'Stays'} in ${scopeLabel}`
+            : `No stays recorded for ${scopeLabel}`,
+        subline:
+          scopedStays.length > 0
+            ? `${totalNights} total ${totalNights === 1 ? 'night' : 'nights'} · ${formatMoney(totalCashHome, homeCurr)}`
+            : 'Add or scan a hotel confirmation to see stays here.',
+        metrics: [
+          { label: 'Stays', value: String(scopedStays.length) },
+          { label: 'Nights', value: String(totalNights) },
+          ...(totalCashHome > 0
+            ? [{ label: 'Total Cost', value: formatMoney(totalCashHome, homeCurr) }]
+            : []),
+        ],
+        categoryBreakdown: [],
+        matchedExpenses: [],
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: scopedStays.slice(0, 12).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `Scope: ${scopeLabel}. Stays (${scopedStays.length}, ${totalNights} nights, ${formatMoney(totalCashHome, homeCurr)}): ${scopedStays
+          .map(
+            (st) =>
+              `${st.name} (${st.checkIn} to ${st.checkOut}, ${formatMoney(st.costCash, st.currency)})`
+          )
+          .join('; ')}.`,
+        prefersAiSummary: false,
+      },
+      scopedStays.length > 0
+        ? `You had ${scopedStays.length} ${scopedStays.length === 1 ? 'stay' : 'stays'} (${totalNights} nights, ${formatMoney(totalCashHome, homeCurr)}) in ${scopeLabel}: ${scopedStays.map((s) => s.name).join(', ')}.`
+        : `No stays are logged for ${scopeLabel} yet.`
+    );
   }
 
-  // --- 5. MEMORIES ---
-  if (isMemoriesIntent) {
-    return {
-      kind: 'memories',
-      headline: `${scopedMemories.length} ${scopedMemories.length === 1 ? 'Memory' : 'Memories'} in ${scopeLabel}`,
-      subline:
-        scopedMemories.length > 0
-          ? `Showing saved stories and highlights for ${scopeLabel}.`
-          : 'No memories matched that query yet.',
-      metrics: [{ label: 'Memories', value: String(scopedMemories.length) }],
-      categoryBreakdown: [],
-      matchedExpenses: [],
-      matchedTrips: targetTrips.slice(0, 4),
-      matchedStays: [],
-      matchedFlights: [],
-      matchedMemories: scopedMemories.slice(0, 12).map((memory) => ({
-        memory,
-        tripTitle: tripTitleOf(memory.tripId),
-      })),
-      factSummaryForAi: `Scope: ${scopeLabel}. ${scopedMemories.length} memories: ${scopedMemories
-        .slice(0, 6)
-        .map((m) => `${m.title}${m.placeName ? ` at ${m.placeName}` : ''} (${m.capturedAt.slice(0, 10)})`)
-        .join('; ')}.`,
-      prefersAiSummary: false,
-    };
+  // --- 10. MEMORIES ---
+  if (plan.intent === 'memories') {
+    return finalize(
+      {
+        kind: 'memories',
+        headline: `${scopedMemories.length} ${scopedMemories.length === 1 ? 'Memory' : 'Memories'} in ${scopeLabel}`,
+        subline:
+          scopedMemories.length > 0
+            ? `Showing saved stories and highlights for ${scopeLabel}.`
+            : 'No memories matched that query yet.',
+        metrics: [{ label: 'Memories', value: String(scopedMemories.length) }],
+        categoryBreakdown: [],
+        matchedExpenses: [],
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: [],
+        matchedFlights: [],
+        matchedMemories: scopedMemories.slice(0, 12).map((memory) => ({
+          memory,
+          tripTitle: tripTitleOf(memory.tripId),
+        })),
+        factSummaryForAi: `Scope: ${scopeLabel}. ${scopedMemories.length} memories: ${scopedMemories
+          .slice(0, 6)
+          .map(
+            (m) =>
+              `${m.title}${m.placeName ? ` at ${m.placeName}` : ''} (${m.capturedAt.slice(0, 10)})`
+          )
+          .join('; ')}.`,
+        prefersAiSummary: false,
+      },
+      scopedMemories.length > 0
+        ? `Found ${scopedMemories.length} saved ${scopedMemories.length === 1 ? 'memory' : 'memories'} for ${scopeLabel}.`
+        : `No memories saved for ${scopeLabel} yet.`
+    );
   }
 
-  // --- 6. SUPERLATIVE ("biggest expense", "most expensive stay", "top spending category") ---
-  if (isSuperlative) {
-    if (categories.includes('lodging') && pricedScopedStays.length > 0) {
-      const sortedStays = [...pricedScopedStays].sort((a, b) => {
+  // --- 11. SUPERLATIVE ("biggest expense", "most expensive stay", "top spending category") ---
+  if (plan.intent === 'superlative') {
+    const isCheapest = plan.direction === 'lowest';
+    if (includeCats.includes('lodging') && filteredStays.length > 0) {
+      const sortedStays = [...filteredStays].sort((a, b) => {
         const diff = stayHome(b) - stayHome(a);
         return isCheapest ? -diff : diff;
       });
       const top = sortedStays[0];
       const topCost = stayHome(top);
-      return {
-        kind: 'superlative',
-        headline: `${top.name} — ${formatMoney(topCost, homeCurr)}`,
-        subline: `${isCheapest ? 'Lowest-cost' : 'Most expensive'} stay in ${scopeLabel} (${top.nights} ${top.nights === 1 ? 'night' : 'nights'}, ${top.checkIn})`,
-        metrics: [
-          { label: 'Stay Cost', value: formatMoney(topCost, homeCurr) },
-          { label: 'Nights', value: String(top.nights) },
-        ],
-        categoryBreakdown: [],
-        matchedExpenses: [],
-        matchedTrips: targetTrips.slice(0, 3),
-        matchedStays: sortedStays.slice(0, 5).map((stay) => ({
-          stay,
-          tripTitle: tripTitleOf(stay.tripId),
-          homeCost: stayHome(stay),
-        })),
-        matchedFlights: [],
-        matchedMemories: [],
-        factSummaryForAi: `${isCheapest ? 'Lowest-cost' : 'Most expensive'} stay in ${scopeLabel}: ${top.name} (${formatMoney(topCost, homeCurr)}, ${top.nights} nights, ${top.checkIn}).`,
-        prefersAiSummary: false,
-      };
+      return finalize(
+        {
+          kind: 'superlative',
+          headline: `${top.name} — ${formatMoney(topCost, homeCurr)}`,
+          subline: `${isCheapest ? 'Lowest-cost' : 'Most expensive'} stay in ${scopeLabel} (${top.nights} ${top.nights === 1 ? 'night' : 'nights'}, ${top.checkIn})`,
+          metrics: [
+            { label: 'Stay Cost', value: formatMoney(topCost, homeCurr) },
+            { label: 'Nights', value: String(top.nights) },
+          ],
+          categoryBreakdown: [],
+          matchedExpenses: [],
+          matchedTrips: targetTrips.slice(0, 3),
+          matchedStays: sortedStays.slice(0, 5).map((stay) => ({
+            stay,
+            tripTitle: tripTitleOf(stay.tripId),
+            homeCost: stayHome(stay),
+          })),
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: `${isCheapest ? 'Lowest-cost' : 'Most expensive'} stay in ${scopeLabel}: ${top.name} (${formatMoney(topCost, homeCurr)}, ${top.nights} nights, ${top.checkIn}).`,
+          prefersAiSummary: false,
+        },
+        `Your ${isCheapest ? 'lowest-cost' : 'most expensive'} stay in ${scopeLabel} was ${top.name} at ${formatMoney(topCost, homeCurr)}.`
+      );
     }
 
-    const includeStays = categories.length === 0 || categories.includes('lodging');
-    const includeTransports = categories.length === 0 || categories.includes('transit');
-    const catFiltered =
-      categories.length > 0
-        ? scopedExpenses.filter((e) => categories.includes(e.category))
-        : scopedExpenses;
-    const catStays = includeStays ? pricedScopedStays : [];
-    const catTransports = includeTransports ? pricedScopedTransports : [];
-    const sorted = [...catFiltered].sort((a, b) => {
+    const sorted = [...filteredExpenses].sort((a, b) => {
       const diff = expHome(b) - expHome(a);
       return isCheapest ? -diff : diff;
     });
-    const sortedStays = [...catStays].sort((a, b) => {
+    const sortedStays = [...filteredStays].sort((a, b) => {
       const diff = stayHome(b) - stayHome(a);
       return isCheapest ? -diff : diff;
     });
-    const breakdown = buildBreakdown(catFiltered, catStays, catTransports);
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
 
     if (/\bcategory\b/.test(queryNorm) && breakdown.length > 0) {
       const topCat = isCheapest ? breakdown[breakdown.length - 1] : breakdown[0];
-      return {
-        kind: 'superlative',
-        headline: `${CATEGORY_LABELS[topCat.category]} — ${formatMoney(topCat.amountHome, homeCurr)}`,
-        subline: `${isCheapest ? 'Smallest' : 'Top'} spending category in ${scopeLabel} (${topCat.count} ${topCat.count === 1 ? 'item' : 'items'})`,
-        metrics: [
-          { label: CATEGORY_LABELS[topCat.category], value: formatMoney(topCat.amountHome, homeCurr) },
-          { label: 'Items', value: String(topCat.count) },
-        ],
-        categoryBreakdown: breakdown,
-        matchedExpenses: sorted.slice(0, 5).map((e) => ({
-          expense: e,
-          tripTitle: tripTitleOf(e.tripId),
-          homeValue: expHome(e),
-        })),
-        matchedTrips: targetTrips.slice(0, 3),
-        matchedStays: sortedStays.slice(0, 5).map((stay) => ({
-          stay,
-          tripTitle: tripTitleOf(stay.tripId),
-          homeCost: stayHome(stay),
-        })),
-        matchedFlights: [],
-        matchedMemories: [],
-        factSummaryForAi: `${isCheapest ? 'Smallest' : 'Top'} spending category in ${scopeLabel}: ${CATEGORY_LABELS[topCat.category]} with ${formatMoney(topCat.amountHome, homeCurr)} across ${topCat.count} items.`,
-        prefersAiSummary: false,
-      };
+      return finalize(
+        {
+          kind: 'superlative',
+          headline: `${CATEGORY_LABELS[topCat.category]} — ${formatMoney(topCat.amountHome, homeCurr)}`,
+          subline: `${isCheapest ? 'Smallest' : 'Top'} spending category in ${scopeLabel} (${topCat.count} ${topCat.count === 1 ? 'item' : 'items'})`,
+          metrics: [
+            {
+              label: CATEGORY_LABELS[topCat.category],
+              value: formatMoney(topCat.amountHome, homeCurr),
+            },
+            { label: 'Items', value: String(topCat.count) },
+          ],
+          categoryBreakdown: breakdown,
+          matchedExpenses: sorted.slice(0, 5).map((e) => ({
+            expense: e,
+            tripTitle: tripTitleOf(e.tripId),
+            homeValue: expHome(e),
+          })),
+          matchedTrips: targetTrips.slice(0, 3),
+          matchedStays: sortedStays.slice(0, 5).map((stay) => ({
+            stay,
+            tripTitle: tripTitleOf(stay.tripId),
+            homeCost: stayHome(stay),
+          })),
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: `${isCheapest ? 'Smallest' : 'Top'} spending category in ${scopeLabel}: ${CATEGORY_LABELS[topCat.category]} with ${formatMoney(topCat.amountHome, homeCurr)} across ${topCat.count} items.`,
+          prefersAiSummary: false,
+        },
+        `${CATEGORY_LABELS[topCat.category]} was your ${isCheapest ? 'smallest' : 'top'} spending category in ${scopeLabel} at ${formatMoney(topCat.amountHome, homeCurr)}.`
+      );
     }
 
     type RankedSpendEntry = {
@@ -1092,19 +2156,19 @@ export function answerLedgerQuestion(
       category: ExpenseCategory;
     };
     const allRanked: RankedSpendEntry[] = [
-      ...catFiltered.map((e) => ({
+      ...filteredExpenses.map((e) => ({
         title: e.merchant,
         amountHome: expHome(e),
         date: e.expenseDate,
         category: e.category,
       })),
-      ...catStays.map((st) => ({
+      ...filteredStays.map((st) => ({
         title: st.name,
         amountHome: stayHome(st),
         date: st.checkIn,
         category: 'lodging' as ExpenseCategory,
       })),
-      ...catTransports.map((tr) => ({
+      ...filteredTransports.map((tr) => ({
         title: tr.title || `${tr.origin} → ${tr.destination}`,
         amountHome: transHome(tr),
         date: tr.startDate,
@@ -1117,73 +2181,45 @@ export function answerLedgerQuestion(
 
     if (allRanked.length > 0) {
       const top = allRanked[0];
-      return {
-        kind: 'superlative',
-        headline: `${top.title} — ${formatMoney(top.amountHome, homeCurr)}`,
-        subline: `${isCheapest ? 'Smallest' : 'Biggest'} expense in ${scopeLabel} · ${top.date} (${CATEGORY_LABELS[top.category]})`,
-        metrics: [
-          { label: isCheapest ? 'Lowest' : 'Highest', value: formatMoney(top.amountHome, homeCurr) },
-          { label: 'Category', value: CATEGORY_LABELS[top.category] },
-        ],
-        categoryBreakdown: breakdown,
-        matchedExpenses: sorted.slice(0, 6).map((e) => ({
-          expense: e,
-          tripTitle: tripTitleOf(e.tripId),
-          homeValue: expHome(e),
-        })),
-        matchedTrips: targetTrips.slice(0, 3),
-        matchedStays: sortedStays.slice(0, 5).map((stay) => ({
-          stay,
-          tripTitle: tripTitleOf(stay.tripId),
-          homeCost: stayHome(stay),
-        })),
-        matchedFlights: [],
-        matchedMemories: [],
-        factSummaryForAi: `${isCheapest ? 'Smallest' : 'Biggest'} expense in ${scopeLabel}: ${top.title} for ${formatMoney(top.amountHome, homeCurr)} on ${top.date} (${CATEGORY_LABELS[top.category]}).`,
-        prefersAiSummary: false,
-      };
+      return finalize(
+        {
+          kind: 'superlative',
+          headline: `${top.title} — ${formatMoney(top.amountHome, homeCurr)}`,
+          subline: `${isCheapest ? 'Smallest' : 'Biggest'} expense in ${scopeLabel} · ${top.date} (${CATEGORY_LABELS[top.category]})`,
+          metrics: [
+            {
+              label: isCheapest ? 'Lowest' : 'Highest',
+              value: formatMoney(top.amountHome, homeCurr),
+            },
+            { label: 'Category', value: CATEGORY_LABELS[top.category] },
+          ],
+          categoryBreakdown: breakdown,
+          matchedExpenses: sorted.slice(0, 6).map((e) => ({
+            expense: e,
+            tripTitle: tripTitleOf(e.tripId),
+            homeValue: expHome(e),
+          })),
+          matchedTrips: targetTrips.slice(0, 3),
+          matchedStays: sortedStays.slice(0, 5).map((stay) => ({
+            stay,
+            tripTitle: tripTitleOf(stay.tripId),
+            homeCost: stayHome(stay),
+          })),
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: `${isCheapest ? 'Smallest' : 'Biggest'} expense in ${scopeLabel}: ${top.title} for ${formatMoney(top.amountHome, homeCurr)} on ${top.date} (${CATEGORY_LABELS[top.category]}).`,
+          prefersAiSummary: false,
+        },
+        `Your ${isCheapest ? 'smallest' : 'biggest'} expense in ${scopeLabel} was ${top.title} for ${formatMoney(top.amountHome, homeCurr)} on ${top.date}.`
+      );
     }
   }
 
-  // --- 7. SPEND TOTAL BY TRIP / CATEGORY / YEAR ---
-  // Check if there are specific non-stopword search terms beyond trip name / category / year (e.g., "Saffron", "Ghee Phulka")
-  const matchedTripWords = new Set(
-    queryTrips.flatMap((t) =>
-      tokenize(`${t.title} ${t.destinationCity} ${t.destinationCountry}`)
-    )
-  );
-  const matchedCatWords = new Set(
-    categories.flatMap((c) => CATEGORY_ALIASES[c])
-  );
-  const residualTerms = tokenize(queryNorm).filter(
-    (w) =>
-      !STOP_WORDS.has(w) &&
-      !matchedTripWords.has(w) &&
-      !matchedCatWords.has(w) &&
-      w !== year
-  );
-
-  // If user asked a spend question with NO residual merchant/dish search term, return exact category/scope total
-  if ((isSpendIntent || categories.length > 0) && residualTerms.length === 0) {
-    const includeStays = categories.length === 0 || categories.includes('lodging');
-    const includeTransports = categories.length === 0 || categories.includes('transit');
-    const filtered =
-      categories.length > 0
-        ? scopedExpenses.filter((e) => categories.includes(e.category))
-        : scopedExpenses;
-    const filteredStays = includeStays ? pricedScopedStays : [];
-    const filteredTransports = includeTransports ? pricedScopedTransports : [];
-
-    const totalHome =
-      Math.round(
-        (filtered.reduce((s, e) => s + expHome(e), 0) +
-          filteredStays.reduce((s, st) => s + stayHome(st), 0) +
-          filteredTransports.reduce((s, tr) => s + transHome(tr), 0)) *
-          100
-      ) / 100;
-
+  // --- 12. SPEND TOTAL BY TRIP / CATEGORY / EXCLUSION / YEAR / MONTH ---
+  if (plan.intent === 'spend_total') {
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
     const byLocalCurr = new Map<string, number>();
-    for (const e of filtered) {
+    for (const e of filteredExpenses) {
       const c = (e.localCurrency || homeCurr).toUpperCase();
       byLocalCurr.set(c, (byLocalCurr.get(c) ?? 0) + e.localAmount);
     }
@@ -1199,21 +2235,27 @@ export function answerLedgerQuestion(
       formatMoney(amt, c)
     );
     const catLabel =
-      categories.length > 0
-        ? categories.map((c) => CATEGORY_LABELS[c]).join(' & ')
+      includeCats.length > 0
+        ? includeCats.map((c) => CATEGORY_LABELS[c]).join(' & ')
+        : excludeCats.length > 0
+        ? `Excl. ${excludeCats.map((c) => CATEGORY_LABELS[c]).join(', ')}`
         : 'All Categories';
-    const breakdown = buildBreakdown(filtered, filteredStays, filteredTransports);
-    const sorted = [...filtered].sort(
-      (a, b) =>
-        b.expenseDate.localeCompare(a.expenseDate) || expHome(b) - expHome(a)
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
+    const sorted = [...filteredExpenses].sort(
+      (a, b) => b.expenseDate.localeCompare(a.expenseDate) || expHome(b) - expHome(a)
     );
     const sortedStays = [...filteredStays].sort(
       (a, b) => b.checkIn.localeCompare(a.checkIn) || stayHome(b) - stayHome(a)
     );
 
     const countParts: string[] = [];
-    if (filtered.length > 0 || (filteredStays.length === 0 && filteredTransports.length === 0)) {
-      countParts.push(`${filtered.length} ${filtered.length === 1 ? 'bill' : 'bills'}`);
+    if (
+      filteredExpenses.length > 0 ||
+      (filteredStays.length === 0 && filteredTransports.length === 0)
+    ) {
+      countParts.push(
+        `${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'bill' : 'bills'}`
+      );
     }
     if (filteredStays.length > 0) {
       countParts.push(
@@ -1227,91 +2269,155 @@ export function answerLedgerQuestion(
     }
 
     const totalEntries =
-      filtered.length + filteredStays.length + filteredTransports.length;
+      filteredExpenses.length + filteredStays.length + filteredTransports.length;
 
     const stayFactText =
       sortedStays.length > 0
         ? ` Stays: ${sortedStays
             .slice(0, 5)
-            .map((st) => `${st.name} ${formatMoney(st.costCash, st.currency)} (${st.nights}n, ${st.checkIn})`)
+            .map(
+              (st) =>
+                `${st.name} ${formatMoney(st.costCash, st.currency)} (${st.nights}n, ${st.checkIn})`
+            )
             .join('; ')}.`
         : '';
     const transportFactText =
       filteredTransports.length > 0
         ? ` Ground transport: ${filteredTransports
             .slice(0, 4)
-            .map((tr) => `${tr.title || tr.destination} ${formatMoney(tr.costAmount ?? 0, tr.currency || homeCurr)}`)
+            .map(
+              (tr) =>
+                `${tr.title || tr.destination} ${formatMoney(tr.costAmount ?? 0, tr.currency || homeCurr)}`
+            )
             .join('; ')}.`
         : '';
     const billFactText =
       sorted.length > 0
         ? ` Top bills: ${sorted
             .slice(0, 5)
-            .map((e) => `${e.merchant} ${formatMoney(e.localAmount, e.localCurrency)} on ${e.expenseDate}`)
+            .map(
+              (e) =>
+                `${e.merchant} ${formatMoney(e.localAmount, e.localCurrency)} on ${e.expenseDate}`
+            )
             .join('; ')}.`
         : '';
 
-    return {
-      kind: 'spend_total',
-      headline: formatMoney(totalHome, homeCurr),
-      subline: `${catLabel} in ${scopeLabel} · ${countParts.join(' · ')}${localParts.length > 1 ? ` (${localParts.join(' + ')})` : ''}`,
-      metrics: [
-        { label: `Total (${homeCurr})`, value: formatMoney(totalHome, homeCurr) },
-        ...(filtered.length > 0
-          ? [{ label: 'Bills', value: String(filtered.length) }]
-          : []),
-        ...(filteredStays.length > 0
-          ? [{ label: filteredStays.length === 1 ? 'Stay' : 'Stays', value: String(filteredStays.length) }]
-          : []),
-        ...(filteredTransports.length > 0
-          ? [{ label: 'Transit', value: String(filteredTransports.length) }]
-          : []),
-        ...(totalEntries > 0 && filteredStays.length === 0 && filteredTransports.length === 0
-          ? [
-              {
-                label: 'Avg / Bill',
-                value: formatMoney(totalHome / totalEntries, homeCurr),
-              },
-            ]
-          : []),
-      ],
-      categoryBreakdown: breakdown,
-      matchedExpenses: sorted.slice(0, 15).map((e) => ({
-        expense: e,
-        tripTitle: tripTitleOf(e.tripId),
-        homeValue: expHome(e),
-      })),
-      matchedTrips: targetTrips.slice(0, 4),
-      matchedStays: sortedStays.slice(0, 10).map((stay) => ({
-        stay,
-        tripTitle: tripTitleOf(stay.tripId),
-        homeCost: stayHome(stay),
-      })),
-      matchedFlights: [],
-      matchedMemories: [],
-      factSummaryForAi: `Scope: ${scopeLabel}, Category: ${catLabel}. Exact total: ${formatMoney(totalHome, homeCurr)} across ${countParts.join(', ')}${localParts.length > 0 ? ` (${localParts.join(', ')})` : ''}.${stayFactText}${transportFactText}${billFactText}`,
-      prefersAiSummary: false,
-    };
+    return finalize(
+      {
+        kind: 'spend_total',
+        headline: formatMoney(totalHome, homeCurr),
+        subline: `${catLabel} in ${scopeLabel} · ${countParts.join(' · ')}${localParts.length > 1 ? ` (${localParts.join(' + ')})` : ''}`,
+        metrics: [
+          { label: `Total (${homeCurr})`, value: formatMoney(totalHome, homeCurr) },
+          ...(filteredExpenses.length > 0
+            ? [{ label: 'Bills', value: String(filteredExpenses.length) }]
+            : []),
+          ...(filteredStays.length > 0
+            ? [
+                {
+                  label: filteredStays.length === 1 ? 'Stay' : 'Stays',
+                  value: String(filteredStays.length),
+                },
+              ]
+            : []),
+          ...(filteredTransports.length > 0
+            ? [{ label: 'Transit', value: String(filteredTransports.length) }]
+            : []),
+          ...(totalEntries > 0 &&
+          filteredStays.length === 0 &&
+          filteredTransports.length === 0
+            ? [
+                {
+                  label: 'Avg / Bill',
+                  value: formatMoney(totalHome / totalEntries, homeCurr),
+                },
+              ]
+            : []),
+        ],
+        categoryBreakdown: breakdown,
+        matchedExpenses: sorted.slice(0, 15).map((e) => ({
+          expense: e,
+          tripTitle: tripTitleOf(e.tripId),
+          homeValue: expHome(e),
+        })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: sortedStays.slice(0, 10).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: `Scope: ${scopeLabel}, Filter: ${catLabel}. Exact total: ${formatMoney(totalHome, homeCurr)} across ${countParts.join(', ')}${localParts.length > 0 ? ` (${localParts.join(', ')})` : ''}.${stayFactText}${transportFactText}${billFactText}`,
+        prefersAiSummary: false,
+      },
+      `You spent ${formatMoney(totalHome, homeCurr)} (${catLabel}) in ${scopeLabel} across ${countParts.join(', ')}.`
+    );
   }
 
-  // --- 8. DEEP RECEIPT LINE-ITEM & CROSS-LEDGER SEARCH ---
-  // Searches merchant, notes, AND full receiptRawText across every bill, plus stays/flights/memories/trips!
-  const searchNeedle = residualTerms.length > 0 ? residualTerms.join(' ') : queryNorm;
-  const searchWords = residualTerms.length > 0 ? residualTerms : tokenize(queryNorm);
+  // --- 13. OPEN-ENDED TRIP Q&A (Full Trip Dossier for Gemini Nano!) ---
+  if (plan.intent === 'open_qa') {
+    const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+    const breakdown = buildBreakdown(filteredExpenses, filteredStays, filteredTransports);
+    return finalize(
+      {
+        kind: 'open_qa',
+        headline: `${scopeLabel} Insights`,
+        subline: `${formatMoney(totalHome, homeCurr)} spent · ${scopedStays.length} ${scopedStays.length === 1 ? 'stay' : 'stays'} · ${scopedExpenses.length} ${scopedExpenses.length === 1 ? 'bill' : 'bills'}${scopedMemories.length > 0 ? ` · ${scopedMemories.length} ${scopedMemories.length === 1 ? 'memory' : 'memories'}` : ''}`,
+        metrics: [
+          { label: 'Total Spend', value: formatMoney(totalHome, homeCurr) },
+          ...(scopedStays.length > 0
+            ? [{ label: 'Stays', value: String(scopedStays.length) }]
+            : []),
+          ...(scopedFlights.length > 0
+            ? [{ label: 'Flights', value: String(scopedFlights.length) }]
+            : []),
+        ],
+        categoryBreakdown: breakdown,
+        matchedExpenses: [...filteredExpenses]
+          .sort((a, b) => expHome(b) - expHome(a))
+          .slice(0, 5)
+          .map((e) => ({
+            expense: e,
+            tripTitle: tripTitleOf(e.tripId),
+            homeValue: expHome(e),
+          })),
+        matchedTrips: targetTrips.slice(0, 4),
+        matchedStays: scopedStays.slice(0, 4).map((stay) => ({
+          stay,
+          tripTitle: tripTitleOf(stay.tripId),
+          homeCost: stayHome(stay),
+        })),
+        matchedFlights: scopedFlights.slice(0, 4).map((flight) => ({
+          flight,
+          tripTitle: tripTitleOf(flight.tripId),
+        })),
+        matchedMemories: scopedMemories.slice(0, 4).map((memory) => ({
+          memory,
+          tripTitle: tripTitleOf(memory.tripId),
+        })),
+        factSummaryForAi: dossier,
+        tripDossier: dossier,
+        prefersAiSummary: true,
+      },
+      `Here is the full snapshot of ${scopeLabel} (${formatMoney(totalHome, homeCurr)} spent across ${scopedExpenses.length} bills and ${scopedStays.length} stays).`,
+      'open_qa'
+    );
+  }
+
+  // --- 14. DEEP RECEIPT LINE-ITEM & CROSS-LEDGER SEARCH ---
+  const searchNeedle = (plan.searchText || queryNorm).trim();
+  const searchWords = tokenize(searchNeedle).filter((w) => !STOP_WORDS.has(w));
+  const effectiveWords = searchWords.length > 0 ? searchWords : tokenize(searchNeedle);
 
   const matchesAllWords = (haystack: string): boolean => {
     const low = normalize(haystack);
-    if (low.includes(searchNeedle)) return true;
-    return searchWords.length > 0 && searchWords.every((w) => low.includes(w));
+    if (searchNeedle && low.includes(searchNeedle)) return true;
+    return effectiveWords.length > 0 && effectiveWords.every((w) => low.includes(w));
   };
 
-  const expenseBase =
-    categories.length > 0
-      ? scopedExpenses.filter((e) => categories.includes(e.category))
-      : scopedExpenses;
-
   const matchedExpHits: MatchedExpenseHit[] = [];
-  for (const e of expenseBase) {
+  for (const e of filteredExpenses) {
     const combined = `${e.merchant} ${e.notes || ''} ${e.receiptRawText || ''} ${tripTitleOf(e.tripId)}`;
     if (matchesAllWords(combined)) {
       const ocrSnippet =
@@ -1329,7 +2435,9 @@ export function answerLedgerQuestion(
 
   const matchedStays = scopedStays
     .filter((st) =>
-      matchesAllWords(`${st.name} ${st.address || ''} ${st.confirmationCode || ''} ${st.notes || ''}`)
+      matchesAllWords(
+        `${st.name} ${st.address || ''} ${st.confirmationCode || ''} ${st.notes || ''}`
+      )
     )
     .map((stay) => ({
       stay,
@@ -1357,11 +2465,12 @@ export function answerLedgerQuestion(
       tripTitle: tripTitleOf(memory.tripId),
     }));
 
-  const matchedTrips = queryTrips.length > 0
-    ? queryTrips
-    : poolTrips.filter((t) =>
-        matchesAllWords(`${t.title} ${t.destinationCity} ${t.destinationCountry}`)
-      );
+  const matchedTrips =
+    resolvedTrips.length > 0
+      ? resolvedTrips
+      : dataset.trips.filter((t) =>
+          matchesAllWords(`${t.title} ${t.destinationCity} ${t.destinationCountry}`)
+        );
 
   const totalHits =
     matchedExpHits.length +
@@ -1369,24 +2478,66 @@ export function answerLedgerQuestion(
     matchedFlights.length +
     matchedMemories.length;
 
-  const matchedExpSumHome = matchedExpHits.reduce((s, h) => s + h.homeValue, 0);
+  const matchedExpSumHome =
+    Math.round(matchedExpHits.reduce((s, h) => s + h.homeValue, 0) * 100) / 100;
 
   if (totalHits === 0 && matchedTrips.length === 0) {
-    return {
-      kind: 'empty',
-      headline: `No matches found for "${query}"`,
-      subline:
-        'Try searching a restaurant, hotel, city, category (like "food" or "fuel"), or a dish printed on a scanned bill.',
-      metrics: [],
-      categoryBreakdown: [],
-      matchedExpenses: [],
-      matchedTrips: [],
-      matchedStays: [],
-      matchedFlights: [],
-      matchedMemories: [],
-      factSummaryForAi: '',
-      prefersAiSummary: false,
-    };
+    // Graceful open-QA handoff when user asked a full natural question over existing trips
+    if (query.split(/\s+/).length >= 4 && targetTrips.length > 0) {
+      const totalHome = computeTotalHome(filteredExpenses, filteredStays, filteredTransports);
+      return finalize(
+        {
+          kind: 'open_qa',
+          headline: `${scopeLabel} Overview`,
+          subline: `Answering from your ${scopeLabel} data (${formatMoney(totalHome, homeCurr)} total spend)`,
+          metrics: [
+            { label: 'Total Spend', value: formatMoney(totalHome, homeCurr) },
+            { label: 'Bills', value: String(scopedExpenses.length) },
+            ...(scopedStays.length > 0
+              ? [{ label: 'Stays', value: String(scopedStays.length) }]
+              : []),
+          ],
+          categoryBreakdown: buildBreakdown(
+            filteredExpenses,
+            filteredStays,
+            filteredTransports
+          ),
+          matchedExpenses: [],
+          matchedTrips: targetTrips.slice(0, 4),
+          matchedStays: scopedStays.slice(0, 4).map((stay) => ({
+            stay,
+            tripTitle: tripTitleOf(stay.tripId),
+            homeCost: stayHome(stay),
+          })),
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: dossier,
+          tripDossier: dossier,
+          prefersAiSummary: true,
+        },
+        `I couldn't find an exact keyword match for "${query}", so here's your ${scopeLabel} overview instead.`,
+        'open_qa'
+      );
+    }
+
+    return finalize(
+      {
+        kind: 'empty',
+        headline: `No matches found for "${query}"`,
+        subline:
+          'Try asking about a trip, hotel, category (like "food" or "fuel"), budget, or a dish printed on a scanned receipt.',
+        metrics: [],
+        categoryBreakdown: [],
+        matchedExpenses: [],
+        matchedTrips: [],
+        matchedStays: [],
+        matchedFlights: [],
+        matchedMemories: [],
+        factSummaryForAi: '',
+        prefersAiSummary: false,
+      },
+      `I couldn't find any receipts, stays, or notes matching "${query}".`
+    );
   }
 
   const headline =
@@ -1395,10 +2546,16 @@ export function answerLedgerQuestion(
       : `${totalHits || matchedTrips.length} ${totalHits === 1 ? 'match' : 'matches'} for "${query}"`;
 
   const subParts: string[] = [];
-  if (matchedExpHits.length > 0) subParts.push(`${matchedExpHits.length} receipt${matchedExpHits.length === 1 ? '' : 's'}`);
-  if (matchedStays.length > 0) subParts.push(`${matchedStays.length} stay${matchedStays.length === 1 ? '' : 's'}`);
-  if (matchedFlights.length > 0) subParts.push(`${matchedFlights.length} flight${matchedFlights.length === 1 ? '' : 's'}`);
-  if (matchedMemories.length > 0) subParts.push(`${matchedMemories.length} memor${matchedMemories.length === 1 ? 'y' : 'ies'}`);
+  if (matchedExpHits.length > 0)
+    subParts.push(`${matchedExpHits.length} receipt${matchedExpHits.length === 1 ? '' : 's'}`);
+  if (matchedStays.length > 0)
+    subParts.push(`${matchedStays.length} stay${matchedStays.length === 1 ? '' : 's'}`);
+  if (matchedFlights.length > 0)
+    subParts.push(`${matchedFlights.length} flight${matchedFlights.length === 1 ? '' : 's'}`);
+  if (matchedMemories.length > 0)
+    subParts.push(
+      `${matchedMemories.length} memor${matchedMemories.length === 1 ? 'y' : 'ies'}`
+    );
 
   const factSummaryForAi = [
     `Search query "${query}" in ${scopeLabel}: ${subParts.join(', ') || `${matchedTrips.length} trips`}.`,
@@ -1411,31 +2568,75 @@ export function answerLedgerQuestion(
           )
           .join('; ')}.`
       : '',
+    matchedStays.length > 0
+      ? `Matching stays: ${matchedStays.map((s) => `${s.stay.name} (${formatMoney(s.homeCost, homeCurr)})`).join(', ')}.`
+      : '',
   ]
     .filter(Boolean)
     .join('\n');
 
-  return {
-    kind: 'receipt_search',
-    headline,
-    subline: subParts.length > 0 ? `${scopeLabel} · Found ${subParts.join(', ')}` : scopeLabel,
-    metrics: [
-      ...(matchedExpHits.length > 0
-        ? [
-            { label: 'Matched Spend', value: formatMoney(matchedExpSumHome, homeCurr) },
-            { label: 'Bills', value: String(matchedExpHits.length) },
-          ]
-        : []),
-      ...(matchedStays.length > 0 ? [{ label: 'Stays', value: String(matchedStays.length) }] : []),
-      ...(matchedMemories.length > 0 ? [{ label: 'Memories', value: String(matchedMemories.length) }] : []),
-    ],
-    categoryBreakdown: buildBreakdown(matchedExpHits.map((h) => h.expense)),
-    matchedExpenses: matchedExpHits.slice(0, 15),
-    matchedTrips: matchedTrips.slice(0, 5),
-    matchedStays: matchedStays.slice(0, 8),
-    matchedFlights: matchedFlights.slice(0, 8),
-    matchedMemories: matchedMemories.slice(0, 8),
-    factSummaryForAi,
-    prefersAiSummary: false,
-  };
+  return finalize(
+    {
+      kind: 'receipt_search',
+      headline,
+      subline: subParts.length > 0 ? `${scopeLabel} · Found ${subParts.join(', ')}` : scopeLabel,
+      metrics: [
+        ...(matchedExpHits.length > 0
+          ? [
+              { label: 'Matched Spend', value: formatMoney(matchedExpSumHome, homeCurr) },
+              { label: 'Bills', value: String(matchedExpHits.length) },
+            ]
+          : []),
+        ...(matchedStays.length > 0 ? [{ label: 'Stays', value: String(matchedStays.length) }] : []),
+        ...(matchedMemories.length > 0
+          ? [{ label: 'Memories', value: String(matchedMemories.length) }]
+          : []),
+      ],
+      categoryBreakdown: buildBreakdown(matchedExpHits.map((h) => h.expense)),
+      matchedExpenses: matchedExpHits.slice(0, 15),
+      matchedTrips: matchedTrips.slice(0, 5),
+      matchedStays: matchedStays.slice(0, 8),
+      matchedFlights: matchedFlights.slice(0, 8),
+      matchedMemories: matchedMemories.slice(0, 8),
+      factSummaryForAi,
+      prefersAiSummary: false,
+    },
+    matchedExpHits.length > 0
+      ? `Found ${matchedExpHits.length} ${matchedExpHits.length === 1 ? 'bill' : 'bills'} matching "${searchNeedle}" totaling ${formatMoney(matchedExpSumHome, homeCurr)}.`
+      : `Found ${subParts.join(', ') || `${matchedTrips.length} matching trips`} for "${query}".`
+  );
+}
+
+/**
+ * Single-turn backwards-compatible entry point over Wanderer's Ledger data.
+ */
+export function answerLedgerQuestion(
+  rawQuery: string,
+  dataset: LedgerQueryDataset,
+  scopedTripId?: string
+): LedgerAnswer {
+  if (!normalize(rawQuery)) {
+    return {
+      kind: 'empty',
+      headline: 'Ask anything about your trips & receipts',
+      subline:
+        'Try a starter question below or search for any restaurant, hotel, or dish on a bill.',
+      metrics: [],
+      categoryBreakdown: [],
+      matchedExpenses: [],
+      matchedTrips: [],
+      matchedStays: [],
+      matchedFlights: [],
+      matchedMemories: [],
+      factSummaryForAi: '',
+      prefersAiSummary: false,
+    };
+  }
+  const plan = parseDeterministicQueryPlan(
+    rawQuery,
+    dataset,
+    EMPTY_CONVERSATION_CONTEXT,
+    scopedTripId
+  );
+  return executeLedgerQueryPlan(plan, dataset, rawQuery).answer;
 }

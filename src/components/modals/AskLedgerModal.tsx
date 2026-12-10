@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -16,15 +16,22 @@ import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import {
-  answerLedgerQuestion,
+  EMPTY_CONVERSATION_CONTEXT,
+  LedgerConversationContext,
+  RecentChatTurn,
+} from '../../services/ledgerChatTypes';
+import {
   buildSuggestedQuestions,
+  executeLedgerQueryPlan,
   LedgerAnswer,
   LedgerQueryDataset,
+  parseDeterministicQueryPlan,
 } from '../../services/ledgerQueryEngine';
 import {
+  generateConversationalReplyWithOnDeviceAi,
   getOnDeviceAiStatus,
   LocalAiAvailability,
-  summarizeLedgerFactsWithOnDeviceAi,
+  planLedgerQueryWithOnDeviceAi,
 } from '../../services/localAiService';
 import {
   formatMoney,
@@ -48,6 +55,29 @@ interface Props {
   /** Optional callback to jump straight into a matched trip. */
   onOpenTrip?: (tripId: string) => void;
 }
+
+interface ChatMessageItem {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: number;
+  answer?: LedgerAnswer;
+  deterministicReply?: string;
+  aiReply?: string | null;
+  aiReplyLoading?: boolean;
+  planning?: boolean;
+  resolvedBy?: 'nano_nlu' | 'deterministic';
+  followUpChips?: string[];
+  appliedFilterTags?: string[];
+}
+
+interface SessionBucket {
+  messages: ChatMessageItem[];
+  context: LedgerConversationContext;
+}
+
+// In-memory session store: keeps chat alive while the app stays open, resets on cold restart.
+const sessionChatStore = new Map<string, SessionBucket>();
 
 export const AskLedgerModal: React.FC<Props> = ({
   visible,
@@ -78,49 +108,28 @@ export const AskLedgerModal: React.FC<Props> = ({
   const homeCurrency = (profile?.homeCurrency || 'USD').toUpperCase();
   const distanceUnit: DistanceUnit = profile?.distanceUnit ?? 'km';
 
-  const [queryText, setQueryText] = useState(initialQuery);
-  const [submittedQuery, setSubmittedQuery] = useState(initialQuery);
   const [scopeToTrip, setScopeToTrip] = useState(Boolean(scopedTripId));
+  const sessionKey = scopeToTrip && scopedTripId ? scopedTripId : 'global';
+
+  const [inputText, setInputText] = useState('');
+  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [convContext, setConvContext] = useState<LedgerConversationContext>(
+    EMPTY_CONVERSATION_CONTEXT
+  );
   const [aiStatus, setAiStatus] = useState<LocalAiAvailability>('unavailable');
-  const [aiNarrative, setAiNarrative] = useState<string | null>(null);
-  const [aiGenerating, setAiGenerating] = useState(false);
+  const [autoNarrate, setAutoNarrate] = useState(true);
+  const [expandedBillsByMsg, setExpandedBillsByMsg] = useState<Record<string, boolean>>({});
   const [lightboxItem, setLightboxItem] = useState<ReceiptLightboxItem | null>(null);
 
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const aiReqIdRef = useRef(0);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const activeReqIdRef = useRef(0);
+  const consumedInitialRef = useRef<string>('');
 
   const scopedTrip = useMemo(
     () => (scopedTripId ? trips.find((t) => t.id === scopedTripId) : undefined),
     [scopedTripId, trips]
   );
-
-  // Sync modal open state & probe Gemini Nano status cleanly
-  useEffect(() => {
-    if (!visible) return;
-    setScopeToTrip(Boolean(scopedTripId));
-    setQueryText(initialQuery);
-    setSubmittedQuery(initialQuery);
-    setAiNarrative(null);
-    setAiGenerating(false);
-
-    let cancelled = false;
-    getOnDeviceAiStatus()
-      .then((status) => {
-        if (!cancelled) setAiStatus(status);
-      })
-      .catch(() => {});
-
-    if (!initialQuery) {
-      const t = setTimeout(() => inputRef.current?.focus(), 220);
-      return () => {
-        cancelled = true;
-        clearTimeout(t);
-      };
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [visible, initialQuery, scopedTripId]);
 
   const dataset: LedgerQueryDataset = useMemo(
     () => ({
@@ -151,65 +160,308 @@ export const AskLedgerModal: React.FC<Props> = ({
     ]
   );
 
-  const activeScopeId = scopeToTrip && scopedTrip ? scopedTrip.id : undefined;
-
   const suggestions = useMemo(
-    () => buildSuggestedQuestions(dataset, activeScopeId),
-    [dataset, activeScopeId]
+    () => buildSuggestedQuestions(dataset, scopeToTrip ? scopedTripId : undefined),
+    [dataset, scopeToTrip, scopedTripId]
   );
 
-  const answer: LedgerAnswer | null = useMemo(() => {
-    const clean = submittedQuery.trim();
-    if (!clean) return null;
-    return answerLedgerQuestion(clean, dataset, activeScopeId);
-  }, [submittedQuery, dataset, activeScopeId]);
+  const scrollToBottom = useCallback(() => {
+    setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, 80);
+  }, []);
 
-  const runGeminiNarrative = async (q: string, facts: string) => {
-    if (!facts.trim() || aiStatus !== 'available') return;
-    const reqId = ++aiReqIdRef.current;
-    setAiGenerating(true);
-    setAiNarrative(null);
-    try {
-      const text = await summarizeLedgerFactsWithOnDeviceAi(q, facts);
-      if (aiReqIdRef.current === reqId) {
-        setAiNarrative(text);
-      }
-    } finally {
-      if (aiReqIdRef.current === reqId) {
-        setAiGenerating(false);
-      }
+  // Load session bucket whenever modal opens or scope switches
+  useEffect(() => {
+    if (!visible) return;
+    const saved = sessionChatStore.get(sessionKey);
+    if (saved) {
+      setMessages(saved.messages);
+      setConvContext(saved.context);
+    } else {
+      setMessages([]);
+      setConvContext(EMPTY_CONVERSATION_CONTEXT);
     }
+  }, [visible, sessionKey]);
+
+  // Persist session bucket in memory on change
+  useEffect(() => {
+    if (!visible) return;
+    sessionChatStore.set(sessionKey, { messages, context: convContext });
+  }, [visible, sessionKey, messages, convContext]);
+
+  // Probe Gemini Nano readiness when modal opens
+  useEffect(() => {
+    if (!visible) {
+      consumedInitialRef.current = '';
+      return;
+    }
+    setScopeToTrip(Boolean(scopedTripId));
+    let cancelled = false;
+    getOnDeviceAiStatus()
+      .then((status) => {
+        if (!cancelled) setAiStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, scopedTripId]);
+
+  const sendMessage = useCallback(
+    async (
+      rawText: string,
+      opts?: { fromChip?: boolean; forceScopeTripId?: string }
+    ) => {
+      const clean = rawText.trim();
+      if (!clean) return;
+
+      Haptics.selectionAsync().catch(() => {});
+      setInputText('');
+
+      const reqId = ++activeReqIdRef.current;
+      const effectiveScopedTripId =
+        opts?.forceScopeTripId !== undefined
+          ? opts.forceScopeTripId || undefined
+          : scopeToTrip
+          ? scopedTripId
+          : undefined;
+
+      const userMsgId = `u_${Date.now()}_${reqId}`;
+      const assistantMsgId = `a_${Date.now()}_${reqId}`;
+
+      const recentTurns: RecentChatTurn[] = messages.slice(-4).map((m) => ({
+        role: m.role,
+        text:
+          m.role === 'user'
+            ? m.text
+            : m.aiReply || m.deterministicReply || m.answer?.headline || m.text,
+      }));
+
+      const useNanoNlu =
+        aiStatus === 'available' && autoNarrate && !opts?.fromChip;
+
+      // 0 ms: show user bubble + assistant placeholder immediately
+      const userBubble: ChatMessageItem = {
+        id: userMsgId,
+        role: 'user',
+        text: clean,
+        timestamp: Date.now(),
+      };
+
+      if (!useNanoNlu) {
+        const plan = parseDeterministicQueryPlan(
+          clean,
+          dataset,
+          convContext,
+          effectiveScopedTripId
+        );
+        const exec = executeLedgerQueryPlan(plan, dataset, clean);
+        setConvContext(exec.nextContext);
+
+        const shouldAutoNarrate =
+          aiStatus === 'available' &&
+          autoNarrate &&
+          exec.answer.kind !== 'empty';
+
+        const assistantBubble: ChatMessageItem = {
+          id: assistantMsgId,
+          role: 'assistant',
+          text: exec.deterministicReply,
+          timestamp: Date.now(),
+          answer: exec.answer,
+          deterministicReply: exec.deterministicReply,
+          aiReply: null,
+          aiReplyLoading: shouldAutoNarrate,
+          planning: false,
+          resolvedBy: 'deterministic',
+          followUpChips: exec.followUpChips,
+          appliedFilterTags: exec.appliedFilterTags,
+        };
+
+        setMessages((prev) => [...prev, userBubble, assistantBubble]);
+        scrollToBottom();
+
+        if (shouldAutoNarrate) {
+          const reply = await generateConversationalReplyWithOnDeviceAi(
+            clean,
+            exec.answer,
+            recentTurns
+          );
+          if (activeReqIdRef.current !== reqId) return;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, aiReply: reply, aiReplyLoading: false }
+                : m
+            )
+          );
+          scrollToBottom();
+        }
+        return;
+      }
+
+      // Freeform + Gemini Nano Ready: Stage 1 (Nano NLU) -> Stage 2 (Exact Math) -> Stage 3 (Nano Reply)
+      const placeholderBubble: ChatMessageItem = {
+        id: assistantMsgId,
+        role: 'assistant',
+        text: '',
+        timestamp: Date.now(),
+        planning: true,
+        aiReplyLoading: true,
+      };
+      setMessages((prev) => [...prev, userBubble, placeholderBubble]);
+      scrollToBottom();
+
+      // Stage 1: Gemini Nano NLU with deterministic fallback
+      let nanoPlan = null;
+      try {
+        nanoPlan = await planLedgerQueryWithOnDeviceAi(
+          clean,
+          dataset,
+          convContext,
+          recentTurns,
+          effectiveScopedTripId
+        );
+      } catch {
+        nanoPlan = null;
+      }
+      if (activeReqIdRef.current !== reqId) return;
+
+      const deterministicPlan = parseDeterministicQueryPlan(
+        clean,
+        dataset,
+        convContext,
+        effectiveScopedTripId
+      );
+
+      // Prefer Nano's plan for rich phrasing/open_qa, while ensuring explicit deterministic
+      // exclusions/thresholds/trip matches aren't accidentally dropped.
+      const finalPlan = nanoPlan
+        ? {
+            ...nanoPlan,
+            tripIds:
+              nanoPlan.tripIds.length > 0
+                ? nanoPlan.tripIds
+                : deterministicPlan.tripIds,
+            excludeCategories:
+              nanoPlan.excludeCategories.length > 0
+                ? nanoPlan.excludeCategories
+                : deterministicPlan.excludeCategories,
+            minAmountHome:
+              nanoPlan.minAmountHome ?? deterministicPlan.minAmountHome,
+            maxAmountHome:
+              nanoPlan.maxAmountHome ?? deterministicPlan.maxAmountHome,
+          }
+        : deterministicPlan;
+
+      // Stage 2: Deterministic exact execution (< 5 ms)
+      const exec = executeLedgerQueryPlan(finalPlan, dataset, clean);
+      setConvContext(exec.nextContext);
+
+      const willNarrate = exec.answer.kind !== 'empty';
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantMsgId
+            ? {
+                ...m,
+                text: exec.deterministicReply,
+                answer: exec.answer,
+                deterministicReply: exec.deterministicReply,
+                planning: false,
+                aiReplyLoading: willNarrate,
+                resolvedBy: nanoPlan ? 'nano_nlu' : 'deterministic',
+                followUpChips: exec.followUpChips,
+                appliedFilterTags: exec.appliedFilterTags,
+              }
+            : m
+        )
+      );
+      scrollToBottom();
+
+      // Stage 3: Auto-narrate grounded conversational reply
+      if (willNarrate) {
+        const reply = await generateConversationalReplyWithOnDeviceAi(
+          clean,
+          exec.answer,
+          recentTurns
+        );
+        if (activeReqIdRef.current !== reqId) return;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, aiReply: reply, aiReplyLoading: false }
+              : m
+          )
+        );
+        scrollToBottom();
+      }
+    },
+    [
+      aiStatus,
+      autoNarrate,
+      convContext,
+      dataset,
+      messages,
+      scopeToTrip,
+      scopedTripId,
+      scrollToBottom,
+    ]
+  );
+
+  // Trigger initialQuery automatically when handed off from Trips Hub search bar
+  useEffect(() => {
+    if (!visible) return;
+    const cleanInit = initialQuery.trim();
+    if (cleanInit && consumedInitialRef.current !== cleanInit) {
+      consumedInitialRef.current = cleanInit;
+      const timer = setTimeout(() => {
+        sendMessage(cleanInit, {
+          forceScopeTripId: scopedTripId ?? '',
+        });
+      }, 120);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [visible, initialQuery, scopedTripId, sendMessage]);
+
+  const handleManualNarrate = async (msg: ChatMessageItem) => {
+    if (!msg.answer || msg.aiReplyLoading) return;
+    Haptics.selectionAsync().catch(() => {});
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, aiReplyLoading: true } : m))
+    );
+    const idx = messages.findIndex((m) => m.id === msg.id);
+    const userPrompt =
+      idx > 0 && messages[idx - 1]?.role === 'user'
+        ? messages[idx - 1].text
+        : msg.answer.headline;
+    const reply = await generateConversationalReplyWithOnDeviceAi(
+      userPrompt,
+      msg.answer,
+      []
+    );
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id ? { ...m, aiReply: reply, aiReplyLoading: false } : m
+      )
+    );
   };
 
-  // Auto-generate on-device Gemini Nano recap when user explicitly asks for a summary/comparison
-  useEffect(() => {
-    setAiNarrative(null);
-    setAiGenerating(false);
-    if (
-      visible &&
-      answer &&
-      answer.prefersAiSummary &&
-      answer.factSummaryForAi &&
-      aiStatus === 'available'
-    ) {
-      runGeminiNarrative(submittedQuery, answer.factSummaryForAi);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, submittedQuery, activeScopeId, aiStatus]);
-
-  const handleSubmit = (next?: string) => {
-    const clean = (next ?? queryText).trim();
-    setQueryText(clean);
-    setSubmittedQuery(clean);
+  const handleResetChat = () => {
+    activeReqIdRef.current += 1;
+    setMessages([]);
+    setConvContext(EMPTY_CONVERSATION_CONTEXT);
+    setExpandedBillsByMsg({});
+    sessionChatStore.delete(sessionKey);
     Haptics.selectionAsync().catch(() => {});
   };
 
   if (!visible) return null;
 
-  const maxCatAmt =
-    answer && answer.categoryBreakdown.length > 0
-      ? Math.max(1, answer.categoryBreakdown[0].amountHome)
-      : 1;
+  const latestAssistantId = [...messages]
+    .reverse()
+    .find((m) => m.role === 'assistant')?.id;
 
   return (
     <Modal
@@ -223,8 +475,8 @@ export const AskLedgerModal: React.FC<Props> = ({
         style={[
           styles.root,
           {
-            paddingTop: Math.max(insets.top, 16) + 6,
-            paddingBottom: Math.max(insets.bottom, 12),
+            paddingTop: Math.max(insets.top, 14) + 6,
+            paddingBottom: Math.max(keyboardHeight, insets.bottom, 10),
           },
         ]}
       >
@@ -234,18 +486,52 @@ export const AskLedgerModal: React.FC<Props> = ({
             <Text style={styles.headerTitle}>✨ Ask My Ledger</Text>
             <Text style={styles.headerSub} numberOfLines={1}>
               {aiStatus === 'available'
-                ? '⚡ On-device Gemini Nano + exact SQLite math · 100% offline'
-                : '⚡ Exact offline Q&A & deep receipt search · 100% private'}
+                ? '⚡ Gemini Nano + exact trip data · 100% offline'
+                : '⚡ Smart offline chat & receipt search · 100% private'}
             </Text>
           </View>
-          <TouchableOpacity
-            onPress={onClose}
-            style={styles.closeBtn}
-            hitSlop={10}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.closeBtnText}>✕</Text>
-          </TouchableOpacity>
+
+          <View style={styles.headerActions}>
+            {aiStatus === 'available' && (
+              <TouchableOpacity
+                onPress={() => {
+                  setAutoNarrate((v) => !v);
+                  Haptics.selectionAsync().catch(() => {});
+                }}
+                style={[
+                  styles.headerPill,
+                  autoNarrate && styles.headerPillActive,
+                ]}
+                activeOpacity={0.82}
+              >
+                <Text
+                  style={[
+                    styles.headerPillText,
+                    autoNarrate && styles.headerPillTextActive,
+                  ]}
+                >
+                  {autoNarrate ? '✨ Auto' : '✨ Manual'}
+                </Text>
+              </TouchableOpacity>
+            )}
+            {messages.length > 0 && (
+              <TouchableOpacity
+                onPress={handleResetChat}
+                style={styles.headerPill}
+                activeOpacity={0.82}
+              >
+                <Text style={styles.headerPillText}>🧹 New</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              hitSlop={10}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.closeBtnText}>✕</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Optional Scope Toggle (when opened from inside a specific trip) */}
@@ -260,7 +546,10 @@ export const AskLedgerModal: React.FC<Props> = ({
               activeOpacity={0.85}
             >
               <Text
-                style={[styles.scopeChipText, scopeToTrip && styles.scopeChipTextActive]}
+                style={[
+                  styles.scopeChipText,
+                  scopeToTrip && styles.scopeChipTextActive,
+                ]}
                 numberOfLines={1}
               >
                 📍 {scopedTrip.title}
@@ -275,7 +564,10 @@ export const AskLedgerModal: React.FC<Props> = ({
               activeOpacity={0.85}
             >
               <Text
-                style={[styles.scopeChipText, !scopeToTrip && styles.scopeChipTextActive]}
+                style={[
+                  styles.scopeChipText,
+                  !scopeToTrip && styles.scopeChipTextActive,
+                ]}
               >
                 🌍 All Trips ({trips.length})
               </Text>
@@ -283,425 +575,578 @@ export const AskLedgerModal: React.FC<Props> = ({
           </View>
         )}
 
-        {/* Question Input Bar */}
-        <View style={styles.inputRow}>
-          <Text style={styles.inputIcon}>🔎</Text>
-          <TextInput
-            ref={inputRef}
-            value={queryText}
-            onChangeText={setQueryText}
-            placeholder='Ask "food in Coorg?", "Ghee Phulka", "biggest bill"...'
-            placeholderTextColor={colors.inkSoft}
-            style={styles.input}
-            returnKeyType="search"
-            onSubmitEditing={() => handleSubmit()}
-          />
-          {queryText.length > 0 && (
-            <TouchableOpacity
-              onPress={() => {
-                setQueryText('');
-                setSubmittedQuery('');
-                setAiNarrative(null);
-              }}
-              hitSlop={8}
-              style={styles.clearBtn}
-            >
-              <Text style={styles.clearBtnText}>✕</Text>
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity
-            onPress={() => handleSubmit()}
-            disabled={!queryText.trim()}
-            activeOpacity={0.85}
-          >
-            <LinearGradient
-              colors={queryText.trim() ? ['#F97316', '#F43F5E'] : ['#94A3B8', '#94A3B8']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.askBtn}
-            >
-              <Text style={styles.askBtnText}>Ask</Text>
-            </LinearGradient>
-          </TouchableOpacity>
-        </View>
-
+        {/* Chat Thread */}
         <ScrollView
+          ref={scrollRef}
           style={{ flex: 1 }}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: Math.max(keyboardHeight, 24) + 24 },
-          ]}
+          contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* Starter Suggestions */}
-          {suggestions.length > 0 && (
-            <View style={styles.suggestionsWrap}>
-              <Text style={styles.sectionMicro}>TRY ASKING</Text>
-              <View style={styles.chipsWrap}>
-                {suggestions.map((q) => (
-                  <TouchableOpacity
-                    key={q}
-                    onPress={() => handleSubmit(q)}
-                    style={[
-                      styles.suggestionChip,
-                      submittedQuery === q && styles.suggestionChipActive,
-                    ]}
-                    activeOpacity={0.82}
-                  >
-                    <Text
-                      style={[
-                        styles.suggestionChipText,
-                        submittedQuery === q && styles.suggestionChipTextActive,
-                      ]}
-                    >
-                      {q}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
-
-          {/* Answer Area */}
-          {!answer ? (
-            <View style={styles.welcomeCard}>
-              <Text style={styles.welcomeEmoji}>🧭</Text>
-              <Text style={styles.welcomeTitle}>Instant Answers From Your Own Ledger</Text>
-              <Text style={styles.welcomeBody}>
-                Ask for exact spend totals by trip or category, compare two trips, find a
-                specific dish printed inside a scanned receipt, or check flight miles &amp;
-                hotels — all 100% offline.
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.answerStack}>
-              {/* Exact Hero Answer Card */}
-              <View style={styles.answerCard}>
-                <Text style={styles.answerHeadline}>{answer.headline}</Text>
-                <Text style={styles.answerSubline}>{answer.subline}</Text>
-
-                {answer.metrics.length > 0 && (
-                  <View style={styles.metricsRow}>
-                    {answer.metrics.map((m) => (
-                      <View key={m.label} style={styles.metricPill}>
-                        <Text style={styles.metricLabel}>{m.label}</Text>
-                        <Text style={styles.metricValue}>{m.value}</Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                {/* On-Device Gemini Nano Narrative (ONLY shown when Gemini Nano is ready) */}
-                {aiStatus === 'available' && answer.factSummaryForAi ? (
-                  <View style={styles.aiBox}>
-                    <View style={styles.aiBoxHead}>
-                      <Text style={styles.aiBoxTitle}>✨ On-Device Gemini Nano</Text>
-                      {!aiNarrative && !aiGenerating && (
-                        <TouchableOpacity
-                          onPress={() =>
-                            runGeminiNarrative(submittedQuery, answer.factSummaryForAi)
-                          }
-                          style={styles.aiTriggerBtn}
-                          activeOpacity={0.82}
-                        >
-                          <Text style={styles.aiTriggerText}>Summarize</Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                    {aiGenerating ? (
-                      <View style={styles.aiLoadingRow}>
-                        <ActivityIndicator size="small" color={colors.indigo} />
-                        <Text style={styles.aiLoadingText}>Writing offline summary…</Text>
-                      </View>
-                    ) : aiNarrative ? (
-                      <Text style={styles.aiNarrativeText}>{aiNarrative}</Text>
-                    ) : (
-                      <Text style={styles.aiHintText}>
-                        Tap Summarize for a 2-sentence offline recap grounded strictly in the
-                        exact figures above.
-                      </Text>
-                    )}
-                  </View>
-                ) : null}
+          {messages.length === 0 ? (
+            <View style={styles.emptyWrap}>
+              <View style={styles.welcomeCard}>
+                <Text style={styles.welcomeEmoji}>🧭</Text>
+                <Text style={styles.welcomeTitle}>
+                  Chat With Your Travel Ledger
+                </Text>
+                <Text style={styles.welcomeBody}>
+                  Ask anything naturally — total spend with hotels, budget checks,
+                  exclusions (&ldquo;without stay&rdquo;), daily averages, most expensive
+                  day, dishes on scanned bills, itineraries, or follow-up questions —
+                  100% offline.
+                </Text>
               </View>
 
-              {/* Side-by-Side Trip Comparison */}
-              {answer.comparison && answer.comparison.length >= 2 && (
-                <View style={styles.compareRow}>
-                  {answer.comparison.map((c) => (
-                    <TouchableOpacity
-                      key={c.trip.id}
-                      onPress={() => {
-                        if (onOpenTrip) {
-                          onClose();
-                          onOpenTrip(c.trip.id);
-                        }
-                      }}
-                      style={styles.compareCard}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.compareFlag}>{c.trip.flagEmoji || '🌍'}</Text>
-                      <Text style={styles.compareTitle} numberOfLines={1}>
-                        {c.trip.title}
-                      </Text>
-                      <Text style={styles.compareTotal}>
-                        {formatMoney(c.totalSpentHome, homeCurrency)}
-                      </Text>
-                      <Text style={styles.compareMeta}>
-                        {c.days} {c.days === 1 ? 'day' : 'days'} · {c.expenseCount}{' '}
-                        {c.expenseCount === 1 ? 'item' : 'items'}
-                      </Text>
-                      <Text style={styles.compareMeta}>🧭 {c.distanceLabel}</Text>
-                      {c.topCategory && (
-                        <Text style={styles.compareMeta} numberOfLines={1}>
-                          Top: {catMeta[c.topCategory.category].emoji}{' '}
-                          {catMeta[c.topCategory.category].label}
-                        </Text>
-                      )}
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
-
-              {/* Category Breakdown Bars */}
-              {answer.categoryBreakdown.length > 1 && (
-                <View style={styles.blockCard}>
-                  <Text style={styles.sectionMicro}>CATEGORY BREAKDOWN</Text>
-                  {answer.categoryBreakdown.slice(0, 6).map((b) => {
-                    const m = catMeta[b.category];
-                    const pct = Math.max(8, Math.round((b.amountHome / maxCatAmt) * 100));
-                    return (
-                      <View key={b.category} style={styles.catBarRow}>
-                        <View style={styles.catBarTop}>
-                          <Text style={styles.catBarLabel}>
-                            {m.emoji} {m.label}{' '}
-                            <Text style={styles.catBarCount}>({b.count})</Text>
-                          </Text>
-                          <Text style={styles.catBarAmt}>
-                            {formatMoney(b.amountHome, homeCurrency)}
-                          </Text>
-                        </View>
-                        <View style={styles.catTrack}>
-                          <View
-                            style={[
-                              styles.catFill,
-                              { width: `${pct}%`, backgroundColor: m.color },
-                            ]}
-                          />
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
-
-              {/* Matched Receipts / Bills */}
-              {answer.matchedExpenses.length > 0 && (
-                <View style={styles.blockCard}>
-                  <Text style={styles.sectionMicro}>
-                    MATCHING BILLS ({answer.matchedExpenses.length})
-                  </Text>
-                  {answer.matchedExpenses.map((hit) => {
-                    const m = catMeta[hit.expense.category];
-                    const hasPhoto = Boolean(hit.expense.receiptUri);
-                    return (
+              {suggestions.length > 0 && (
+                <View style={styles.suggestionsWrap}>
+                  <Text style={styles.sectionMicro}>TRY ASKING</Text>
+                  <View style={styles.chipsWrap}>
+                    {suggestions.map((q) => (
                       <TouchableOpacity
-                        key={hit.expense.id}
-                        disabled={!hasPhoto && !onOpenTrip}
-                        onPress={() => {
-                          if (hasPhoto && hit.expense.receiptUri) {
-                            setLightboxItem({
-                              title: hit.expense.merchant,
-                              date: hit.expense.expenseDate,
-                              amountLabel: formatMoney(
-                                hit.expense.localAmount,
-                                hit.expense.localCurrency
-                              ),
-                              receiptUri: hit.expense.receiptUri,
-                              receiptRawText: hit.expense.receiptRawText,
-                            });
-                          } else if (onOpenTrip) {
-                            onClose();
-                            onOpenTrip(hit.expense.tripId);
-                          }
-                        }}
-                        style={styles.hitRow}
+                        key={q}
+                        onPress={() => sendMessage(q, { fromChip: true })}
+                        style={styles.suggestionChip}
                         activeOpacity={0.82}
                       >
-                        <View style={[styles.hitIconBox, { backgroundColor: m.bg }]}>
-                          <Text style={styles.hitIcon}>{m.emoji}</Text>
+                        <Text style={styles.suggestionChipText}>{q}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              )}
+            </View>
+          ) : (
+            <View style={styles.threadStack}>
+              {messages.map((msg) => {
+                if (msg.role === 'user') {
+                  return (
+                    <View key={msg.id} style={styles.userRow}>
+                      <LinearGradient
+                        colors={['#F97316', '#F43F5E']}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.userBubble}
+                      >
+                        <Text style={styles.userBubbleText}>{msg.text}</Text>
+                      </LinearGradient>
+                    </View>
+                  );
+                }
+
+                const answer = msg.answer;
+                const maxCatAmt =
+                  answer && answer.categoryBreakdown.length > 0
+                    ? Math.max(1, answer.categoryBreakdown[0].amountHome)
+                    : 1;
+                const maxDayAmt =
+                  answer?.dayBreakdown && answer.dayBreakdown.length > 0
+                    ? Math.max(1, answer.dayBreakdown[0].amountHome)
+                    : 1;
+                const billsExpanded = Boolean(expandedBillsByMsg[msg.id]);
+                const visibleBills = answer
+                  ? billsExpanded
+                    ? answer.matchedExpenses
+                    : answer.matchedExpenses.slice(0, 5)
+                  : [];
+
+                return (
+                  <View key={msg.id} style={styles.assistantCol}>
+                    <View style={styles.assistantBubble}>
+                      {/* Transparent Active Filter Tags */}
+                      {msg.appliedFilterTags && msg.appliedFilterTags.length > 0 && (
+                        <View style={styles.filterTagsRow}>
+                          {msg.appliedFilterTags.map((tag) => (
+                            <View key={tag} style={styles.filterTag}>
+                              <Text style={styles.filterTagText}>{tag}</Text>
+                            </View>
+                          ))}
                         </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.hitTitle} numberOfLines={1}>
-                            {hit.expense.merchant}
+                      )}
+
+                      {/* Conversational Reply Area */}
+                      {msg.planning ? (
+                        <View style={styles.thinkingRow}>
+                          <ActivityIndicator size="small" color={colors.indigo} />
+                          <Text style={styles.thinkingText}>
+                            ✨ Gemini Nano is reading your ledger…
                           </Text>
-                          <Text style={styles.hitSub} numberOfLines={1}>
-                            {hit.expense.expenseDate} · {hit.tripTitle}
-                            {hasPhoto ? ' · 🔍 View receipt' : ''}
-                          </Text>
-                          {hit.ocrSnippet ? (
-                            <View style={styles.ocrChip}>
-                              <Text style={styles.ocrChipText} numberOfLines={1}>
-                                🧾 &ldquo;{hit.ocrSnippet}&rdquo;
+                        </View>
+                      ) : (
+                        <View style={styles.replyBlock}>
+                          {msg.aiReplyLoading ? (
+                            <View style={styles.thinkingRow}>
+                              <ActivityIndicator size="small" color={colors.indigo} />
+                              <Text style={styles.thinkingText}>
+                                ✨ Writing offline reply…
                               </Text>
                             </View>
-                          ) : null}
-                        </View>
-                        <Text style={styles.hitAmount}>
-                          {formatMoney(
-                            hit.expense.localAmount,
-                            hit.expense.localCurrency
+                          ) : msg.aiReply ? (
+                            <View style={{ gap: 5 }}>
+                              <Text style={styles.aiReplyText}>{msg.aiReply}</Text>
+                              <Text style={styles.aiMicroBadge}>
+                                ✨ Answered offline by Gemini Nano
+                              </Text>
+                            </View>
+                          ) : (
+                            <View style={styles.fallbackReplyRow}>
+                              <Text style={[styles.aiReplyText, { flex: 1 }]}>
+                                {msg.deterministicReply || msg.text}
+                              </Text>
+                              {aiStatus === 'available' &&
+                                answer &&
+                                answer.kind !== 'empty' && (
+                                  <TouchableOpacity
+                                    onPress={() => handleManualNarrate(msg)}
+                                    style={styles.askNanoMiniBtn}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.askNanoMiniText}>
+                                      ✨ Nano
+                                    </Text>
+                                  </TouchableOpacity>
+                                )}
+                            </View>
                           )}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              )}
-
-              {/* Matched Stays */}
-              {answer.matchedStays.length > 0 && (
-                <View style={styles.blockCard}>
-                  <Text style={styles.sectionMicro}>
-                    STAYS ({answer.matchedStays.length})
-                  </Text>
-                  {answer.matchedStays.map(({ stay, tripTitle, homeCost }) => (
-                    <TouchableOpacity
-                      key={stay.id}
-                      onPress={() => {
-                        if (onOpenTrip) {
-                          onClose();
-                          onOpenTrip(stay.tripId);
-                        }
-                      }}
-                      style={styles.hitRow}
-                      activeOpacity={0.82}
-                    >
-                      <View
-                        style={[styles.hitIconBox, { backgroundColor: colors.indigoSoft }]}
-                      >
-                        <Text style={styles.hitIcon}>🏨</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.hitTitle} numberOfLines={1}>
-                          {stay.name}
-                        </Text>
-                        <Text style={styles.hitSub} numberOfLines={1}>
-                          {stay.checkIn} → {stay.checkOut} ({stay.nights}n) · {tripTitle}
-                        </Text>
-                      </View>
-                      {homeCost > 0 && (
-                        <Text style={styles.hitAmount}>
-                          {formatMoney(homeCost, homeCurrency)}
-                        </Text>
+                        </View>
                       )}
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
 
-              {/* Matched Flights */}
-              {answer.matchedFlights.length > 0 && (
-                <View style={styles.blockCard}>
-                  <Text style={styles.sectionMicro}>
-                    FLIGHTS ({answer.matchedFlights.length})
-                  </Text>
-                  {answer.matchedFlights.map(({ flight, tripTitle }) => (
-                    <TouchableOpacity
-                      key={flight.id}
-                      onPress={() => {
-                        if (onOpenTrip) {
-                          onClose();
-                          onOpenTrip(flight.tripId);
-                        }
-                      }}
-                      style={styles.hitRow}
-                      activeOpacity={0.82}
-                    >
-                      <View style={[styles.hitIconBox, { backgroundColor: colors.skySoft }]}>
-                        <Text style={styles.hitIcon}>✈️</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.hitTitle} numberOfLines={1}>
-                          {flight.airlineName} {flight.flightNumber} ({flight.originIata} →{' '}
-                          {flight.destIata})
-                        </Text>
-                        <Text style={styles.hitSub} numberOfLines={1}>
-                          {flight.departureTime.slice(0, 10)} · {tripTitle}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
+                      {/* Embedded Exact Evidence Card */}
+                      {answer && answer.kind !== 'empty' && (
+                        <View style={styles.evidenceWrap}>
+                          <View style={styles.evidenceHeader}>
+                            <Text style={styles.answerHeadline}>
+                              {answer.headline}
+                            </Text>
+                            <Text style={styles.answerSubline}>
+                              {answer.subline}
+                            </Text>
+                          </View>
 
-              {/* Matched Memories */}
-              {answer.matchedMemories.length > 0 && (
-                <View style={styles.blockCard}>
-                  <Text style={styles.sectionMicro}>
-                    MEMORIES ({answer.matchedMemories.length})
-                  </Text>
-                  {answer.matchedMemories.map(({ memory, tripTitle }) => (
-                    <TouchableOpacity
-                      key={memory.id}
-                      onPress={() => {
-                        if (onOpenTrip) {
-                          onClose();
-                          onOpenTrip(memory.tripId);
-                        }
-                      }}
-                      style={styles.hitRow}
-                      activeOpacity={0.82}
-                    >
-                      <View
-                        style={[styles.hitIconBox, { backgroundColor: colors.coralSoft }]}
-                      >
-                        <Text style={styles.hitIcon}>📸</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.hitTitle} numberOfLines={1}>
-                          {memory.title}
-                        </Text>
-                        <Text style={styles.hitSub} numberOfLines={2}>
-                          {memory.capturedAt.slice(0, 10)} · {tripTitle}
-                          {memory.note ? ` — ${memory.note}` : ''}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
+                          {answer.metrics.length > 0 && (
+                            <View style={styles.metricsRow}>
+                              {answer.metrics.map((m) => (
+                                <View key={m.label} style={styles.metricPill}>
+                                  <Text style={styles.metricLabel}>{m.label}</Text>
+                                  <Text style={styles.metricValue}>{m.value}</Text>
+                                </View>
+                              ))}
+                            </View>
+                          )}
 
-              {/* Matched Trips */}
-              {answer.matchedTrips.length > 0 &&
-                !answer.comparison &&
-                onOpenTrip && (
-                  <View style={styles.blockCard}>
-                    <Text style={styles.sectionMicro}>RELATED TRIPS</Text>
-                    <View style={styles.tripPillsRow}>
-                      {answer.matchedTrips.map((t) => (
-                        <TouchableOpacity
-                          key={t.id}
-                          onPress={() => {
-                            onClose();
-                            onOpenTrip(t.id);
-                          }}
-                          style={styles.tripJumpPill}
-                          activeOpacity={0.82}
-                        >
-                          <Text style={styles.tripJumpText}>
-                            {t.flagEmoji || '🌍'} {t.title} →
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
+                          {/* Side-by-Side Trip Comparison */}
+                          {answer.comparison && answer.comparison.length >= 2 && (
+                            <View style={styles.compareRow}>
+                              {answer.comparison.map((c) => (
+                                <TouchableOpacity
+                                  key={c.trip.id}
+                                  onPress={() => {
+                                    if (onOpenTrip) {
+                                      onClose();
+                                      onOpenTrip(c.trip.id);
+                                    }
+                                  }}
+                                  style={styles.compareCard}
+                                  activeOpacity={0.85}
+                                >
+                                  <Text style={styles.compareFlag}>
+                                    {c.trip.flagEmoji || '🌍'}
+                                  </Text>
+                                  <Text style={styles.compareTitle} numberOfLines={1}>
+                                    {c.trip.title}
+                                  </Text>
+                                  <Text style={styles.compareTotal}>
+                                    {formatMoney(c.totalSpentHome, homeCurrency)}
+                                  </Text>
+                                  <Text style={styles.compareMeta}>
+                                    {c.days} {c.days === 1 ? 'day' : 'days'} ·{' '}
+                                    {c.expenseCount}{' '}
+                                    {c.expenseCount === 1 ? 'item' : 'items'}
+                                  </Text>
+                                  {c.topCategory && (
+                                    <Text style={styles.compareMeta} numberOfLines={1}>
+                                      Top: {catMeta[c.topCategory.category].emoji}{' '}
+                                      {catMeta[c.topCategory.category].label}
+                                    </Text>
+                                  )}
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                          )}
+
+                          {/* Day-by-Day Spend Bars */}
+                          {answer.dayBreakdown && answer.dayBreakdown.length > 1 && (
+                            <View style={styles.subBlock}>
+                              <Text style={styles.sectionMicro}>SPEND BY DAY</Text>
+                              {answer.dayBreakdown.slice(0, 5).map((d) => {
+                                const pct = Math.max(
+                                  8,
+                                  Math.round((d.amountHome / maxDayAmt) * 100)
+                                );
+                                return (
+                                  <View key={d.date} style={styles.catBarRow}>
+                                    <View style={styles.catBarTop}>
+                                      <Text style={styles.catBarLabel}>
+                                        📅 {d.date}{' '}
+                                        <Text style={styles.catBarCount}>
+                                          ({d.count})
+                                        </Text>
+                                      </Text>
+                                      <Text style={styles.catBarAmt}>
+                                        {formatMoney(d.amountHome, homeCurrency)}
+                                      </Text>
+                                    </View>
+                                    <View style={styles.catTrack}>
+                                      <View
+                                        style={[
+                                          styles.catFill,
+                                          {
+                                            width: `${pct}%`,
+                                            backgroundColor: colors.coral,
+                                          },
+                                        ]}
+                                      />
+                                    </View>
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+
+                          {/* Category Breakdown Bars */}
+                          {answer.categoryBreakdown.length > 1 && (
+                            <View style={styles.subBlock}>
+                              <Text style={styles.sectionMicro}>
+                                CATEGORY BREAKDOWN
+                              </Text>
+                              {answer.categoryBreakdown.slice(0, 5).map((b) => {
+                                const m = catMeta[b.category];
+                                const pct = Math.max(
+                                  8,
+                                  Math.round((b.amountHome / maxCatAmt) * 100)
+                                );
+                                return (
+                                  <View key={b.category} style={styles.catBarRow}>
+                                    <View style={styles.catBarTop}>
+                                      <Text style={styles.catBarLabel}>
+                                        {m.emoji} {m.label}{' '}
+                                        <Text style={styles.catBarCount}>
+                                          ({b.count})
+                                        </Text>
+                                      </Text>
+                                      <Text style={styles.catBarAmt}>
+                                        {formatMoney(b.amountHome, homeCurrency)}
+                                      </Text>
+                                    </View>
+                                    <View style={styles.catTrack}>
+                                      <View
+                                        style={[
+                                          styles.catFill,
+                                          { width: `${pct}%`, backgroundColor: m.color },
+                                        ]}
+                                      />
+                                    </View>
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+
+                          {/* Matched Stays */}
+                          {answer.matchedStays.length > 0 && (
+                            <View style={styles.subBlock}>
+                              <Text style={styles.sectionMicro}>
+                                STAYS ({answer.matchedStays.length})
+                              </Text>
+                              {answer.matchedStays
+                                .slice(0, 4)
+                                .map(({ stay, tripTitle, homeCost }) => (
+                                  <TouchableOpacity
+                                    key={stay.id}
+                                    onPress={() => {
+                                      if (onOpenTrip) {
+                                        onClose();
+                                        onOpenTrip(stay.tripId);
+                                      }
+                                    }}
+                                    style={styles.hitRow}
+                                    activeOpacity={0.82}
+                                  >
+                                    <View
+                                      style={[
+                                        styles.hitIconBox,
+                                        { backgroundColor: colors.indigoSoft },
+                                      ]}
+                                    >
+                                      <Text style={styles.hitIcon}>🏨</Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text style={styles.hitTitle} numberOfLines={1}>
+                                        {stay.name}
+                                      </Text>
+                                      <Text style={styles.hitSub} numberOfLines={1}>
+                                        {stay.checkIn} → {stay.checkOut} ({stay.nights}n) ·{' '}
+                                        {tripTitle}
+                                      </Text>
+                                    </View>
+                                    {homeCost > 0 && (
+                                      <Text style={styles.hitAmount}>
+                                        {formatMoney(homeCost, homeCurrency)}
+                                      </Text>
+                                    )}
+                                  </TouchableOpacity>
+                                ))}
+                            </View>
+                          )}
+
+                          {/* Matched Bills (expandable, tappable for receipt lightbox) */}
+                          {visibleBills.length > 0 && (
+                            <View style={styles.subBlock}>
+                              <Text style={styles.sectionMicro}>
+                                MATCHING BILLS ({answer.matchedExpenses.length})
+                              </Text>
+                              {visibleBills.map((hit) => {
+                                const m = catMeta[hit.expense.category];
+                                const hasPhoto = Boolean(hit.expense.receiptUri);
+                                return (
+                                  <TouchableOpacity
+                                    key={hit.expense.id}
+                                    disabled={!hasPhoto && !onOpenTrip}
+                                    onPress={() => {
+                                      if (hasPhoto && hit.expense.receiptUri) {
+                                        setLightboxItem({
+                                          title: hit.expense.merchant,
+                                          date: hit.expense.expenseDate,
+                                          amountLabel: formatMoney(
+                                            hit.expense.localAmount,
+                                            hit.expense.localCurrency
+                                          ),
+                                          receiptUri: hit.expense.receiptUri,
+                                          receiptRawText: hit.expense.receiptRawText,
+                                        });
+                                      } else if (onOpenTrip) {
+                                        onClose();
+                                        onOpenTrip(hit.expense.tripId);
+                                      }
+                                    }}
+                                    style={styles.hitRow}
+                                    activeOpacity={0.82}
+                                  >
+                                    <View
+                                      style={[
+                                        styles.hitIconBox,
+                                        { backgroundColor: m.bg },
+                                      ]}
+                                    >
+                                      <Text style={styles.hitIcon}>{m.emoji}</Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text style={styles.hitTitle} numberOfLines={1}>
+                                        {hit.expense.merchant}
+                                      </Text>
+                                      <Text style={styles.hitSub} numberOfLines={1}>
+                                        {hit.expense.expenseDate} · {hit.tripTitle}
+                                        {hasPhoto ? ' · 🔍 Receipt' : ''}
+                                      </Text>
+                                      {hit.ocrSnippet ? (
+                                        <View style={styles.ocrChip}>
+                                          <Text
+                                            style={styles.ocrChipText}
+                                            numberOfLines={1}
+                                          >
+                                            🧾 &ldquo;{hit.ocrSnippet}&rdquo;
+                                          </Text>
+                                        </View>
+                                      ) : null}
+                                    </View>
+                                    <Text style={styles.hitAmount}>
+                                      {formatMoney(
+                                        hit.expense.localAmount,
+                                        hit.expense.localCurrency
+                                      )}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                              {answer.matchedExpenses.length > 5 && (
+                                <TouchableOpacity
+                                  onPress={() =>
+                                    setExpandedBillsByMsg((prev) => ({
+                                      ...prev,
+                                      [msg.id]: !prev[msg.id],
+                                    }))
+                                  }
+                                  style={styles.expandBtn}
+                                  activeOpacity={0.8}
+                                >
+                                  <Text style={styles.expandBtnText}>
+                                    {billsExpanded
+                                      ? 'Show fewer bills'
+                                      : `+ Show all ${answer.matchedExpenses.length} bills`}
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
+
+                          {/* Matched Flights */}
+                          {answer.matchedFlights.length > 0 && (
+                            <View style={styles.subBlock}>
+                              <Text style={styles.sectionMicro}>
+                                FLIGHTS ({answer.matchedFlights.length})
+                              </Text>
+                              {answer.matchedFlights
+                                .slice(0, 4)
+                                .map(({ flight, tripTitle }) => (
+                                  <TouchableOpacity
+                                    key={flight.id}
+                                    onPress={() => {
+                                      if (onOpenTrip) {
+                                        onClose();
+                                        onOpenTrip(flight.tripId);
+                                      }
+                                    }}
+                                    style={styles.hitRow}
+                                    activeOpacity={0.82}
+                                  >
+                                    <View
+                                      style={[
+                                        styles.hitIconBox,
+                                        { backgroundColor: colors.skySoft },
+                                      ]}
+                                    >
+                                      <Text style={styles.hitIcon}>✈️</Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text style={styles.hitTitle} numberOfLines={1}>
+                                        {flight.originIata} → {flight.destIata} ·{' '}
+                                        {flight.airlineName} {flight.flightNumber}
+                                      </Text>
+                                      <Text style={styles.hitSub} numberOfLines={1}>
+                                        {flight.departureTime.slice(0, 10)} · {tripTitle}
+                                      </Text>
+                                    </View>
+                                  </TouchableOpacity>
+                                ))}
+                            </View>
+                          )}
+
+                          {/* Matched Memories */}
+                          {answer.matchedMemories.length > 0 && (
+                            <View style={styles.subBlock}>
+                              <Text style={styles.sectionMicro}>
+                                MEMORIES ({answer.matchedMemories.length})
+                              </Text>
+                              {answer.matchedMemories
+                                .slice(0, 4)
+                                .map(({ memory, tripTitle }) => (
+                                  <TouchableOpacity
+                                    key={memory.id}
+                                    onPress={() => {
+                                      if (onOpenTrip) {
+                                        onClose();
+                                        onOpenTrip(memory.tripId);
+                                      }
+                                    }}
+                                    style={styles.hitRow}
+                                    activeOpacity={0.82}
+                                  >
+                                    <View
+                                      style={[
+                                        styles.hitIconBox,
+                                        { backgroundColor: colors.amberSoft },
+                                      ]}
+                                    >
+                                      <Text style={styles.hitIcon}>📸</Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text style={styles.hitTitle} numberOfLines={1}>
+                                        {memory.title}
+                                      </Text>
+                                      <Text style={styles.hitSub} numberOfLines={2}>
+                                        {memory.capturedAt.slice(0, 10)} · {tripTitle}
+                                        {memory.note ? ` · ${memory.note}` : ''}
+                                      </Text>
+                                    </View>
+                                  </TouchableOpacity>
+                                ))}
+                            </View>
+                          )}
+                        </View>
+                      )}
                     </View>
+
+                    {/* Dynamic Follow-Up Chips below the latest assistant bubble */}
+                    {msg.id === latestAssistantId &&
+                      !msg.planning &&
+                      msg.followUpChips &&
+                      msg.followUpChips.length > 0 && (
+                        <View style={styles.followUpRow}>
+                          {msg.followUpChips.map((chip) => (
+                            <TouchableOpacity
+                              key={chip}
+                              onPress={() => sendMessage(chip, { fromChip: true })}
+                              style={styles.followUpChip}
+                              activeOpacity={0.82}
+                            >
+                              <Text style={styles.followUpChipText}>↪ {chip}</Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      )}
                   </View>
-                )}
+                );
+              })}
             </View>
           )}
         </ScrollView>
 
+        {/* Pinned Bottom Chat Composer */}
+        <View style={styles.composerBar}>
+          <View style={styles.inputRow}>
+            <TextInput
+              ref={inputRef}
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder={
+                messages.length > 0
+                  ? 'Ask a follow-up (e.g. "exclude hotel", "per day?")…'
+                  : 'Ask anything about your trips or bills…'
+              }
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+              returnKeyType="send"
+              onSubmitEditing={() => sendMessage(inputText)}
+            />
+            <TouchableOpacity
+              onPress={() => sendMessage(inputText)}
+              disabled={!inputText.trim()}
+              activeOpacity={0.85}
+            >
+              <LinearGradient
+                colors={
+                  inputText.trim()
+                    ? ['#F97316', '#F43F5E']
+                    : [colors.surfaceMuted, colors.surfaceMuted]
+                }
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.sendBtn}
+              >
+                <Text
+                  style={[
+                    styles.sendBtnText,
+                    !inputText.trim() && { color: colors.inkSoft },
+                  ]}
+                >
+                  ↑
+                </Text>
+              </LinearGradient>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Full-screen Pinch-Zoom Receipt Lightbox */}
         <ReceiptLightboxModal
           item={lightboxItem}
           onClose={() => setLightboxItem(null)}
@@ -711,133 +1156,140 @@ export const AskLedgerModal: React.FC<Props> = ({
   );
 };
 
-const createStyles = (colors: ThemeColors, shadows: ThemeShadows) =>
+const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolean) =>
   StyleSheet.create({
     root: {
       flex: 1,
-      backgroundColor: colors.canvas,
+      backgroundColor: COLORS.canvas,
     },
     header: {
       flexDirection: 'row',
       alignItems: 'center',
+      gap: 10,
       paddingHorizontal: 18,
       paddingBottom: 10,
-      gap: 10,
     },
     headerTitle: {
       fontSize: 20,
       fontWeight: '900',
-      color: colors.ink,
+      color: COLORS.ink,
+      letterSpacing: -0.3,
     },
     headerSub: {
       fontSize: 11.5,
-      fontWeight: '700',
-      color: colors.inkMuted,
+      fontWeight: '600',
+      color: COLORS.inkMuted,
       marginTop: 2,
     },
-    closeBtn: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
-      backgroundColor: colors.card,
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+    },
+    headerPill: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 99,
+      backgroundColor: COLORS.card,
       borderWidth: 1,
-      borderColor: colors.border,
+      borderColor: COLORS.border,
+    },
+    headerPillActive: {
+      backgroundColor: COLORS.indigoSoft,
+      borderColor: COLORS.indigoBorder,
+    },
+    headerPillText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    headerPillTextActive: {
+      color: COLORS.indigo,
+    },
+    closeBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
       alignItems: 'center',
       justifyContent: 'center',
     },
     closeBtnText: {
-      fontSize: 15,
-      fontWeight: '900',
-      color: colors.ink,
+      fontSize: 14,
+      fontWeight: '800',
+      color: COLORS.ink,
     },
     scopeRow: {
       flexDirection: 'row',
-      paddingHorizontal: 18,
-      paddingBottom: 10,
       gap: 8,
+      paddingHorizontal: 18,
+      marginBottom: 10,
     },
     scopeChip: {
       flexShrink: 1,
       paddingHorizontal: 12,
-      paddingVertical: 7,
+      paddingVertical: 6,
       borderRadius: 99,
-      backgroundColor: colors.card,
+      backgroundColor: COLORS.card,
       borderWidth: 1,
-      borderColor: colors.border,
+      borderColor: COLORS.border,
     },
     scopeChipActive: {
-      backgroundColor: colors.coralSoft,
-      borderColor: colors.coral,
+      backgroundColor: COLORS.coralSoft,
+      borderColor: COLORS.coralBorder,
     },
     scopeChipText: {
       fontSize: 12,
-      fontWeight: '800',
-      color: colors.inkMuted,
+      fontWeight: '700',
+      color: COLORS.inkMuted,
     },
     scopeChipTextActive: {
-      color: colors.coralDark,
-    },
-    inputRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginHorizontal: 18,
-      marginBottom: 10,
-      paddingLeft: 12,
-      paddingRight: 6,
-      paddingVertical: 5,
-      borderRadius: 16,
-      backgroundColor: colors.card,
-      borderWidth: 1.2,
-      borderColor: colors.coralBorder,
-      gap: 8,
-      ...shadows.card,
-    },
-    inputIcon: {
-      fontSize: 15,
-    },
-    input: {
-      flex: 1,
-      fontSize: 14,
-      fontWeight: '600',
-      color: colors.ink,
-      paddingVertical: 6,
-    },
-    clearBtn: {
-      width: 26,
-      height: 26,
-      borderRadius: 13,
-      backgroundColor: colors.surfaceMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    clearBtnText: {
-      fontSize: 11,
-      fontWeight: '900',
-      color: colors.inkMuted,
-    },
-    askBtn: {
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      borderRadius: 12,
-    },
-    askBtnText: {
-      fontSize: 13,
-      fontWeight: '900',
-      color: '#FFFFFF',
+      color: COLORS.coralDark,
+      fontWeight: '800',
     },
     scrollContent: {
-      paddingHorizontal: 18,
-      paddingTop: 4,
-      gap: 14,
+      paddingHorizontal: 16,
+      paddingTop: 6,
+      paddingBottom: 18,
+      flexGrow: 1,
+    },
+    emptyWrap: {
+      gap: 16,
+      paddingTop: 6,
+    },
+    welcomeCard: {
+      backgroundColor: COLORS.card,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: COLORS.borderSoft,
+      padding: 20,
+      alignItems: 'center',
+      gap: 8,
+      ...SHADOWS.card,
+    },
+    welcomeEmoji: { fontSize: 34 },
+    welcomeTitle: {
+      fontSize: 16,
+      fontWeight: '900',
+      color: COLORS.ink,
+      textAlign: 'center',
+    },
+    welcomeBody: {
+      fontSize: 13,
+      color: COLORS.inkMuted,
+      textAlign: 'center',
+      lineHeight: 19,
     },
     suggestionsWrap: {
       gap: 8,
     },
     sectionMicro: {
       fontSize: 10.5,
-      fontWeight: '900',
-      letterSpacing: 0.8,
-      color: colors.inkSoft,
+      fontWeight: '800',
+      color: COLORS.inkSoft,
+      letterSpacing: 0.7,
     },
     chipsWrap: {
       flexDirection: 'row',
@@ -847,213 +1299,210 @@ const createStyles = (colors: ThemeColors, shadows: ThemeShadows) =>
     suggestionChip: {
       paddingHorizontal: 12,
       paddingVertical: 8,
-      borderRadius: 12,
-      backgroundColor: colors.card,
+      borderRadius: 14,
+      backgroundColor: COLORS.card,
       borderWidth: 1,
-      borderColor: colors.border,
-    },
-    suggestionChipActive: {
-      backgroundColor: colors.coralSoft,
-      borderColor: colors.coral,
+      borderColor: COLORS.border,
     },
     suggestionChipText: {
       fontSize: 12.5,
       fontWeight: '700',
-      color: colors.ink,
+      color: COLORS.ink,
     },
-    suggestionChipTextActive: {
-      color: colors.coralDark,
-      fontWeight: '800',
+    threadStack: {
+      gap: 14,
     },
-    welcomeCard: {
-      backgroundColor: colors.card,
+    userRow: {
+      alignItems: 'flex-end',
+    },
+    userBubble: {
+      maxWidth: '84%',
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderRadius: 18,
+      borderBottomRightRadius: 6,
+    },
+    userBubbleText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: '#FFFFFF',
+      lineHeight: 19,
+    },
+    assistantCol: {
+      alignItems: 'flex-start',
+      gap: 8,
+    },
+    assistantBubble: {
+      width: '100%',
+      backgroundColor: COLORS.card,
       borderRadius: 20,
+      borderTopLeftRadius: 6,
       borderWidth: 1,
-      borderColor: colors.border,
-      padding: 20,
+      borderColor: COLORS.borderSoft,
+      padding: 14,
+      gap: 12,
+      ...SHADOWS.card,
+    },
+    filterTagsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    filterTag: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 99,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    filterTagText: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    thinkingRow: {
+      flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
+      paddingVertical: 2,
     },
-    welcomeEmoji: {
-      fontSize: 32,
-    },
-    welcomeTitle: {
-      fontSize: 16,
-      fontWeight: '900',
-      color: colors.ink,
-      textAlign: 'center',
-    },
-    welcomeBody: {
+    thinkingText: {
       fontSize: 13,
-      lineHeight: 19,
-      color: colors.inkMuted,
-      textAlign: 'center',
+      fontWeight: '700',
+      color: COLORS.indigo,
     },
-    answerStack: {
-      gap: 12,
+    replyBlock: {
+      gap: 4,
     },
-    answerCard: {
-      backgroundColor: colors.card,
-      borderRadius: 20,
-      borderWidth: 1.2,
-      borderColor: colors.coralBorder,
-      padding: 16,
+    aiReplyText: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: COLORS.ink,
+      lineHeight: 20,
+    },
+    aiMicroBadge: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    fallbackReplyRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
       gap: 8,
-      ...shadows.card,
+    },
+    askNanoMiniBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 99,
+      backgroundColor: COLORS.indigoSoft,
+      borderWidth: 1,
+      borderColor: COLORS.indigoBorder,
+    },
+    askNanoMiniText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    evidenceWrap: {
+      backgroundColor: COLORS.canvas,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: COLORS.borderSoft,
+      padding: 12,
+      gap: 10,
+    },
+    evidenceHeader: {
+      gap: 2,
     },
     answerHeadline: {
-      fontSize: 22,
+      fontSize: 20,
       fontWeight: '900',
-      color: colors.ink,
+      color: COLORS.ink,
+      letterSpacing: -0.3,
     },
     answerSubline: {
-      fontSize: 13,
+      fontSize: 12,
       fontWeight: '600',
-      color: colors.inkMuted,
-      lineHeight: 18,
+      color: COLORS.inkMuted,
+      lineHeight: 17,
     },
     metricsRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 8,
-      marginTop: 4,
+      gap: 7,
     },
     metricPill: {
-      backgroundColor: colors.surfaceMuted,
+      backgroundColor: COLORS.card,
+      borderRadius: 11,
       borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: 12,
-      paddingHorizontal: 12,
+      borderColor: COLORS.borderSoft,
+      paddingHorizontal: 10,
       paddingVertical: 7,
+      minWidth: 82,
     },
     metricLabel: {
-      fontSize: 10,
+      fontSize: 9.5,
       fontWeight: '800',
-      color: colors.inkSoft,
+      color: COLORS.inkSoft,
       textTransform: 'uppercase',
+      letterSpacing: 0.4,
     },
     metricValue: {
-      fontSize: 14,
+      fontSize: 13.5,
       fontWeight: '900',
-      color: colors.ink,
+      color: COLORS.ink,
       marginTop: 1,
-    },
-    aiBox: {
-      marginTop: 6,
-      backgroundColor: colors.indigoSoft,
-      borderWidth: 1,
-      borderColor: colors.indigoBorder,
-      borderRadius: 14,
-      padding: 12,
-      gap: 6,
-    },
-    aiBoxHead: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    aiBoxTitle: {
-      fontSize: 11.5,
-      fontWeight: '900',
-      color: colors.indigo,
-    },
-    aiTriggerBtn: {
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: 99,
-      backgroundColor: colors.indigo,
-    },
-    aiTriggerText: {
-      fontSize: 11,
-      fontWeight: '800',
-      color: '#FFFFFF',
-    },
-    aiLoadingRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    aiLoadingText: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: colors.indigo,
-    },
-    aiNarrativeText: {
-      fontSize: 13,
-      lineHeight: 19,
-      fontWeight: '600',
-      color: colors.ink,
-    },
-    aiHintText: {
-      fontSize: 12,
-      color: colors.inkMuted,
     },
     compareRow: {
       flexDirection: 'row',
-      gap: 10,
+      gap: 8,
     },
     compareCard: {
       flex: 1,
-      backgroundColor: colors.card,
-      borderRadius: 18,
+      backgroundColor: COLORS.card,
+      borderRadius: 13,
       borderWidth: 1,
-      borderColor: colors.border,
-      padding: 14,
-      gap: 4,
+      borderColor: COLORS.borderSoft,
+      padding: 10,
+      gap: 3,
     },
-    compareFlag: {
-      fontSize: 22,
-    },
+    compareFlag: { fontSize: 18 },
     compareTitle: {
-      fontSize: 14,
+      fontSize: 12.5,
       fontWeight: '900',
-      color: colors.ink,
+      color: COLORS.ink,
     },
     compareTotal: {
-      fontSize: 17,
+      fontSize: 16,
       fontWeight: '900',
-      color: colors.coralDark,
-      marginVertical: 2,
+      color: COLORS.coralDark,
+      marginTop: 1,
     },
     compareMeta: {
-      fontSize: 11.5,
+      fontSize: 11,
       fontWeight: '600',
-      color: colors.inkMuted,
+      color: COLORS.inkMuted,
     },
-    blockCard: {
-      backgroundColor: colors.card,
-      borderRadius: 18,
-      borderWidth: 1,
-      borderColor: colors.border,
-      padding: 14,
-      gap: 10,
+    subBlock: {
+      gap: 7,
+      paddingTop: 8,
+      borderTopWidth: 1,
+      borderTopColor: COLORS.borderSoft,
     },
-    catBarRow: {
-      gap: 4,
-    },
+    catBarRow: { gap: 4 },
     catBarTop: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
     },
-    catBarLabel: {
-      fontSize: 12.5,
-      fontWeight: '800',
-      color: colors.ink,
-    },
-    catBarCount: {
-      fontWeight: '600',
-      color: colors.inkMuted,
-    },
-    catBarAmt: {
-      fontSize: 12.5,
-      fontWeight: '900',
-      color: colors.ink,
-    },
+    catBarLabel: { fontSize: 12, fontWeight: '800', color: COLORS.ink },
+    catBarCount: { fontWeight: '600', color: COLORS.inkSoft },
+    catBarAmt: { fontSize: 12, fontWeight: '900', color: COLORS.ink },
     catTrack: {
-      height: 7,
+      height: 6,
       borderRadius: 99,
-      backgroundColor: colors.surfaceMuted,
+      backgroundColor: COLORS.surfaceMuted,
       overflow: 'hidden',
     },
     catFill: {
@@ -1063,68 +1512,119 @@ const createStyles = (colors: ThemeColors, shadows: ThemeShadows) =>
     hitRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-      paddingVertical: 6,
-      borderTopWidth: 1,
-      borderTopColor: colors.borderSoft,
+      gap: 9,
+      paddingVertical: 5,
     },
     hitIconBox: {
-      width: 36,
-      height: 36,
-      borderRadius: 11,
+      width: 32,
+      height: 32,
+      borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    hitIcon: {
-      fontSize: 16,
-    },
+    hitIcon: { fontSize: 15 },
     hitTitle: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: '800',
-      color: colors.ink,
+      color: COLORS.ink,
     },
     hitSub: {
-      fontSize: 11.5,
-      fontWeight: '600',
-      color: colors.inkMuted,
+      fontSize: 11,
+      color: COLORS.inkMuted,
       marginTop: 1,
     },
     hitAmount: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: '900',
-      color: colors.ink,
+      color: COLORS.ink,
     },
     ocrChip: {
-      marginTop: 4,
+      marginTop: 3,
       alignSelf: 'flex-start',
-      backgroundColor: colors.amberSoft,
+      backgroundColor: isDark ? 'rgba(245, 158, 11, 0.14)' : '#FFFBEB',
       borderWidth: 1,
-      borderColor: colors.amberBorder,
-      borderRadius: 8,
-      paddingHorizontal: 8,
+      borderColor: isDark ? 'rgba(245, 158, 11, 0.35)' : '#FDE68A',
+      borderRadius: 7,
+      paddingHorizontal: 6,
       paddingVertical: 2,
     },
     ocrChipText: {
-      fontSize: 11,
+      fontSize: 10.5,
       fontWeight: '700',
-      color: colors.amberText,
+      color: isDark ? '#FCD34D' : '#92400E',
     },
-    tripPillsRow: {
+    expandBtn: {
+      alignSelf: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 99,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      marginTop: 2,
+    },
+    expandBtnText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    followUpRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 8,
+      gap: 7,
+      paddingLeft: 4,
     },
-    tripJumpPill: {
-      paddingHorizontal: 12,
+    followUpChip: {
+      paddingHorizontal: 11,
       paddingVertical: 7,
-      borderRadius: 12,
-      backgroundColor: colors.coralSoft,
+      borderRadius: 99,
+      backgroundColor: COLORS.indigoSoft,
       borderWidth: 1,
-      borderColor: colors.coralBorder,
+      borderColor: COLORS.indigoBorder,
     },
-    tripJumpText: {
-      fontSize: 12.5,
+    followUpChipText: {
+      fontSize: 12,
       fontWeight: '800',
-      color: colors.coralDark,
+      color: COLORS.indigo,
+    },
+    composerBar: {
+      paddingHorizontal: 14,
+      paddingTop: 8,
+      borderTopWidth: 1,
+      borderTopColor: COLORS.borderSoft,
+      backgroundColor: COLORS.canvas,
+    },
+    inputRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: COLORS.card,
+      borderRadius: 24,
+      borderWidth: 1.5,
+      borderColor: COLORS.border,
+      paddingLeft: 16,
+      paddingRight: 6,
+      paddingVertical: 6,
+      ...SHADOWS.card,
+    },
+    input: {
+      flex: 1,
+      fontSize: 14,
+      fontWeight: '600',
+      color: COLORS.ink,
+      paddingVertical: 6,
+    },
+    sendBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sendBtnText: {
+      fontSize: 18,
+      fontWeight: '900',
+      color: '#FFFFFF',
+      marginTop: -1,
     },
   });
