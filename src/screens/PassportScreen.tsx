@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as FileSystem from 'expo-file-system/legacy';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
@@ -19,9 +20,9 @@ import { ThemePreference, useTheme, useThemedStyles } from '../context/ThemeCont
 import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers';
 import { formatDistanceValue, milesToKm } from '../services/distanceUtils';
 import {
-  getOnDeviceAiStatus,
-  LocalAiAvailability,
-  prepareOnDeviceAiModel,
+  getOnDeviceAiDownloadState,
+  LocalAiDownloadState,
+  startOnDeviceAiDownload,
 } from '../services/localAiService';
 import { shareLocalFileSafely } from '../services/shareMediaService';
 import { buildTripSpendLedger } from '../services/spendCurrencyUtils';
@@ -108,14 +109,23 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
   const [draftName, setDraftName] = useState('');
   const [togglingReminders, setTogglingReminders] = useState(false);
   const [togglingAutoBackup, setTogglingAutoBackup] = useState(false);
-  const [aiStatus, setAiStatus] = useState<LocalAiAvailability>('unavailable');
-  const [preparingAi, setPreparingAi] = useState(false);
+  const [aiDownloadState, setAiDownloadState] = useState<LocalAiDownloadState>({
+    status: 'unavailable',
+    bytesDownloaded: 0,
+    totalBytes: 0,
+    error: null,
+  });
+  const [startingAiDownload, setStartingAiDownload] = useState(false);
+  const prevAiStatusRef = useRef<LocalAiDownloadState['status']>('unavailable');
 
   useEffect(() => {
     let active = true;
-    getOnDeviceAiStatus(true)
+    getOnDeviceAiDownloadState()
       .then((st) => {
-        if (active) setAiStatus(st);
+        if (active) {
+          prevAiStatusRef.current = st.status;
+          setAiDownloadState(st);
+        }
       })
       .catch(() => {});
     return () => {
@@ -123,26 +133,49 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
     };
   }, []);
 
+  useEffect(() => {
+    if (aiDownloadState.status !== 'downloading') return;
+    let active = true;
+    const poll = () => {
+      getOnDeviceAiDownloadState()
+        .then((next) => {
+          if (!active) return;
+          const prevStatus = prevAiStatusRef.current;
+          prevAiStatusRef.current = next.status;
+          setAiDownloadState(next);
+          if (prevStatus === 'downloading' && next.status === 'available') {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            Alert.alert(
+              'Gemini Nano Ready ✨',
+              'On-device Gemini Nano is ready via Android AICore! Offline AI Clean and trip summaries are now active.'
+            );
+          }
+        })
+        .catch(() => {});
+    };
+    const timer = setInterval(poll, 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [aiDownloadState.status]);
+
   const handlePrepareOnDeviceAi = async () => {
-    if (preparingAi) return;
-    setPreparingAi(true);
+    if (startingAiDownload) return;
+    setStartingAiDownload(true);
     try {
-      const ok = await prepareOnDeviceAiModel();
-      const next = await getOnDeviceAiStatus(true);
-      setAiStatus(ok ? 'available' : next);
-      if (ok) {
+      const next = await startOnDeviceAiDownload();
+      prevAiStatusRef.current = next.status;
+      setAiDownloadState(next);
+      if (next.status === 'available') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         Alert.alert(
           'Gemini Nano Ready ✨',
           'On-device Gemini Nano is ready via Android AICore! Offline AI Clean and trip summaries are now active.'
         );
-      } else {
-        Alert.alert(
-          'Still Preparing',
-          'Android AICore is preparing Gemini Nano in the background. Make sure you are on Wi-Fi and check back shortly.'
-        );
       }
     } finally {
-      setPreparingAi(false);
+      setStartingAiDownload(false);
     }
   };
 
@@ -908,70 +941,147 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
           />
         </View>
 
-        <View style={styles.switchRow}>
-          <View style={{ flex: 1, marginRight: 10 }}>
-            <Text style={styles.switchTitle}>✨ On-Device AI &amp; Smart Search</Text>
-            <Text style={styles.switchSub}>
-              {aiStatus === 'available'
-                ? 'Ask My Ledger + Gemini Nano (Android AICore) are ready 100% offline. Offline AI Clean is enabled.'
-                : aiStatus === 'downloadable'
-                ? 'Smart offline Q&A & receipt search are active. Tap Prepare to enable Gemini Nano via Android AICore (0 MB app bloat).'
-                : aiStatus === 'downloading'
-                ? 'Smart offline Q&A is active. Android AICore is downloading Gemini Nano in the background…'
-                : 'Smart offline Q&A & receipt search are active. Gemini Nano is not supported on this device (optional offline AI packs planned).'}
-            </Text>
-          </View>
-          {aiStatus === 'downloadable' ? (
-            <TouchableOpacity
-              onPress={handlePrepareOnDeviceAi}
-              disabled={preparingAi}
-              style={{
-                paddingHorizontal: 12,
-                paddingVertical: 7,
-                borderRadius: 10,
-                backgroundColor: colors.indigoSoft,
-                borderWidth: 1,
-                borderColor: colors.indigoBorder,
-              }}
-              activeOpacity={0.85}
-            >
-              {preparingAi ? (
-                <ActivityIndicator size="small" color={colors.indigo} />
-              ) : (
-                <Text style={{ fontSize: 12, fontWeight: '800', color: colors.indigo }}>
-                  Prepare
-                </Text>
-              )}
-            </TouchableOpacity>
-          ) : (
-            <View
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 5,
-                borderRadius: 99,
-                backgroundColor:
-                  aiStatus === 'available' ? colors.emeraldSoft : colors.surfaceMuted,
-                borderWidth: 1,
-                borderColor:
-                  aiStatus === 'available' ? colors.emeraldBorder : colors.border,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: '800',
-                  color: aiStatus === 'available' ? colors.emeraldText : colors.inkMuted,
-                }}
-              >
-                {aiStatus === 'available'
-                  ? 'Nano Ready'
-                  : aiStatus === 'downloading'
-                  ? 'Downloading'
-                  : 'Smart Search'}
-              </Text>
+        {(() => {
+          const { status: aiStatus, bytesDownloaded, totalBytes, error: aiError } = aiDownloadState;
+          const aiPct =
+            totalBytes > 0
+              ? Math.min(100, Math.round((bytesDownloaded / totalBytes) * 100))
+              : null;
+          return (
+            <View style={{ gap: 8 }}>
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={styles.switchTitle}>✨ On-Device AI &amp; Smart Search</Text>
+                  <Text style={styles.switchSub}>
+                    {aiStatus === 'available'
+                      ? 'Ask My Ledger + Gemini Nano (Android AICore) are ready 100% offline. Offline AI Clean is enabled.'
+                      : aiStatus === 'downloading'
+                      ? aiPct !== null
+                        ? `Downloading Gemini Nano · ${formatBytes(bytesDownloaded)} / ${formatBytes(totalBytes)} (${aiPct}%)`
+                        : 'Waiting for Android AICore… (needs Wi-Fi & sufficient battery)'
+                      : aiStatus === 'downloadable'
+                      ? 'Smart offline Q&A & receipt search are active. Tap Prepare to enable Gemini Nano via Android AICore (0 MB app bloat).'
+                      : 'Smart offline Q&A & receipt search are active. Gemini Nano is not supported on this device (optional offline AI packs planned).'}
+                  </Text>
+                </View>
+                {aiStatus === 'downloadable' ? (
+                  <TouchableOpacity
+                    onPress={handlePrepareOnDeviceAi}
+                    disabled={startingAiDownload}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 10,
+                      backgroundColor: colors.indigoSoft,
+                      borderWidth: 1,
+                      borderColor: colors.indigoBorder,
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    {startingAiDownload ? (
+                      <ActivityIndicator size="small" color={colors.indigo} />
+                    ) : (
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: colors.indigo }}>
+                        {aiError ? 'Retry' : 'Prepare'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                ) : aiStatus === 'downloading' ? (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 99,
+                      backgroundColor: colors.indigoSoft,
+                      borderWidth: 1,
+                      borderColor: colors.indigoBorder,
+                    }}
+                  >
+                    <ActivityIndicator size="small" color={colors.indigo} />
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: colors.indigo }}>
+                      {aiPct !== null ? `${aiPct}%` : 'Starting…'}
+                    </Text>
+                  </View>
+                ) : (
+                  <View
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 99,
+                      backgroundColor:
+                        aiStatus === 'available' ? colors.emeraldSoft : colors.surfaceMuted,
+                      borderWidth: 1,
+                      borderColor:
+                        aiStatus === 'available' ? colors.emeraldBorder : colors.border,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '800',
+                        color: aiStatus === 'available' ? colors.emeraldText : colors.inkMuted,
+                      }}
+                    >
+                      {aiStatus === 'available' ? 'Nano Ready' : 'Smart Search'}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {aiStatus === 'downloading' ? (
+                <View style={{ gap: 5 }}>
+                  <View
+                    style={{
+                      height: 6,
+                      borderRadius: 99,
+                      backgroundColor: colors.surfaceMuted,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <View
+                      style={{
+                        height: '100%',
+                        borderRadius: 99,
+                        backgroundColor: colors.indigo,
+                        width: `${Math.max(6, aiPct ?? 12)}%`,
+                      }}
+                    />
+                  </View>
+                  <Text style={{ fontSize: 11, color: colors.inkMuted, lineHeight: 15 }}>
+                    Android AICore downloads Gemini Nano in the background — you can keep using the app.
+                  </Text>
+                </View>
+              ) : null}
+
+              {aiError && aiStatus !== 'downloading' && aiStatus !== 'available' ? (
+                <View
+                  style={{
+                    backgroundColor: colors.amberSoft,
+                    borderWidth: 1,
+                    borderColor: colors.amberBorder,
+                    borderRadius: 10,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: '700',
+                      color: colors.amberText,
+                      lineHeight: 16,
+                    }}
+                  >
+                    ⚠️ {aiError}
+                  </Text>
+                </View>
+              ) : null}
             </View>
-          )}
-        </View>
+          );
+        })()}
 
         <View style={styles.footerActions}>
           <TouchableOpacity onPress={handleExportCsv} style={styles.exportBtn} activeOpacity={0.85}>

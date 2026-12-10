@@ -7,9 +7,11 @@ import {
 } from '../services/ledgerQueryEngine';
 import {
   extractJsonObjectFromLlmOutput,
+  getOnDeviceAiDownloadState,
   getOnDeviceAiStatus,
   LocalAiProvider,
   setLocalAiProvider,
+  startOnDeviceAiDownload,
   summarizeLedgerFactsWithOnDeviceAi,
 } from '../services/localAiService';
 import { filterTripsBySearchAndYear } from '../services/tripSearchHelpers';
@@ -301,5 +303,62 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
       'Exact total: ₹2,275 across 2 bills at Saffron.'
     );
     expect(summary).toContain('₹2,275');
+  });
+
+  it('reports live download progress and human-readable AICore errors without blocking', async () => {
+    // Safe default in Node/Jest when native AICore module is absent
+    const fallback = await getOnDeviceAiDownloadState();
+    expect(fallback).toEqual({
+      status: 'unavailable',
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      error: null,
+    });
+
+    let callCount = 0;
+    const mockDownloadingProvider: LocalAiProvider = {
+      id: 'gemini_nano',
+      displayName: 'Mock Gemini Nano',
+      getStatus: async () => (callCount >= 2 ? 'available' : 'downloading'),
+      prepare: async () => true,
+      startDownload: async () => ({
+        status: 'downloading',
+        bytesDownloaded: 0,
+        totalBytes: 1_500_000_000,
+        error: null,
+      }),
+      getDownloadState: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            status: 'downloading',
+            bytesDownloaded: 300_000_000,
+            totalBytes: 1_500_000_000,
+            error: null,
+          };
+        }
+        return {
+          status: 'downloadable',
+          bytesDownloaded: 0,
+          totalBytes: 0,
+          error: 'Android paused the download to save battery — plug in or charge up and retry.',
+        };
+      },
+      generateText: async () => null,
+    };
+    setLocalAiProvider(mockDownloadingProvider);
+
+    const started = await startOnDeviceAiDownload();
+    expect(started.status).toBe('downloading');
+    expect(started.totalBytes).toBe(1_500_000_000);
+    expect(started.error).toBeNull();
+
+    const mid = await getOnDeviceAiDownloadState();
+    expect(mid.status).toBe('downloading');
+    expect(mid.bytesDownloaded).toBe(300_000_000);
+
+    const errored = await getOnDeviceAiDownloadState();
+    expect(errored.status).toBe('downloadable');
+    expect(errored.error).toContain('save battery');
   });
 });

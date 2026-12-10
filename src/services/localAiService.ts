@@ -11,9 +11,16 @@ export interface LocalAiGenerateOptions {
   maxOutputTokens?: number;
 }
 
+export interface LocalAiDownloadState {
+  status: LocalAiAvailability;
+  bytesDownloaded: number;
+  totalBytes: number;
+  error: string | null;
+}
+
 /**
  * Pluggable on-device AI provider contract.
- * - Phase 1 (v0.9.5): `geminiNanoProvider` via Android ML Kit GenAI (AICore, 0 MB bundled).
+ * - Phase 1 (v0.9.5+): `geminiNanoProvider` via Android ML Kit GenAI (AICore, 0 MB bundled).
  * - Phase 2 (future): drop-in downloadable GGUF provider (`llama.rn`) with zero UI changes.
  */
 export interface LocalAiProvider {
@@ -21,6 +28,8 @@ export interface LocalAiProvider {
   displayName: string;
   getStatus(): Promise<LocalAiAvailability>;
   prepare(): Promise<boolean>;
+  startDownload?(): Promise<LocalAiDownloadState>;
+  getDownloadState?(): Promise<LocalAiDownloadState>;
   generateText(prompt: string, opts?: LocalAiGenerateOptions): Promise<string | null>;
 }
 
@@ -40,14 +49,34 @@ const geminiNanoProvider: LocalAiProvider = {
     }
   },
   async prepare(): Promise<boolean> {
+    const res = await this.startDownload!();
+    return res.status === 'available';
+  },
+  async startDownload(): Promise<LocalAiDownloadState> {
     try {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const mod = require('../../modules/local-genai') as {
-        downloadGeminiNanoNative: () => Promise<boolean>;
+        startGeminiNanoDownloadNative: () => Promise<LocalAiDownloadState>;
       };
-      return await mod.downloadGeminiNanoNative();
+      return await mod.startGeminiNanoDownloadNative();
     } catch {
-      return false;
+      return {
+        status: 'unavailable',
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        error: 'On-device AI module is unavailable on this runtime.',
+      };
+    }
+  },
+  async getDownloadState(): Promise<LocalAiDownloadState> {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const mod = require('../../modules/local-genai') as {
+        getGeminiNanoDownloadStateNative: () => Promise<LocalAiDownloadState>;
+      };
+      return await mod.getGeminiNanoDownloadStateNative();
+    } catch {
+      return { status: 'unavailable', bytesDownloaded: 0, totalBytes: 0, error: null };
     }
   },
   async generateText(
@@ -111,6 +140,30 @@ export async function prepareOnDeviceAiModel(): Promise<boolean> {
     cachedStatus = { value: 'available', at: Date.now() };
   }
   return ok;
+}
+
+export async function startOnDeviceAiDownload(): Promise<LocalAiDownloadState> {
+  cachedStatus = null;
+  if (activeProvider.startDownload) {
+    const state = await activeProvider.startDownload();
+    cachedStatus = { value: state.status, at: Date.now() };
+    return state;
+  }
+  const ok = await activeProvider.prepare();
+  const status: LocalAiAvailability = ok ? 'available' : await activeProvider.getStatus();
+  cachedStatus = { value: status, at: Date.now() };
+  return { status, bytesDownloaded: 0, totalBytes: 0, error: null };
+}
+
+export async function getOnDeviceAiDownloadState(): Promise<LocalAiDownloadState> {
+  if (activeProvider.getDownloadState) {
+    const state = await activeProvider.getDownloadState();
+    cachedStatus = { value: state.status, at: Date.now() };
+    return state;
+  }
+  const status = await activeProvider.getStatus();
+  cachedStatus = { value: status, at: Date.now() };
+  return { status, bytesDownloaded: 0, totalBytes: 0, error: null };
 }
 
 /**
