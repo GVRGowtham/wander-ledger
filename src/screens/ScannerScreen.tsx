@@ -63,6 +63,7 @@ import { enrichFlightDetails, FlightEnrichmentResult } from '../services/flightE
 import { formatFlightDistance } from '../services/distanceUtils';
 import { convertCurrency } from '../services/fxService';
 import { compressAndSaveReceiptUri } from '../services/mediaService';
+import { isOnDeviceAiReady } from '../services/localAiService';
 import { recognizeTextWithDiagnostics } from '../services/nativeOcr';
 import {
   detectCurrencyWithConfidence,
@@ -185,6 +186,8 @@ export const ScannerScreen: React.FC<Props> = ({
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkSaveProgress, setBulkSaveProgress] = useState('');
   const [rotatingBulkDraftId, setRotatingBulkDraftId] = useState<string | null>(null);
+  const [aiCleaningBulkDraftId, setAiCleaningBulkDraftId] = useState<string | null>(null);
+  const [onDeviceAiReady, setOnDeviceAiReady] = useState(false);
   const [pendingMultiChoice, setPendingMultiChoice] = useState<{
     images: PickedImageWithMeta[];
     sourceLabel: string;
@@ -202,6 +205,11 @@ export const ScannerScreen: React.FC<Props> = ({
 
   useEffect(() => {
     unmountedRef.current = false;
+    isOnDeviceAiReady()
+      .then((ready) => {
+        if (!unmountedRef.current) setOnDeviceAiReady(ready);
+      })
+      .catch(() => {});
     return () => {
       unmountedRef.current = true;
     };
@@ -587,6 +595,52 @@ export const ScannerScreen: React.FC<Props> = ({
       await processImageBatch([rotatedUri], sourceSummary || 'ROTATED SCAN', false);
     } catch {
       setBusy(false);
+    }
+  };
+
+  const handleAiCleanBulkDraft = async (id: string) => {
+    const target = bulkDraftsRef.current.find((d) => d.id === id);
+    if (!target || !target.rawOcrText || aiCleaningBulkDraftId) return;
+    setAiCleaningBulkDraftId(id);
+    try {
+      const activeTripId = bulkTripIdRef.current;
+      const tripCurr = getTripCurrenciesById(activeTripId);
+      const fallbackCurr =
+        target.currency ||
+        (tripCurr.length === 1 ? tripCurr[0] : homeCurrency);
+
+      const outcome = await extractDocumentWithAi(
+        target.rawOcrText,
+        fallbackCurr,
+        target.sourceUri,
+        'receipt'
+      );
+      if (unmountedRef.current) return;
+
+      if (outcome.result.kind === 'receipt') {
+        const cleaned = outcome.result;
+        const patch: Partial<BulkBillDraft> = {
+          ...(cleaned.merchant ? { merchant: cleaned.merchant } : {}),
+          ...(cleaned.amount > 0 ? { amount: String(cleaned.amount) } : {}),
+          ...(cleaned.currency ? { currency: cleaned.currency, currencyConfident: true } : {}),
+          ...(cleaned.date ? { date: cleaned.date, dateSource: 'ocr' } : {}),
+          ...(cleaned.category
+            ? {
+                autoCategory: cleaned.category,
+                category:
+                  appliedBatchCategoryRef.current !== 'auto'
+                    ? appliedBatchCategoryRef.current
+                    : cleaned.category,
+              }
+            : {}),
+        };
+        handleUpdateBulkDraft(id, patch);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setAiCleaningBulkDraftId(null);
+      }
     }
   };
 
@@ -1066,13 +1120,13 @@ export const ScannerScreen: React.FC<Props> = ({
         setEnrichment(null);
       }
       setScanResult(outcome.result);
-      if (outcome.source === 'ai') {
+      if (outcome.source === 'on_device_ai' || outcome.source === 'cloud_ai') {
         setAiCleanedBadge(true);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       } else {
         Alert.alert(
-          'Offline Mode Active',
-          'Cloud AI cleanup requires an internet connection & Gemini key on Supabase. We ran our enhanced offline extractor instead—you can still tap any field to adjust it!'
+          'Offline Extractor Used',
+          'On-device Gemini Nano could not parse extra fields for this bill, so we ran our enhanced offline extractor instead—you can still tap any field to adjust it!'
         );
       }
     } finally {
@@ -1565,6 +1619,8 @@ export const ScannerScreen: React.FC<Props> = ({
         onRemoveDraft={handleRemoveBulkDraft}
         onRotateDraft={handleRotateBulkDraft}
         rotatingDraftId={rotatingBulkDraftId}
+        onAiCleanDraft={onDeviceAiReady ? handleAiCleanBulkDraft : undefined}
+        aiCleaningDraftId={aiCleaningBulkDraftId}
         onAddMoreCamera={() => {
           setCaptureBatchMode(true);
           setCameraMode('document');
@@ -2121,18 +2177,24 @@ export const ScannerScreen: React.FC<Props> = ({
                     </TouchableOpacity>
                   ))}
 
-                  <TouchableOpacity
-                    onPress={handleAiClean}
-                    disabled={aiCleaning}
-                    style={styles.aiCleanChip}
-                    activeOpacity={0.85}
-                  >
-                    {aiCleaning ? (
-                      <ActivityIndicator size="small" color={isDark ? '#E9D5FF' : '#6D28D9'} />
-                    ) : (
-                      <Text style={styles.aiCleanText}>🪄 AI Clean</Text>
-                    )}
-                  </TouchableOpacity>
+                  {(onDeviceAiReady ||
+                    Boolean(
+                      process.env.EXPO_PUBLIC_SUPABASE_URL &&
+                        process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+                    )) && (
+                    <TouchableOpacity
+                      onPress={handleAiClean}
+                      disabled={aiCleaning}
+                      style={styles.aiCleanChip}
+                      activeOpacity={0.85}
+                    >
+                      {aiCleaning ? (
+                        <ActivityIndicator size="small" color={isDark ? '#E9D5FF' : '#6D28D9'} />
+                      ) : (
+                        <Text style={styles.aiCleanText}>🪄 AI Clean</Text>
+                      )}
+                    </TouchableOpacity>
+                  )}
                 </View>
               )}
 

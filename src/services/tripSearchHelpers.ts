@@ -1,4 +1,4 @@
-import { Flight, Memory, Stay, TransportLeg, Trip, TripStop } from '../types/models';
+import { Expense, Flight, Memory, Stay, TransportLeg, Trip, TripStop } from '../types/models';
 
 export interface TripSearchIndexData {
   flights: Flight[];
@@ -6,6 +6,7 @@ export interface TripSearchIndexData {
   stops: TripStop[];
   stays: Stay[];
   memories: Memory[];
+  expenses?: Expense[];
 }
 
 /**
@@ -24,7 +25,8 @@ export function extractTripYears(trips: Trip[]): string[] {
 
 /**
  * Filters trips by optional year (`'all'` or `'YYYY'`) and free-text query matching
- * trip metadata, co-travelers, flight routes/airlines, transports, stops, stays, and memory stories.
+ * trip metadata, co-travelers, flight routes/airlines, transports, stops, stays,
+ * memory stories, and expense/receipt OCR text.
  */
 export function filterTripsBySearchAndYear(
   trips: Trip[],
@@ -71,6 +73,9 @@ export function filterTripsBySearchAndYear(
   }
   for (const m of data.memories) {
     push(m.tripId, m.title, m.note, m.placeName, m.moodSticker, m.authorName);
+  }
+  for (const exp of data.expenses ?? []) {
+    push(exp.tripId, exp.merchant, exp.notes, exp.receiptRawText);
   }
 
   return list.filter((t) => {

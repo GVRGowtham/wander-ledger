@@ -38,6 +38,7 @@ import {
   IgSingleCanvas,
 } from '../components/instagram/IgPostcardCanvas';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
+import { AskLedgerModal } from '../components/modals/AskLedgerModal';
 import {
   ReceiptLightboxItem,
   ReceiptLightboxModal,
@@ -231,6 +232,9 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [memMood, setMemMood] = useState(MOOD_STICKERS[0]);
   const [memPhotoUri, setMemPhotoUri] = useState<string | undefined>(undefined);
   const [memThumbUri, setMemThumbUri] = useState<string | undefined>(undefined);
+
+  // Scoped Ask My Ledger modal
+  const [askModalOpen, setAskModalOpen] = useState(false);
 
   // Unified Add / Edit Travel Modal (Flight OR Train / Bus / Ferry / Rental Car / Own Car)
   const [flightModal, setFlightModal] = useState(false);
@@ -1535,6 +1539,14 @@ export const TripDetailScreen: React.FC<Props> = ({
                 </Text>
               </TouchableOpacity>
             )}
+            <TouchableOpacity
+              onPress={() => setAskModalOpen(true)}
+              style={styles.iconGlassBtn}
+              activeOpacity={0.85}
+              accessibilityLabel="Ask about this trip"
+            >
+              <Text style={styles.glassBtnText}>✨</Text>
+            </TouchableOpacity>
             <TouchableOpacity
               onPress={handleSharePostcard}
               disabled={sharingPostcard}
@@ -3574,6 +3586,13 @@ export const TripDetailScreen: React.FC<Props> = ({
       <ReceiptLightboxModal
         item={lightboxReceipt}
         onClose={() => setLightboxReceipt(null)}
+      />
+
+      {/* SCOPED ASK MY LEDGER MODAL */}
+      <AskLedgerModal
+        visible={askModalOpen}
+        scopedTripId={trip.id}
+        onClose={() => setAskModalOpen(false)}
       />
       </View>
     </View>

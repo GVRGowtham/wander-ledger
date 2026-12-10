@@ -62,6 +62,8 @@ interface Props {
   onRemoveDraft: (id: string) => void;
   onRotateDraft?: (id: string) => void | Promise<void>;
   rotatingDraftId?: string | null;
+  onAiCleanDraft?: (id: string) => void | Promise<void>;
+  aiCleaningDraftId?: string | null;
   onAddMoreCamera: () => void;
   onAddMoreGallery: () => void;
   onBack: () => void;
@@ -87,6 +89,8 @@ export const BulkBillReviewView: React.FC<Props> = ({
   onRemoveDraft,
   onRotateDraft,
   rotatingDraftId = null,
+  onAiCleanDraft,
+  aiCleaningDraftId = null,
   onAddMoreCamera,
   onAddMoreGallery,
   onBack,
@@ -724,30 +728,62 @@ export const BulkBillReviewView: React.FC<Props> = ({
                     />
                   </View>
 
-                  {onRotateDraft && (
-                    <TouchableOpacity
-                      onPress={() => {
-                        if (rotatingDraftId !== draft.id) {
-                          Haptics.selectionAsync().catch(() => {});
-                          onRotateDraft(draft.id);
-                        }
-                      }}
-                      disabled={rotatingDraftId === draft.id || isScanning}
-                      style={[
-                        styles.rotateInlineBtn,
-                        (rotatingDraftId === draft.id || isScanning) && { opacity: 0.6 },
-                      ]}
-                      activeOpacity={0.85}
-                    >
-                      {rotatingDraftId === draft.id ? (
-                        <ActivityIndicator size="small" color={colors.coral} />
+                  {(onRotateDraft || (onAiCleanDraft && draft.rawOcrText)) && (
+                    <View style={styles.inlineToolsRow}>
+                      {onRotateDraft && (
+                        <TouchableOpacity
+                          onPress={() => {
+                            if (rotatingDraftId !== draft.id) {
+                              Haptics.selectionAsync().catch(() => {});
+                              onRotateDraft(draft.id);
+                            }
+                          }}
+                          disabled={rotatingDraftId === draft.id || isScanning}
+                          style={[
+                            styles.rotateInlineBtn,
+                            { flex: 1 },
+                            (rotatingDraftId === draft.id || isScanning) && { opacity: 0.6 },
+                          ]}
+                          activeOpacity={0.85}
+                        >
+                          {rotatingDraftId === draft.id ? (
+                            <ActivityIndicator size="small" color={colors.coral} />
+                          ) : null}
+                          <Text style={styles.rotateInlineBtnText} numberOfLines={1}>
+                            {rotatingDraftId === draft.id
+                              ? 'Rotating…'
+                              : '↻ Rotate 90° & Re-scan'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+
+                      {onAiCleanDraft && draft.rawOcrText ? (
+                        <TouchableOpacity
+                          onPress={() => {
+                            if (aiCleaningDraftId !== draft.id) {
+                              Haptics.selectionAsync().catch(() => {});
+                              onAiCleanDraft(draft.id);
+                            }
+                          }}
+                          disabled={aiCleaningDraftId === draft.id || isScanning}
+                          style={[
+                            styles.aiCleanInlineBtn,
+                            (aiCleaningDraftId === draft.id || isScanning) && { opacity: 0.6 },
+                          ]}
+                          activeOpacity={0.85}
+                        >
+                          {aiCleaningDraftId === draft.id ? (
+                            <ActivityIndicator
+                              size="small"
+                              color={isDark ? '#E9D5FF' : '#6D28D9'}
+                            />
+                          ) : null}
+                          <Text style={styles.aiCleanInlineBtnText} numberOfLines={1}>
+                            {aiCleaningDraftId === draft.id ? 'Cleaning…' : '🪄 AI Clean'}
+                          </Text>
+                        </TouchableOpacity>
                       ) : null}
-                      <Text style={styles.rotateInlineBtnText}>
-                        {rotatingDraftId === draft.id
-                          ? 'Rotating & re-scanning…'
-                          : '↻ Photo sideways? Rotate 90° & Re-scan'}
-                      </Text>
-                    </TouchableOpacity>
+                    </View>
                   )}
                 </View>
               )}
@@ -1387,14 +1423,19 @@ const createStyles = (colors: ThemeColors, shadows: ThemeShadows) =>
       fontWeight: '900',
       color: '#FFFFFF',
     },
-    rotateInlineBtn: {
+    inlineToolsRow: {
       marginTop: 12,
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
       gap: 8,
+    },
+    rotateInlineBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
       paddingVertical: 9,
-      paddingHorizontal: 12,
+      paddingHorizontal: 10,
       borderRadius: 12,
       backgroundColor: colors.surfaceMuted,
       borderWidth: 1,
@@ -1404,5 +1445,22 @@ const createStyles = (colors: ThemeColors, shadows: ThemeShadows) =>
       fontSize: 12,
       fontWeight: '800',
       color: colors.coral,
+    },
+    aiCleanInlineBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 9,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+      backgroundColor: colors.indigoSoft,
+      borderWidth: 1,
+      borderColor: colors.indigoBorder,
+    },
+    aiCleanInlineBtnText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: colors.indigo,
     },
   });

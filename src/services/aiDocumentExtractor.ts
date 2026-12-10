@@ -5,11 +5,12 @@ import {
   lookupAirport,
 } from '../db/airportsData';
 import { ExpenseCategory, ScanResult } from '../types/models';
+import { cleanDocumentWithOnDeviceAi } from './localAiService';
 import { parseDocumentOcrText } from './ocrParser';
 
 export interface AiExtractionOutcome {
   result: ScanResult;
-  source: 'ai' | 'offline_fallback';
+  source: 'on_device_ai' | 'cloud_ai' | 'offline_fallback';
 }
 
 const VALID_CATEGORIES = new Set<ExpenseCategory>([
@@ -24,12 +25,12 @@ const VALID_CATEGORIES = new Set<ExpenseCategory>([
 ]);
 
 /**
- * Optional Phase-2 1-tap AI Clean for messy / multi-column / foreign-language
- * receipts & booking confirmations.
+ * 1-tap AI Clean for messy / multi-column / foreign-language receipts & bookings.
  *
- * Strictly opt-in (only runs when the user taps "🪄 AI Clean" on the Review card).
- * Calls Supabase Edge Function `parse-travel-doc` (Gemini Flash JSON mode) and
- * falls back cleanly to offline heuristics if offline or cloud AI is not configured.
+ * Strictly opt-in (runs when user taps "🪄 AI Clean"):
+ * 1. Tries on-device Gemini Nano (Android AICore / ML Kit GenAI) completely offline first.
+ * 2. Falls back to optional Supabase Edge Function `parse-travel-doc` if configured & online.
+ * 3. Always falls back gracefully to deterministic offline heuristics (`parseDocumentOcrText`).
  */
 export async function extractDocumentWithAi(
   rawText: string,
@@ -37,6 +38,31 @@ export async function extractDocumentWithAi(
   imageUri?: string,
   preferredKind?: 'flight' | 'transport' | 'hotel' | 'receipt'
 ): Promise<AiExtractionOutcome> {
+  // 1. Try 100% offline on-device AI (Gemini Nano via localAiService)
+  if (rawText.trim().length >= 6) {
+    try {
+      const localJson = await cleanDocumentWithOnDeviceAi(
+        rawText,
+        defaultCurrency,
+        preferredKind
+      );
+      if (localJson) {
+        const mapped = mapAiJsonToScanResult(
+          localJson,
+          rawText,
+          defaultCurrency,
+          imageUri
+        );
+        if (mapped) {
+          return { result: mapped, source: 'on_device_ai' };
+        }
+      }
+    } catch {
+      // Fall through cleanly
+    }
+  }
+
+  // 2. Optional cloud fallback if Supabase AI is configured
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
   const supabaseAnon = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -82,7 +108,7 @@ export async function extractDocumentWithAi(
         const json = await res.json();
         const mapped = mapAiJsonToScanResult(json, rawText, defaultCurrency, imageUri);
         if (mapped) {
-          return { result: mapped, source: 'ai' };
+          return { result: mapped, source: 'cloud_ai' };
         }
       }
     } catch {

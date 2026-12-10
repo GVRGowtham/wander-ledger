@@ -9,10 +9,12 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
+import { AskLedgerModal } from '../components/modals/AskLedgerModal';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { getTripDayProgress, getTripStatus } from '../db/database';
 import { formatDistance, milesToKm } from '../services/distanceUtils';
+import { isLikelyLedgerQuestion } from '../services/ledgerQueryEngine';
 import {
   deriveGlobalTravelGeography,
   formatCompactFlags,
@@ -43,6 +45,7 @@ export const TripsHubScreen: React.FC<Props> = ({
   const {
     profile,
     trips,
+    allExpenses,
     allFlights,
     allTransports,
     allStops,
@@ -58,6 +61,13 @@ export const TripsHubScreen: React.FC<Props> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [askModalOpen, setAskModalOpen] = useState(false);
+  const [askInitialQuery, setAskInitialQuery] = useState('');
+
+  const openAskLedger = (q?: string) => {
+    setAskInitialQuery((q ?? searchQuery).trim());
+    setAskModalOpen(true);
+  };
 
   const tripYears = useMemo(() => extractTripYears(trips), [trips]);
   const activeYear =
@@ -72,9 +82,24 @@ export const TripsHubScreen: React.FC<Props> = ({
         stops: allStops,
         stays: allStays,
         memories: allMemories,
+        expenses: allExpenses,
       }),
-    [trips, searchQuery, activeYear, allFlights, allTransports, allStops, allStays, allMemories]
+    [
+      trips,
+      searchQuery,
+      activeYear,
+      allFlights,
+      allTransports,
+      allStops,
+      allStays,
+      allMemories,
+      allExpenses,
+    ]
   );
+
+  const showAskHandoff =
+    searchQuery.trim().length >= 3 &&
+    (isLikelyLedgerQuestion(searchQuery) || filteredTrips.length === 0);
 
   const activeTrips = trips.filter((t) => getTripStatus(t) === 'active');
   const upcomingTrips = trips
@@ -94,6 +119,7 @@ export const TripsHubScreen: React.FC<Props> = ({
   const nextUpcoming = upcomingTrips[0];
 
   return (
+    <>
     <ScrollView
       style={styles.root}
       contentContainerStyle={styles.content}
@@ -121,7 +147,7 @@ export const TripsHubScreen: React.FC<Props> = ({
         </TouchableOpacity>
       </View>
 
-      {/* Search & Year Filter Strip (shown once user has at least 1 trip) */}
+      {/* Search & Ask Hybrid Bar + Year Filter Strip */}
       {trips.length > 0 && (
         <View style={styles.searchSection}>
           <View style={styles.searchBar}>
@@ -129,10 +155,15 @@ export const TripsHubScreen: React.FC<Props> = ({
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Search trips, cities, flights, memories..."
+              placeholder="Search trips, bills, or tap ✨ Ask..."
               placeholderTextColor={colors.inkSoft}
               style={styles.searchInput}
               returnKeyType="search"
+              onSubmitEditing={() => {
+                if (isLikelyLedgerQuestion(searchQuery)) {
+                  openAskLedger(searchQuery);
+                }
+              }}
             />
             {searchQuery.length > 0 && (
               <TouchableOpacity
@@ -143,7 +174,28 @@ export const TripsHubScreen: React.FC<Props> = ({
                 <Text style={styles.searchClearText}>✕</Text>
               </TouchableOpacity>
             )}
+            <TouchableOpacity
+              onPress={() => openAskLedger(searchQuery)}
+              style={styles.askEmbeddedPill}
+              activeOpacity={0.85}
+              accessibilityLabel="Ask My Ledger"
+            >
+              <Text style={styles.askEmbeddedPillText}>✨ Ask</Text>
+            </TouchableOpacity>
           </View>
+
+          {showAskHandoff && (
+            <TouchableOpacity
+              onPress={() => openAskLedger(searchQuery)}
+              style={styles.askHandoffBanner}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.askHandoffText} numberOfLines={1}>
+                ✨ Ask your ledger about &ldquo;{searchQuery.trim()}&rdquo;
+              </Text>
+              <Text style={styles.askHandoffArrow}>→</Text>
+            </TouchableOpacity>
+          )}
 
           {tripYears.length > 0 && (
             <ScrollView
@@ -193,7 +245,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               <Text style={{ fontSize: 28 }}>🗺️</Text>
               <Text style={styles.filterEmptyTitle}>No matching trips found</Text>
               <Text style={styles.filterEmptySub}>
-                Try searching by city, country, airline, hotel, or a word from your memory notes.
+                Try searching by city, restaurant, hotel, or tap ✨ Ask to query exact totals and receipt line items.
               </Text>
             </View>
           ) : (
@@ -475,6 +527,13 @@ export const TripsHubScreen: React.FC<Props> = ({
         </>
       )}
     </ScrollView>
+    <AskLedgerModal
+      visible={askModalOpen}
+      initialQuery={askInitialQuery}
+      onClose={() => setAskModalOpen(false)}
+      onOpenTrip={onOpenTrip}
+    />
+    </>
   );
 };
 
@@ -1005,6 +1064,42 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       justifyContent: 'center',
     },
     searchClearText: { fontSize: 11, fontWeight: '900', color: COLORS.inkMuted },
+    askEmbeddedPill: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 11,
+      backgroundColor: COLORS.coralSoft,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+    },
+    askEmbeddedPillText: {
+      fontSize: 12,
+      fontWeight: '900',
+      color: COLORS.coralDark,
+    },
+    askHandoffBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: COLORS.coralSoft,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+      borderRadius: 14,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      gap: 8,
+    },
+    askHandoffText: {
+      flex: 1,
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
+    askHandoffArrow: {
+      fontSize: 14,
+      fontWeight: '900',
+      color: COLORS.coralDark,
+    },
     yearChipsRow: { gap: 8, paddingVertical: 2 },
     yearChip: {
       paddingHorizontal: 12,
