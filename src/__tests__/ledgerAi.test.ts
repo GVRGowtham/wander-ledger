@@ -212,11 +212,39 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     expect(tripsHit.map((t) => t.id)).toEqual(['t_masi']);
   });
 
+  it('includes stays (hotels/resorts) in total trip spend, lodging spend, and category breakdown', () => {
+    const total = answerLedgerQuestion('How much did I spend on my Masinagudi trip?', SAMPLE_DATASET);
+    expect(total.kind).toBe('spend_total');
+    // 1045 + 1230 + 3200 (bills) + 16000 (Jungle Hut Resort) = 21,475
+    expect(total.headline).toContain('21,475');
+    expect(total.subline).toContain('1 stay');
+    expect(total.matchedStays).toHaveLength(1);
+    expect(total.matchedStays[0].stay.name).toBe('Jungle Hut Resort');
+    expect(total.categoryBreakdown[0]).toEqual({
+      category: 'lodging',
+      amountHome: 16000,
+      count: 1,
+    });
+    expect(total.factSummaryForAi).toContain('Jungle Hut Resort');
+
+    const hotelOnly = answerLedgerQuestion('How much did I spend on accommodation in Masinagudi?', SAMPLE_DATASET);
+    expect(hotelOnly.kind).toBe('spend_total');
+    expect(hotelOnly.headline).toContain('16,000');
+    expect(hotelOnly.matchedStays).toHaveLength(1);
+    expect(hotelOnly.matchedExpenses).toHaveLength(0);
+  });
+
   it('handles superlatives, stays, flight distance, trip comparisons, and summaries', () => {
     const biggest = answerLedgerQuestion('Biggest expense in Masinagudi?', SAMPLE_DATASET);
     expect(biggest.kind).toBe('superlative');
-    expect(biggest.headline).toContain('IndianOil Petrol Bunk');
-    expect(biggest.headline).toContain('3,200');
+    // Jungle Hut Resort (₹16,000) is the biggest overall expense on the trip
+    expect(biggest.headline).toContain('Jungle Hut Resort');
+    expect(biggest.headline).toContain('16,000');
+
+    const biggestFuel = answerLedgerQuestion('Biggest fuel expense in Masinagudi?', SAMPLE_DATASET);
+    expect(biggestFuel.kind).toBe('superlative');
+    expect(biggestFuel.headline).toContain('IndianOil Petrol Bunk');
+    expect(biggestFuel.headline).toContain('3,200');
 
     const stays = answerLedgerQuestion('Which hotel did I stay at in Masinagudi?', SAMPLE_DATASET);
     expect(stays.kind).toBe('stays');
@@ -226,8 +254,9 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     const cmp = answerLedgerQuestion('Compare Masinagudi vs Tokyo', SAMPLE_DATASET);
     expect(cmp.kind).toBe('compare');
     expect(cmp.comparison).toHaveLength(2);
-    expect(cmp.comparison![0].totalSpentHome).toBe(5475);
-    expect(cmp.comparison![1].totalSpentHome).toBe(1350);
+    // Masinagudi: 5475 bills + 16000 stay = 21475; Tokyo: 1350 bill + 51520 stay (92000 JPY @ 84/150) = 52870
+    expect(cmp.comparison![0].totalSpentHome).toBe(21475);
+    expect(cmp.comparison![1].totalSpentHome).toBe(52870);
 
     const miles = answerLedgerQuestion('How many miles did I fly in 2026?', SAMPLE_DATASET);
     expect(miles.kind).toBe('flights_distance');
@@ -237,6 +266,7 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     const recap = answerLedgerQuestion('Summarize my Masinagudi trip', SAMPLE_DATASET);
     expect(recap.kind).toBe('summary');
     expect(recap.prefersAiSummary).toBe(true);
+    expect(recap.subline).toContain('21,475');
     expect(recap.factSummaryForAi).toContain('Masinagudi Getaway');
     expect(recap.factSummaryForAi).toContain('Jungle Hut Resort');
   });

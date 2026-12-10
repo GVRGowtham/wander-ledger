@@ -72,6 +72,7 @@ export const AskLedgerModal: React.FC<Props> = ({
     allStays,
     allMemories,
     fxRates,
+    fxSnapshots,
   } = useApp();
 
   const homeCurrency = (profile?.homeCurrency || 'USD').toUpperCase();
@@ -131,6 +132,7 @@ export const AskLedgerModal: React.FC<Props> = ({
       stays: allStays,
       memories: allMemories,
       fxRates,
+      fxSnapshots,
       homeCurrency,
       distanceUnit,
     }),
@@ -143,6 +145,7 @@ export const AskLedgerModal: React.FC<Props> = ({
       allStays,
       allMemories,
       fxRates,
+      fxSnapshots,
       homeCurrency,
       distanceUnit,
     ]
@@ -446,7 +449,8 @@ export const AskLedgerModal: React.FC<Props> = ({
                         {formatMoney(c.totalSpentHome, homeCurrency)}
                       </Text>
                       <Text style={styles.compareMeta}>
-                        {c.days} {c.days === 1 ? 'day' : 'days'} · {c.expenseCount} bills
+                        {c.days} {c.days === 1 ? 'day' : 'days'} · {c.expenseCount}{' '}
+                        {c.expenseCount === 1 ? 'item' : 'items'}
                       </Text>
                       <Text style={styles.compareMeta}>🧭 {c.distanceLabel}</Text>
                       {c.topCategory && (
