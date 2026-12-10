@@ -1,6 +1,8 @@
 import { ExpenseCategory } from '../types/models';
 
 export type RichQueryIntent =
+  | 'geography'
+  | 'trips_overview'
   | 'spend_total'
   | 'budget_check'
   | 'daily_average'
@@ -16,8 +18,19 @@ export type RichQueryIntent =
   | 'summary'
   | 'open_qa';
 
+/**
+ * Controls what compact visual attachment (if any) renders below the assistant's
+ * conversational reply so chat bubbles stay clean, chat-first, and strictly relevant.
+ */
+export type AnswerDisplayMode =
+  | 'text_only'
+  | 'geo_chips'
+  | 'matched_items'
+  | 'compact_spend';
+
 export interface LedgerConversationContext {
   activeTripIds: string[];
+  activeCountries: string[];
   activeYear: string | null;
   activeMonth: number | null; // 1..12
   includeCategories: ExpenseCategory[];
@@ -26,10 +39,12 @@ export interface LedgerConversationContext {
   maxAmountHome: number | null;
   lastIntent: RichQueryIntent | null;
   lastSearchText: string | null;
+  lastToolSummary: string | null;
 }
 
 export const EMPTY_CONVERSATION_CONTEXT: LedgerConversationContext = {
   activeTripIds: [],
+  activeCountries: [],
   activeYear: null,
   activeMonth: null,
   includeCategories: [],
@@ -38,6 +53,7 @@ export const EMPTY_CONVERSATION_CONTEXT: LedgerConversationContext = {
   maxAmountHome: null,
   lastIntent: null,
   lastSearchText: null,
+  lastToolSummary: null,
 };
 
 export interface LedgerQueryPlan {

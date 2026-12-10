@@ -8,6 +8,7 @@ import {
   isLikelyLedgerQuestion,
   LedgerQueryDataset,
   parseDeterministicQueryPlan,
+  shouldUseNanoNlu,
 } from '../services/ledgerQueryEngine';
 import {
   extractJsonObjectFromLlmOutput,
@@ -515,7 +516,7 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
       getStatus: async () => 'available',
       prepare: async () => true,
       generateText: async (prompt) => {
-        if (prompt.includes('minified JSON query plan')) {
+        if (prompt.includes('Return ONLY minified JSON')) {
           // Includes a bogus trip ID alongside a real one to verify strict sanitization
           return '{"intent":"spend_total","tripIds":["t_masi","hallucinated_id"],"excludeCategories":["lodging","bogus_cat"],"isFollowUp":true}';
         }
@@ -544,5 +545,48 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
       []
     );
     expect(reply).toContain('₹5,475');
+  });
+
+  it('answers geography & trips overview cleanly with zero spend clutter and supports 2-speed Nano routing', () => {
+    const geoAns = answerLedgerQuestion('How many countries across my trips?', SAMPLE_DATASET);
+    expect(geoAns.kind).toBe('geography');
+    expect(geoAns.displayMode).toBe('geo_chips');
+    expect(geoAns.matchedCountries?.map((c) => c.country)).toEqual(
+      expect.arrayContaining(['India', 'Japan'])
+    );
+    // Zero spend clutter in visual attachment or prompt facts
+    expect(geoAns.categoryBreakdown).toHaveLength(0);
+    expect(geoAns.matchedExpenses).toHaveLength(0);
+    expect(geoAns.matchedStays).toHaveLength(0);
+    expect(geoAns.factSummaryForAi).not.toContain('Total spent');
+
+    const longest = answerLedgerQuestion('What was my longest trip?', SAMPLE_DATASET);
+    expect(longest.kind).toBe('trips_overview');
+    expect(longest.displayMode).toBe('text_only');
+    expect(longest.headline).toContain('Tokyo Autumn');
+    expect(longest.categoryBreakdown).toHaveLength(0);
+
+    // Open-ended Q&A uses clean text_only mode with zero noisy dashboard cards
+    const openAns = answerLedgerQuestion('What was the vibe and itinerary of Masinagudi?', SAMPLE_DATASET);
+    expect(openAns.kind).toBe('open_qa');
+    expect(openAns.displayMode).toBe('text_only');
+    expect(openAns.categoryBreakdown).toHaveLength(0);
+    expect(openAns.matchedExpenses).toHaveLength(0);
+    expect(openAns.matchedStays).toHaveLength(0);
+
+    // 2-Speed Nano NLU gating: direct geography skips NLU; pronoun follow-ups engage NLU
+    const geoPlan = parseDeterministicQueryPlan(
+      'How many countries across my trips?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT
+    );
+    expect(shouldUseNanoNlu('How many countries across my trips?', geoPlan, EMPTY_CONVERSATION_CONTEXT)).toBe(false);
+
+    const pronounPlan = parseDeterministicQueryPlan(
+      'Which of those was the most expensive?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT
+    );
+    expect(shouldUseNanoNlu('Which of those was the most expensive?', pronounPlan, EMPTY_CONVERSATION_CONTEXT)).toBe(true);
   });
 });

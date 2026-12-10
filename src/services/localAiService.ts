@@ -7,6 +7,7 @@ import {
   RichQueryIntent,
 } from './ledgerChatTypes';
 import type { LedgerAnswer, LedgerQueryDataset } from './ledgerQueryEngine';
+import { deriveGlobalTravelGeography } from './travelGeography';
 
 export type LocalAiAvailability =
   | 'available'
@@ -317,6 +318,8 @@ export async function summarizeLedgerFactsWithOnDeviceAi(
 }
 
 const VALID_RICH_INTENTS: RichQueryIntent[] = [
+  'geography',
+  'trips_overview',
   'spend_total',
   'budget_check',
   'daily_average',
@@ -347,10 +350,10 @@ function sanitizeCategories(raw: unknown): ExpenseCategory[] {
 }
 
 /**
- * Stage 1 (NLU): Uses on-device Gemini Nano to translate casual natural language
- * or conversational follow-ups into a validated `LedgerQueryPlan`.
- * Strictly validates all IDs/categories and returns `null` on failure so the
- * deterministic parser always serves as a rock-solid fallback.
+ * Stage 1 (NLU Tool Router): Uses on-device Gemini Nano with dual memory
+ * (verbatim recent turns + structured working memory) to select the exact
+ * ledger tool & parameters. Strictly validates all IDs/categories and falls
+ * back safely to the deterministic parser on any invalid output.
  */
 export async function planLedgerQueryWithOnDeviceAi(
   message: string,
@@ -364,11 +367,24 @@ export async function planLedgerQueryWithOnDeviceAi(
   const ready = await isOnDeviceAiReady();
   if (!ready) return null;
 
+  const geo = deriveGlobalTravelGeography(
+    dataset.trips,
+    dataset.flights,
+    dataset.transports,
+    dataset.stops
+  );
+
   const sortedTrips = [...dataset.trips]
     .sort((a, b) => b.startDate.localeCompare(a.startDate))
     .slice(0, 15);
   const tripCatalog = sortedTrips
-    .map((t) => `${t.id}="${t.title}" (${t.destinationCity}, ${t.destinationCountry}, ${t.startDate.slice(0, 4)})`)
+    .map((t) => {
+      const tGeo = geo.byTripId[t.id];
+      const countries = tGeo?.visitedCountries.length
+        ? tGeo.visitedCountries.map((c) => c.country).join('/')
+        : t.destinationCountry;
+      return `${t.id}="${t.title}" (${countries}, ${t.startDate.slice(0, 4)})`;
+    })
     .join('; ');
 
   const activeTripSummary =
@@ -376,29 +392,30 @@ export async function planLedgerQueryWithOnDeviceAi(
       ? prevContext.activeTripIds.join(',')
       : scopedTripId || 'none';
   const contextLine =
-    `activeTripIds=[${activeTripSummary}], year=${prevContext.activeYear || 'none'}, month=${prevContext.activeMonth || 'none'}, ` +
+    `activeTripIds=[${activeTripSummary}], activeCountries=[${prevContext.activeCountries.slice(0, 6).join(',')}], ` +
+    `year=${prevContext.activeYear || 'none'}, month=${prevContext.activeMonth || 'none'}, ` +
     `includeCats=[${prevContext.includeCategories.join(',')}], excludeCats=[${prevContext.excludeCategories.join(',')}], ` +
-    `lastIntent=${prevContext.lastIntent || 'none'}`;
+    `lastIntent=${prevContext.lastIntent || 'none'}${prevContext.lastToolSummary ? `, lastAnswer="${prevContext.lastToolSummary.slice(0, 60)}"` : ''}`;
 
   const historyBlock =
     recentTurns.length > 0
       ? recentTurns
-          .slice(-4)
-          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 120)}`)
+          .slice(-5)
+          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 140)}`)
           .join('\n')
       : 'none';
 
   const prompt =
-    `Convert the traveler's message into a single minified JSON query plan.\n` +
-    `Valid intents: ${VALID_RICH_INTENTS.join('|')}.\n` +
-    `Use "open_qa" for general trip questions (itinerary, vibe, co-travelers, captions, advice, PNRs, confirmation codes, stops, or questions about all trip data).\n` +
+    `Choose the exact tool & filters for the traveler's message. Return ONLY minified JSON.\n` +
+    `Tools (intent): ${VALID_RICH_INTENTS.join('|')}.\n` +
+    `Tool guide: "geography"=countries/cities/stamps/transit hubs; "trips_overview"=list/count/longest trips; "spend_total"/"budget_check"/"daily_average"/"day_breakdown"/"threshold_filter"/"trip_compare"/"category_compare"/"superlative"=spending math; "stays"/"flights_distance"/"memories"/"receipt_search"=specific items; "open_qa"=itinerary/vibe/captions/co-travelers/PNRs/general trip story.\n` +
     `Valid categories: ${VALID_RECEIPT_CATEGORIES.join('|')}.\n` +
     `Schema: {"intent":"spend_total","tripIds":[],"year":null,"month":null,"includeCategories":[],"excludeCategories":[],"minAmountHome":null,"maxAmountHome":null,"direction":"highest","perDay":false,"searchText":null,"isFollowUp":false}\n` +
     `TRIPS: ${tripCatalog || 'none'}\n` +
-    `PREV_CONTEXT: ${contextLine}\n` +
+    `WORKING_MEMORY: ${contextLine}\n` +
     `RECENT_CHAT:\n${historyBlock}\n` +
     `MESSAGE: ${cleanMsg.slice(0, 260)}\n` +
-    `Rules: Return ONLY valid JSON. Match tripIds strictly from TRIPS (or carry PREV_CONTEXT activeTripIds when isFollowUp=true and no new trip is named). Never invent IDs.\n` +
+    `Rules: Match tripIds strictly from TRIPS (carry WORKING_MEMORY activeTripIds on follow-ups unless a global reset or new trip is named). Never invent IDs.\n` +
     `JSON:`;
 
   const output = await activeProvider.generateText(prompt, {
@@ -415,7 +432,7 @@ export async function planLedgerQueryWithOnDeviceAi(
   }
   const intent = rawIntent as RichQueryIntent;
 
-  // Resolve tripIds strictly against actual trips (supports ID or title/city match)
+  // Resolve tripIds strictly against actual trips (supports ID, title, city, or visited country)
   const validTripIds = new Set(dataset.trips.map((t) => t.id));
   const resolvedTripIds: string[] = [];
   if (scopedTripId && validTripIds.has(scopedTripId)) {
@@ -428,12 +445,15 @@ export async function planLedgerQueryWithOnDeviceAi(
         if (!resolvedTripIds.includes(s)) resolvedTripIds.push(s);
       } else {
         const low = s.toLowerCase();
-        const byName = dataset.trips.find(
-          (t) =>
+        const byName = dataset.trips.find((t) => {
+          const tGeo = geo.byTripId[t.id];
+          return (
             t.title.toLowerCase() === low ||
             t.destinationCity.toLowerCase() === low ||
-            t.title.toLowerCase().includes(low)
-        );
+            t.title.toLowerCase().includes(low) ||
+            tGeo?.visitedCountries.some((c) => c.country.toLowerCase() === low)
+          );
+        });
         if (byName && !resolvedTripIds.includes(byName.id)) {
           resolvedTripIds.push(byName.id);
         }
@@ -503,9 +523,9 @@ export async function planLedgerQueryWithOnDeviceAi(
 }
 
 /**
- * Stage 3 (Narrate): Generates a natural, conversational offline reply using
- * Gemini Nano grounded strictly in the verified math facts AND (for open-ended
- * or contextual trip questions) the full compact Trip Data Dossier.
+ * Stage 3 (Precision Grounded Narration): Generates a sharp, natural, chat-first
+ * offline reply using Gemini Nano. Feeds ONLY the exact scoped tool output (never
+ * unrelated spend dumps) plus the last 5 chat turns for seamless dialogue continuity.
  */
 export async function generateConversationalReplyWithOnDeviceAi(
   userMessage: string,
@@ -520,28 +540,29 @@ export async function generateConversationalReplyWithOnDeviceAi(
   if (!ready) return null;
 
   const isOpen = answer.kind === 'open_qa';
+  const isSummary = answer.kind === 'summary';
+
   const historyBlock =
     recentTurns.length > 0
-      ? `RECENT CHAT:\n${recentTurns
-          .slice(-4)
-          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 120)}`)
+      ? `CONVERSATION HISTORY:\n${recentTurns
+          .slice(-5)
+          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 150)}`)
           .join('\n')}\n\n`
       : '';
 
-  // For exact math queries: lead with verified exact figures + brief trip context.
-  // For open-ended questions: provide the full compact Trip Data Dossier so Nano can answer any question about the trip.
+  // Precision context slicing: NEVER dilute focused tool results with unrelated dossier spend data!
   const dataBlock = isOpen
     ? `TRIP DATA:\n${(dossier || facts || '').slice(0, 2400)}`
-    : `VERIFIED EXACT FIGURES:\n${(facts || '').slice(0, 1400)}${
-        dossier ? `\n\nADDITIONAL TRIP CONTEXT:\n${dossier.slice(0, 1000)}` : ''
-      }`;
+    : isSummary && dossier
+    ? `VERIFIED RECAP:\n${(facts || '').slice(0, 1200)}\n\nTRIP HIGHLIGHTS:\n${dossier.slice(0, 1100)}`
+    : `EXACT DATA:\n${(facts || '').slice(0, 1800)}`;
 
   const styleGuide = isOpen
-    ? `Answer the traveler's question directly, helpfully, and conversationally in 2 to 5 concise sentences (or short bullets if asked for an itinerary/list) using ONLY the TRIP DATA below. If a detail is not in the data, say so clearly without guessing.`
-    : `Reply directly to the traveler in 1 to 3 warm, natural sentences using ONLY the VERIFIED EXACT FIGURES below. Never change or invent any amount, currency, date, or name. Keep it crisp and mobile-friendly.`;
+    ? `Answer ONLY what the traveler asked in a natural, conversational tone (2–4 concise sentences, or brief bullets if asked for an itinerary/list) using ONLY the TRIP DATA below. Do NOT mention spending totals or bills unless asked. If a detail isn't logged, say so honestly.`
+    : `Answer ONLY what the traveler asked directly and naturally in 1–3 crisp sentences using ONLY the EXACT DATA below. Do NOT volunteer unrelated stats (like spend totals, bills, or stays) unless they are part of what was asked. Never alter or invent any number, currency, date, country, or name.`;
 
   const prompt =
-    `You are Wanderer's Ledger, a private 100% offline AI travel companion.\n` +
+    `You are Wanderer's Ledger, a sharp, warm offline travel assistant.\n` +
     `${styleGuide}\n\n` +
     `${historyBlock}` +
     `TRAVELER: ${userMessage.trim().slice(0, 260)}\n\n` +
@@ -549,7 +570,7 @@ export async function generateConversationalReplyWithOnDeviceAi(
     `REPLY:`;
 
   const out = await activeProvider.generateText(prompt, {
-    temperature: isOpen ? 0.35 : 0.25,
+    temperature: isOpen ? 0.35 : 0.2,
     maxOutputTokens: isOpen ? 240 : 160,
   });
 
