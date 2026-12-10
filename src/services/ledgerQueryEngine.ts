@@ -910,6 +910,15 @@ export function isLikelyLedgerQuestion(rawQuery: string): boolean {
   );
 }
 
+function formatTripShortName(trip: Trip): string {
+  const rawTitle = (trip.title || '').trim();
+  if (rawTitle) {
+    const stripped = rawTitle.replace(/\s+trip$/i, '').trim();
+    return stripped || rawTitle;
+  }
+  return (trip.destinationCity || 'Trip').trim();
+}
+
 /**
  * Generates contextual, clickable starter questions from the user's actual trips
  * and receipts so Ask My Ledger immediately shows relevant prompts.
@@ -928,7 +937,7 @@ export function buildSuggestedQuestions(
   const suggestions: string[] = [];
 
   if (scopedTrip) {
-    const place = scopedTrip.destinationCity || scopedTrip.title;
+    const place = formatTripShortName(scopedTrip);
     suggestions.push(`How much did I spend on my ${place} trip?`);
     if (scopedTrip.budget > 0) {
       suggestions.push(`Did I stay under budget in ${place}?`);
@@ -941,7 +950,7 @@ export function buildSuggestedQuestions(
   }
 
   if (latestTrip) {
-    const place = latestTrip.destinationCity || latestTrip.title;
+    const place = formatTripShortName(latestTrip);
     suggestions.push(`How much did I spend on my ${place} trip?`);
   }
 
@@ -950,8 +959,8 @@ export function buildSuggestedQuestions(
     const sorted = [...dataset.trips].sort((a, b) =>
       b.startDate.localeCompare(a.startDate)
     );
-    const a = sorted[0].destinationCity || sorted[0].title;
-    const b = sorted[1].destinationCity || sorted[1].title;
+    const a = formatTripShortName(sorted[0]);
+    const b = formatTripShortName(sorted[1]);
     if (a.toLowerCase() !== b.toLowerCase()) {
       suggestions.push(`Compare ${a} vs ${b}`);
     }
@@ -1036,16 +1045,36 @@ export function parseDeterministicQueryPlan(
     poolStops
   );
 
-  const { excluded: newlyExcluded, cleanedQuery } = detectExcludedCategories(queryNorm);
+  const matchedTrips = scopedTrip
+    ? [scopedTrip]
+    : matchTripsInQuery(queryNorm, poolTrips, poolStops, geo);
+
+  // Strip matched trip titles / cities BEFORE detecting categories so words inside a trip name
+  // (e.g. "Cafe" in "Rasta Cafe", "Park" in "National Park", "Resort" in "Coorg Resort")
+  // never falsely trigger a category filter.
+  let queryWithoutTripNames = queryNorm;
+  if (matchedTrips.length > 0) {
+    const tripPhrases = matchedTrips
+      .flatMap((t) => [normalize(t.title), normalize(t.destinationCity)])
+      .filter((p) => p.length >= 3)
+      .sort((a, b) => b.length - a.length);
+    for (const phrase of tripPhrases) {
+      const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      queryWithoutTripNames = queryWithoutTripNames
+        .replace(new RegExp(`\\b${escaped}\\b`, 'g'), ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+  }
+
+  const { excluded: newlyExcluded, cleanedQuery } =
+    detectExcludedCategories(queryWithoutTripNames);
   const newlyIncluded = detectCategories(cleanedQuery).filter(
     (c) => !newlyExcluded.includes(c)
   );
   const detectedYear = detectYear(queryNorm);
   const detectedMonth = detectMonth(queryNorm);
   const { minAmountHome, maxAmountHome } = detectAmountThresholds(query);
-  const matchedTrips = scopedTrip
-    ? [scopedTrip]
-    : matchTripsInQuery(queryNorm, poolTrips, poolStops, geo);
 
   const hasPrevContext =
     prevContext.activeTripIds.length > 0 ||
@@ -1490,11 +1519,11 @@ export function executeLedgerQueryPlan(
     } else if (activeIntent === 'trips_overview') {
       chips.push('How many countries have I visited?');
       if (targetTrips[0]) {
-        chips.push(`Summarize my ${targetTrips[0].destinationCity || targetTrips[0].title} trip`);
+        chips.push(`Summarize my ${formatTripShortName(targetTrips[0])} trip`);
       }
       if (targetTrips.length >= 2) {
         chips.push(
-          `Compare ${targetTrips[0].destinationCity || targetTrips[0].title} vs ${targetTrips[1].destinationCity || targetTrips[1].title}`
+          `Compare ${formatTripShortName(targetTrips[0])} vs ${formatTripShortName(targetTrips[1])}`
         );
       }
     } else if (
@@ -1517,7 +1546,7 @@ export function executeLedgerQueryPlan(
       }
       chips.push('Which day cost the most?');
       if (singleTrip && otherTrip) {
-        chips.push(`Compare with ${otherTrip.destinationCity || otherTrip.title}`);
+        chips.push(`Compare with ${formatTripShortName(otherTrip)}`);
       }
     } else if (activeIntent === 'daily_average' || activeIntent === 'day_breakdown') {
       if (filteredStays.length > 0 && !excludeCats.includes('lodging')) {
@@ -1525,7 +1554,7 @@ export function executeLedgerQueryPlan(
       }
       chips.push('Biggest expense');
       if (singleTrip && singleTrip.budget > 0) chips.push('Check budget');
-      if (otherTrip) chips.push(`What about ${otherTrip.destinationCity || otherTrip.title}?`);
+      if (otherTrip) chips.push(`What about ${formatTripShortName(otherTrip)}?`);
     } else if (activeIntent === 'trip_compare') {
       chips.push('Exclude stays');
       chips.push('Compare food only');
@@ -1535,13 +1564,13 @@ export function executeLedgerQueryPlan(
       chips.push('Summarize this trip');
     } else {
       if (singleTrip) {
-        chips.push(`How much did I spend in ${singleTrip.destinationCity || singleTrip.title}?`);
+        chips.push(`How much did I spend in ${formatTripShortName(singleTrip)}?`);
         chips.push('Which day cost the most?');
       } else {
         chips.push('How many countries have I visited?');
       }
       if (otherTrip) {
-        chips.push(`What about ${otherTrip.destinationCity || otherTrip.title}?`);
+        chips.push(`What about ${formatTripShortName(otherTrip)}?`);
       }
     }
 

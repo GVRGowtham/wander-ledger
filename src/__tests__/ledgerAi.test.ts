@@ -589,4 +589,31 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     );
     expect(shouldUseNanoNlu('Which of those was the most expensive?', pronounPlan, EMPTY_CONVERSATION_CONTEXT)).toBe(true);
   });
+
+  it('prefers trip titles in suggestions and never lets words inside a trip name (like Cafe in Rasta Cafe) falsely trigger a category filter', () => {
+    const rastaDataset: LedgerQueryDataset = {
+      ...SAMPLE_DATASET,
+      trips: [
+        {
+          ...SAMPLE_DATASET.trips[0],
+          title: 'Masinagudi Trip',
+          destinationCity: 'Rasta Cafe',
+        },
+        SAMPLE_DATASET.trips[1],
+      ],
+    };
+
+    // Starter chips should prefer the real title ("Masinagudi"), NOT destinationCity ("Rasta Cafe")
+    const chips = buildSuggestedQuestions(rastaDataset);
+    expect(chips[0]).toBe('How much did I spend on my Masinagudi trip?');
+    expect(chips.some((c) => c.includes('Rasta Cafe'))).toBe(false);
+
+    // Even if a user explicitly types "How much did I spend on my Rasta Cafe trip?",
+    // the word "Cafe" is part of the matched trip and MUST NOT trigger a dining-only filter!
+    const ans = answerLedgerQuestion('How much did I spend on my Rasta Cafe trip?', rastaDataset);
+    expect(ans.kind).toBe('spend_total');
+    // Full Masinagudi spend (bills + fuel + Jungle Hut Resort stay = 21,475), NOT food-only (2,275)
+    expect(ans.headline).toContain('21,475');
+    expect(ans.matchedStays).toHaveLength(1);
+  });
 });

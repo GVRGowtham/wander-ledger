@@ -72,6 +72,8 @@ interface ChatMessageItem {
   aiReply?: string | null;
   aiReplyLoading?: boolean;
   planning?: boolean;
+  revealChars?: number;
+  revealDone?: boolean;
   resolvedBy?: 'nano_nlu' | 'deterministic';
   followUpChips?: string[];
   appliedFilterTags?: string[];
@@ -139,6 +141,7 @@ export const AskLedgerModal: React.FC<Props> = ({
   const userScrolledRef = useRef(false);
   const pendingAnchorMsgIdRef = useRef<string | null>(null);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typewriterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const scopedTrip = useMemo(
     () => (scopedTripId ? trips.find((t) => t.id === scopedTripId) : undefined),
@@ -179,6 +182,53 @@ export const AskLedgerModal: React.FC<Props> = ({
     [dataset, scopeToTrip, scopedTripId]
   );
 
+  const stopTypewriter = useCallback(() => {
+    if (typewriterTimerRef.current) {
+      clearInterval(typewriterTimerRef.current);
+      typewriterTimerRef.current = null;
+    }
+  }, []);
+
+  const startTypewriterReveal = useCallback(
+    (msgId: string, fullText: string) => {
+      stopTypewriter();
+      const totalLen = fullText.length;
+      if (totalLen === 0) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId ? { ...m, revealChars: 0, revealDone: true } : m
+          )
+        );
+        return;
+      }
+      // Advance smoothly by ~2-3 words every 22ms (~300-480ms total feel, like Gemini app)
+      const step = Math.max(8, Math.ceil(totalLen / 18));
+      let cursor = 0;
+      typewriterTimerRef.current = setInterval(() => {
+        cursor = Math.min(totalLen, cursor + step);
+        // Snap cleanly to next space when close so words don't split awkwardly
+        if (cursor < totalLen) {
+          const nextSpace = fullText.indexOf(' ', cursor);
+          if (nextSpace !== -1 && nextSpace - cursor <= 8) {
+            cursor = nextSpace + 1;
+          }
+        }
+        const done = cursor >= totalLen;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? { ...m, revealChars: cursor, revealDone: done }
+              : m
+          )
+        );
+        if (done) {
+          stopTypewriter();
+        }
+      }, 22);
+    },
+    [stopTypewriter]
+  );
+
   const cancelPendingAutoScroll = useCallback(() => {
     pendingAnchorMsgIdRef.current = null;
     if (scrollTimerRef.current) {
@@ -211,22 +261,33 @@ export const AskLedgerModal: React.FC<Props> = ({
   }, [cancelPendingAutoScroll]);
 
   useEffect(() => {
-    return () => cancelPendingAutoScroll();
-  }, [cancelPendingAutoScroll]);
+    return () => {
+      cancelPendingAutoScroll();
+      stopTypewriter();
+    };
+  }, [cancelPendingAutoScroll, stopTypewriter]);
 
   // Load session bucket whenever modal opens or scope switches
   useEffect(() => {
     if (!visible) return;
+    stopTypewriter();
     const saved = sessionChatStore.get(sessionKey);
     if (saved) {
-      setMessages(saved.messages);
+      // Ensure any previously saved messages render fully revealed
+      setMessages(
+        saved.messages.map((m) =>
+          m.role === 'assistant' && !m.planning
+            ? { ...m, revealDone: true }
+            : m
+        )
+      );
       setConvContext(saved.context);
     } else {
       setMessages([]);
       setConvContext(EMPTY_CONVERSATION_CONTEXT);
     }
     setShowJumpDown(false);
-  }, [visible, sessionKey]);
+  }, [visible, sessionKey, stopTypewriter]);
 
   // Persist session bucket in memory on change
   useEffect(() => {
@@ -239,6 +300,7 @@ export const AskLedgerModal: React.FC<Props> = ({
     if (!visible) {
       consumedInitialRef.current = '';
       cancelPendingAutoScroll();
+      stopTypewriter();
       return;
     }
     setScopeToTrip(Boolean(scopedTripId));
@@ -251,7 +313,7 @@ export const AskLedgerModal: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [visible, scopedTripId, cancelPendingAutoScroll]);
+  }, [visible, scopedTripId, cancelPendingAutoScroll, stopTypewriter]);
 
   const sendMessage = useCallback(
     async (
@@ -265,6 +327,7 @@ export const AskLedgerModal: React.FC<Props> = ({
       Keyboard.dismiss();
       setInputText('');
       cancelPendingAutoScroll();
+      stopTypewriter();
       userScrolledRef.current = false;
 
       const reqId = ++activeReqIdRef.current;
@@ -294,10 +357,9 @@ export const AskLedgerModal: React.FC<Props> = ({
         effectiveScopedTripId
       );
 
-      // 2-Speed Routing: skip Stage-1 Nano NLU on high-confidence direct tools (~0.8s total!)
+      const willUseAi = aiStatus === 'available' && autoNarrate;
       const useNanoNlu =
-        aiStatus === 'available' &&
-        autoNarrate &&
+        willUseAi &&
         !opts?.fromChip &&
         shouldUseNanoNlu(clean, deterministicPlan, convContext);
 
@@ -308,14 +370,10 @@ export const AskLedgerModal: React.FC<Props> = ({
         timestamp: Date.now(),
       };
 
-      if (!useNanoNlu) {
+      // Instant deterministic path when Gemini Nano Auto mode is OFF or unavailable
+      if (!willUseAi) {
         const exec = executeLedgerQueryPlan(deterministicPlan, dataset, clean);
         setConvContext(exec.nextContext);
-
-        const shouldAutoNarrate =
-          aiStatus === 'available' &&
-          autoNarrate &&
-          exec.answer.kind !== 'empty';
 
         const assistantBubble: ChatMessageItem = {
           id: assistantMsgId,
@@ -325,57 +383,61 @@ export const AskLedgerModal: React.FC<Props> = ({
           answer: exec.answer,
           deterministicReply: exec.deterministicReply,
           aiReply: null,
-          aiReplyLoading: shouldAutoNarrate,
+          aiReplyLoading: false,
           planning: false,
+          revealChars: exec.deterministicReply.length,
+          revealDone: true,
           resolvedBy: 'deterministic',
           followUpChips: exec.followUpChips,
           appliedFilterTags: exec.appliedFilterTags,
         };
 
-        setMessages((prev) => [...prev, userBubble, assistantBubble]);
-
-        if (shouldAutoNarrate) {
-          const reply = await generateConversationalReplyWithOnDeviceAi(
-            clean,
-            exec.answer,
-            recentTurns
-          );
-          if (activeReqIdRef.current !== reqId) return;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMsgId
-                ? { ...m, aiReply: reply, aiReplyLoading: false }
-                : m
-            )
-          );
-        }
+        setMessages((prev) => [
+          ...prev.map((m) =>
+            m.role === 'assistant' ? { ...m, revealDone: true } : m
+          ),
+          userBubble,
+          assistantBubble,
+        ]);
         return;
       }
 
-      // Ambiguous / Conversational Follow-Up + Nano Ready: Stage 1 (Nano Tool Router) -> Stage 2 -> Stage 3
-      const placeholderBubble: ChatMessageItem = {
+      // Gemini-style AI-Native flow:
+      // 1) Show ONLY a clean "Thinking..." bubble (zero premature card spoilers!)
+      const thinkingBubble: ChatMessageItem = {
         id: assistantMsgId,
         role: 'assistant',
         text: '',
         timestamp: Date.now(),
         planning: true,
         aiReplyLoading: true,
+        revealChars: 0,
+        revealDone: false,
       };
-      setMessages((prev) => [...prev, userBubble, placeholderBubble]);
+      setMessages((prev) => [
+        ...prev.map((m) =>
+          m.role === 'assistant' ? { ...m, revealDone: true } : m
+        ),
+        userBubble,
+        thinkingBubble,
+      ]);
 
+      // 2) Stage 1 (Optional Nano Tool Router for ambiguous / pronoun follow-ups)
       let nanoPlan = null;
-      try {
-        nanoPlan = await planLedgerQueryWithOnDeviceAi(
-          clean,
-          dataset,
-          convContext,
-          recentTurns,
-          effectiveScopedTripId
-        );
-      } catch {
-        nanoPlan = null;
+      if (useNanoNlu) {
+        try {
+          nanoPlan = await planLedgerQueryWithOnDeviceAi(
+            clean,
+            dataset,
+            convContext,
+            recentTurns,
+            effectiveScopedTripId
+          );
+        } catch {
+          nanoPlan = null;
+        }
+        if (activeReqIdRef.current !== reqId) return;
       }
-      if (activeReqIdRef.current !== reqId) return;
 
       const finalPlan = nanoPlan
         ? {
@@ -395,10 +457,26 @@ export const AskLedgerModal: React.FC<Props> = ({
           }
         : deterministicPlan;
 
+      // 3) Stage 2 (Exact deterministic tool execution)
       const exec = executeLedgerQueryPlan(finalPlan, dataset, clean);
       setConvContext(exec.nextContext);
 
-      const willNarrate = exec.answer.kind !== 'empty';
+      // 4) Stage 3 (Gemini Nano reply generation — completes before revealing card & chips!)
+      let reply: string | null = null;
+      if (exec.answer.kind !== 'empty') {
+        try {
+          reply = await generateConversationalReplyWithOnDeviceAi(
+            clean,
+            exec.answer,
+            recentTurns
+          );
+        } catch {
+          reply = null;
+        }
+        if (activeReqIdRef.current !== reqId) return;
+      }
+
+      const displayReplyText = reply || exec.deterministicReply;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantMsgId
@@ -407,8 +485,11 @@ export const AskLedgerModal: React.FC<Props> = ({
                 text: exec.deterministicReply,
                 answer: exec.answer,
                 deterministicReply: exec.deterministicReply,
+                aiReply: reply,
                 planning: false,
-                aiReplyLoading: willNarrate,
+                aiReplyLoading: false,
+                revealChars: 0,
+                revealDone: false,
                 resolvedBy: nanoPlan ? 'nano_nlu' : 'deterministic',
                 followUpChips: exec.followUpChips,
                 appliedFilterTags: exec.appliedFilterTags,
@@ -417,21 +498,8 @@ export const AskLedgerModal: React.FC<Props> = ({
         )
       );
 
-      if (willNarrate) {
-        const reply = await generateConversationalReplyWithOnDeviceAi(
-          clean,
-          exec.answer,
-          recentTurns
-        );
-        if (activeReqIdRef.current !== reqId) return;
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId
-              ? { ...m, aiReply: reply, aiReplyLoading: false }
-              : m
-          )
-        );
-      }
+      // 5) Smooth Gemini-style typewriter reveal -> attachment & follow-up chips appear seamlessly right after!
+      startTypewriterReveal(assistantMsgId, displayReplyText);
     },
     [
       aiStatus,
@@ -442,6 +510,8 @@ export const AskLedgerModal: React.FC<Props> = ({
       messages,
       scopeToTrip,
       scopedTripId,
+      startTypewriterReveal,
+      stopTypewriter,
     ]
   );
 
@@ -486,13 +556,26 @@ export const AskLedgerModal: React.FC<Props> = ({
     );
     setMessages((prev) =>
       prev.map((m) =>
-        m.id === msg.id ? { ...m, aiReply: reply, aiReplyLoading: false } : m
+        m.id === msg.id
+          ? {
+              ...m,
+              aiReply: reply,
+              aiReplyLoading: false,
+              revealChars: 0,
+              revealDone: !reply,
+            }
+          : m
       )
     );
+    if (reply) {
+      startTypewriterReveal(msg.id, reply);
+    }
   };
 
   const handleResetChat = () => {
     activeReqIdRef.current += 1;
+    stopTypewriter();
+    cancelPendingAutoScroll();
     setMessages([]);
     setConvContext(EMPTY_CONVERSATION_CONTEXT);
     setExpandedBillsByMsg({});
@@ -796,50 +879,75 @@ export const AskLedgerModal: React.FC<Props> = ({
                   );
                 };
 
+                const isThinking = Boolean(msg.planning || msg.aiReplyLoading);
+                const isRevealed = !isThinking && msg.revealDone !== false;
+                const fullReply = msg.aiReply || msg.deterministicReply || msg.text || '';
+                const isTyping = !isThinking && !isRevealed;
+                const visibleReply = isTyping
+                  ? fullReply.slice(0, msg.revealChars ?? 0)
+                  : fullReply;
+
                 return (
                   <View key={msg.id} style={styles.assistantCol}>
                     <View style={styles.assistantBubble}>
-                      {/* Transparent Active Filter Tags (only when filters are active) */}
-                      {msg.appliedFilterTags && msg.appliedFilterTags.length > 0 && (
-                        <View style={styles.filterTagsRow}>
-                          {msg.appliedFilterTags.map((tag) => (
-                            <View key={tag} style={styles.filterTag}>
-                              <Text style={styles.filterTagText}>{tag}</Text>
-                            </View>
-                          ))}
-                        </View>
-                      )}
+                      {/* Transparent Active Filter Tags (revealed once response starts; emoji split for crisp Android width) */}
+                      {!isThinking &&
+                        msg.appliedFilterTags &&
+                        msg.appliedFilterTags.length > 0 && (
+                          <View style={styles.filterTagsRow}>
+                            {msg.appliedFilterTags.map((tag) => {
+                              const sp = tag.indexOf(' ');
+                              const icon = sp > 0 ? tag.slice(0, sp) : '';
+                              const label = sp > 0 ? tag.slice(sp + 1) : tag;
+                              return (
+                                <View key={tag} style={styles.filterTag}>
+                                  {icon ? (
+                                    <Text style={styles.filterTagIcon}>{icon}</Text>
+                                  ) : null}
+                                  <Text
+                                    style={styles.filterTagText}
+                                    numberOfLines={1}
+                                  >
+                                    {label}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        )}
 
-                      {/* Chat-First Conversational Reply */}
-                      {msg.planning ? (
+                      {/* Chat-First Conversational Reply (Thinking -> Smooth Typewriter Reveal) */}
+                      {isThinking ? (
                         <View style={styles.thinkingRow}>
                           <ActivityIndicator size="small" color={colors.indigo} />
-                          <Text style={styles.thinkingText}>
-                            ✨ Gemini Nano is checking your ledger…
-                          </Text>
+                          <Text style={styles.thinkingText}>✨ Thinking…</Text>
                         </View>
                       ) : (
                         <View style={styles.replyBlock}>
-                          {msg.aiReplyLoading ? (
-                            <View style={styles.thinkingRow}>
-                              <ActivityIndicator size="small" color={colors.indigo} />
-                              <Text style={styles.thinkingText}>
-                                ✨ Writing offline reply…
-                              </Text>
-                            </View>
-                          ) : msg.aiReply ? (
+                          {msg.aiReply ? (
                             <View style={{ gap: 5 }}>
-                              <Text style={styles.aiReplyText}>{msg.aiReply}</Text>
-                              <Text style={styles.aiMicroBadge}>
-                                ✨ Gemini Nano · Offline
+                              <Text style={styles.aiReplyText}>
+                                {visibleReply}
+                                {isTyping ? (
+                                  <Text style={styles.typingCursor}> ▍</Text>
+                                ) : null}
                               </Text>
+                              {isRevealed && (
+                                <Text style={styles.aiMicroBadge}>
+                                  ✨ Gemini Nano · Offline
+                                </Text>
+                              )}
                             </View>
                           ) : (
                             <View style={styles.fallbackReplyRow}>
                               <Text style={[styles.aiReplyText, { flex: 1 }]}>
-                                {msg.deterministicReply || msg.text}
+                                {visibleReply}
+                                {isTyping ? (
+                                  <Text style={styles.typingCursor}> ▍</Text>
+                                ) : null}
                               </Text>
-                              {aiStatus === 'available' &&
+                              {isRevealed &&
+                                aiStatus === 'available' &&
                                 answer &&
                                 answer.kind !== 'empty' && (
                                   <TouchableOpacity
@@ -857,7 +965,10 @@ export const AskLedgerModal: React.FC<Props> = ({
                         </View>
                       )}
 
-                      {/* MODE 1: GEOGRAPHY CHIPS ONLY (zero spend/stays clutter!) */}
+                      {/* Relevant-only visual attachment appears smoothly AFTER reply finishes typing */}
+                      {isRevealed && answer ? (
+                        <>
+                          {/* MODE 1: GEOGRAPHY CHIPS ONLY (zero spend/stays clutter!) */}
                       {answer &&
                         mode === 'geo_chips' &&
                         answer.matchedCountries &&
@@ -1297,11 +1408,13 @@ export const AskLedgerModal: React.FC<Props> = ({
                           )}
                         </View>
                       )}
+                        </>
+                      ) : null}
                     </View>
 
-                    {/* Dynamic Follow-Up Chips below the latest assistant bubble */}
+                    {/* Dynamic Follow-Up Chips below the latest assistant bubble (revealed once reply finishes typing) */}
                     {msg.id === latestAssistantId &&
-                      !msg.planning &&
+                      isRevealed &&
                       msg.followUpChips &&
                       msg.followUpChips.length > 0 && (
                         <View style={styles.followUpRow}>
@@ -1585,26 +1698,34 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       gap: 6,
     },
     filterTag: {
-      paddingHorizontal: 8,
-      paddingVertical: 3,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
       borderRadius: 99,
       backgroundColor: COLORS.surfaceMuted,
       borderWidth: 1,
       borderColor: COLORS.border,
     },
-    filterTagText: {
+    filterTagIcon: {
       fontSize: 10.5,
-      fontWeight: '800',
+      includeFontPadding: false,
+    },
+    filterTagText: {
+      fontSize: 11,
+      fontWeight: '700',
       color: COLORS.inkMuted,
+      includeFontPadding: false,
     },
     thinkingRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      paddingVertical: 2,
+      paddingVertical: 4,
     },
     thinkingText: {
-      fontSize: 13,
+      fontSize: 13.5,
       fontWeight: '700',
       color: COLORS.indigo,
     },
@@ -1616,6 +1737,10 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontWeight: '600',
       color: COLORS.ink,
       lineHeight: 21,
+    },
+    typingCursor: {
+      color: COLORS.indigo,
+      fontWeight: '900',
     },
     aiMicroBadge: {
       fontSize: 10.5,
