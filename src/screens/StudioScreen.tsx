@@ -36,12 +36,17 @@ import { exportTripKeepsakePdf } from '../services/keepsakePdfService';
 import { formatTripTitleWithFlags } from '../services/placeLookupService';
 import { shareImageWithCaption } from '../services/shareMediaService';
 import { deriveTripGeography } from '../services/travelGeography';
+import {
+  computeTravelWrappedStats,
+  getAvailableWrappedYears,
+} from '../services/wrappedService';
 import { ThemeColors, ThemeShadows } from '../theme/tokens';
 import { DistanceUnit, Flight, Memory, TransportLeg, Trip } from '../types/models';
 
 interface Props {
   onOpenTrip: (tripId: string) => void;
   onOpenIgStudio: (tripId: string) => void;
+  onOpenWrapped: () => void;
   onNewTrip: () => void;
 }
 
@@ -72,11 +77,17 @@ function formatShortDateRange(start: string, end: string): string {
 export const StudioScreen: React.FC<Props> = ({
   onOpenTrip,
   onOpenIgStudio,
+  onOpenWrapped,
   onNewTrip,
 }) => {
   const {
     profile,
     trips,
+    allFlights,
+    allTransports,
+    allStops,
+    allStays,
+    allMemories,
     getFlightsForTrip,
     getTransportsForTrip,
     getStopsForTrip,
@@ -92,6 +103,21 @@ export const StudioScreen: React.FC<Props> = ({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [sharingPostcardTripId, setSharingPostcardTripId] = useState<string | null>(null);
   const [postcardJob, setPostcardJob] = useState<PostcardJob | null>(null);
+
+  const wrappedPreview = useMemo(() => {
+    const years = getAvailableWrappedYears(trips);
+    const period = years[0] ?? 'all';
+    return computeTravelWrappedStats({
+      trips,
+      flights: allFlights,
+      transports: allTransports,
+      stops: allStops,
+      stays: allStays,
+      memories: allMemories,
+      year: period,
+      distanceUnit,
+    });
+  }, [trips, allFlights, allTransports, allStops, allStays, allMemories, distanceUnit]);
 
   const postcardShotRef = useRef<ViewShotRef>(null);
   const postcardReadyResolverRef = useRef<(() => void) | null>(null);
@@ -338,6 +364,43 @@ export const StudioScreen: React.FC<Props> = ({
           </Text>
         </View>
 
+        {/* ✨ Wanderer's Wrapped Hero Banner */}
+        <TouchableOpacity
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            onOpenWrapped();
+          }}
+          activeOpacity={0.9}
+          style={styles.wrappedHeroTouch}
+        >
+          <LinearGradient
+            colors={['#1E1B4B', '#312E81', '#9A3412']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.wrappedHeroCard}
+          >
+            <View style={styles.wrappedHeroTopRow}>
+              <View style={styles.wrappedHeroBadge}>
+                <Text style={styles.wrappedHeroBadgeText}>
+                  ✨ {wrappedPreview.periodLabel.toUpperCase()} YEAR IN REVIEW
+                </Text>
+              </View>
+              <Text style={styles.wrappedHeroArrow}>Open 4 Slides →</Text>
+            </View>
+            <Text style={styles.wrappedHeroTitle}>Wanderer&apos;s Wrapped</Text>
+            <Text style={styles.wrappedHeroSub} numberOfLines={2}>
+              {wrappedPreview.tripsCount > 0
+                ? `${wrappedPreview.persona.emoji} ${wrappedPreview.persona.title} · ${wrappedPreview.tripsCount} ${wrappedPreview.tripsCount === 1 ? 'trip' : 'trips'} · ${wrappedPreview.countriesCount} ${wrappedPreview.countriesCount === 1 ? 'country' : 'countries'} · ${wrappedPreview.totalDistanceDisplay.toLocaleString()} ${wrappedPreview.distanceUnitLabel}`
+                : 'Generate 4 crisp 9:16 Story cards of your routes, passport stamps & core memories offline.'}
+            </Text>
+            {wrappedPreview.countryFlags.length > 0 ? (
+              <Text style={styles.wrappedHeroFlags} numberOfLines={1}>
+                {wrappedPreview.countryFlags.slice(0, 8).join(' ')}
+              </Text>
+            ) : null}
+          </LinearGradient>
+        </TouchableOpacity>
+
         {/* Optional Year Filter Chips */}
         {availableYears.length >= 2 && (
           <ScrollView
@@ -557,6 +620,61 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontWeight: '700',
       color: COLORS.emeraldText,
       lineHeight: 16,
+    },
+    wrappedHeroTouch: {
+      borderRadius: 22,
+      overflow: 'hidden',
+      ...SHADOWS.card,
+    },
+    wrappedHeroCard: {
+      padding: 16,
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor: 'rgba(253, 186, 116, 0.35)',
+      gap: 6,
+    },
+    wrappedHeroTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    wrappedHeroBadge: {
+      backgroundColor: 'rgba(255,255,255,0.16)',
+      borderWidth: 1,
+      borderColor: 'rgba(255,255,255,0.25)',
+      borderRadius: 99,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+    },
+    wrappedHeroBadgeText: {
+      color: '#FDE68A',
+      fontSize: 10,
+      fontWeight: '900',
+      letterSpacing: 0.7,
+    },
+    wrappedHeroArrow: {
+      color: '#FFFFFF',
+      fontSize: 11.5,
+      fontWeight: '800',
+    },
+    wrappedHeroTitle: {
+      color: '#FFFFFF',
+      fontSize: 20,
+      fontWeight: '900',
+      letterSpacing: -0.3,
+      marginTop: 2,
+    },
+    wrappedHeroSub: {
+      color: 'rgba(255,255,255,0.88)',
+      fontSize: 12.5,
+      fontWeight: '600',
+      lineHeight: 17.5,
+    },
+    wrappedHeroFlags: {
+      fontSize: 18,
+      marginTop: 2,
+      letterSpacing: 2,
     },
     yearRow: {
       gap: 8,

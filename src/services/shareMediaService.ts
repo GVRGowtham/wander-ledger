@@ -205,3 +205,84 @@ export async function shareImageWithCaption(
   });
   return 'text_only';
 }
+
+export interface ShareMultipleImagesInput {
+  imageUris: string[];
+  caption: string;
+  title?: string;
+  mimeType?: string;
+}
+
+/**
+ * Shares multiple local image files together in a single native Android/iOS
+ * multi-image share sheet (`ACTION_SEND_MULTIPLE` via react-native-share `urls`).
+ * Falls back cleanly to single-image share if only one URI or if multi-share is unavailable.
+ */
+export async function shareMultipleImagesWithCaption(
+  input: ShareMultipleImagesInput
+): Promise<'multi' | 'single' | 'text_only'> {
+  const {
+    imageUris,
+    caption,
+    title = "Wanderer's Wrapped",
+    mimeType = 'image/png',
+  } = input;
+  const normalizedUrls = imageUris.filter(Boolean).map(normalizeFileUrl);
+
+  if (normalizedUrls.length === 0) {
+    await NativeTextShare.share({ title, message: caption });
+    return 'text_only';
+  }
+
+  if (normalizedUrls.length === 1) {
+    await shareImageWithCaption({
+      imageUri: normalizedUrls[0],
+      caption,
+      title,
+      mimeType,
+    });
+    return 'single';
+  }
+
+  if (caption.trim()) {
+    try {
+      await Clipboard.setStringAsync(caption);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  try {
+    const RNShare = require('react-native-share').default as {
+      open: (options: Record<string, unknown>) => Promise<unknown>;
+    };
+    if (RNShare && typeof RNShare.open === 'function') {
+      await raceWithForegroundResume(
+        RNShare.open({
+          title,
+          subject: title,
+          message: caption,
+          urls: normalizedUrls,
+          type: mimeType,
+          failOnCancel: false,
+        })
+      );
+      return 'multi';
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/cancel|dismiss/i.test(msg)) {
+      return 'multi';
+    }
+  }
+
+  // Fallback: share first image
+  await shareImageWithCaption({
+    imageUri: normalizedUrls[0],
+    caption,
+    title,
+    mimeType,
+  });
+  return 'single';
+}
+

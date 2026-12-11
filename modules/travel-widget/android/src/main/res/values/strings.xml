@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="travel_widget_label">Wanderer\'s Ledger · Today</string>
+  <string name="travel_widget_description">Active trip briefing, Up Next flight/train/stay, plus 1-tap Quick Add &amp; Travel Vault.</string>
+</resources>

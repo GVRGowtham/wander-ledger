@@ -101,6 +101,7 @@ import {
   setTravelRemindersEnabledMeta,
   syncTravelReminders,
 } from '../services/reminderService';
+import { syncTravelWidgetFromState } from '../services/widgetSyncService';
 import {
   DriveBackupMetadata,
   formatDriveFirstName,
@@ -416,6 +417,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextStays = listStays();
     const nextExpenses = listExpenses();
     const nextVaultDocs = listVaultDocuments();
+    const nextPlanPlaces = listPlanPlaces();
     const storedFxSnapshots = loadAllFxRateSnapshots();
     setTrips(nextTrips);
     setAllFlights(nextFlights);
@@ -427,7 +429,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLoyaltyAccounts(listLoyaltyAccounts());
     setCustomPaymentMethods(loadCustomPaymentMethods());
     setAllVaultDocs(nextVaultDocs);
-    setAllPlanPlaces(listPlanPlaces());
+    setAllPlanPlaces(nextPlanPlaces);
     setAllPackingItems(listPackingItems());
     setPackingTemplates(listPackingTemplates());
     setPendingSyncCount(getPendingSyncCount());
@@ -456,6 +458,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .then((r) => setScheduledRemindersCount(r.scheduledCount))
         .catch(() => {});
     }
+
+    // Refresh native Android 4x2 Home Screen widget immediately (safe no-op on iOS/Jest)
+    syncTravelWidgetFromState({
+      trips: nextTrips,
+      flights: nextFlights,
+      transports: nextTransports,
+      stays: nextStays,
+      vaultDocs: nextVaultDocs,
+      planPlaces: nextPlanPlaces,
+    }).catch(() => {});
   }, [ensureFxSnapshotsForDates]);
 
   const toggleTravelReminders = useCallback(async (enable: boolean): Promise<boolean> => {

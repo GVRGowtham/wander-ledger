@@ -166,6 +166,7 @@ import {
 interface Props {
   tripId: string;
   backLabel?: string;
+  initialTab?: InnerTab;
   onBack: () => void;
   onOpenScanner: () => void;
   onOpenIgStudio: (tripId: string) => void;
@@ -193,6 +194,7 @@ const VIBES: Array<{ id: TripVibe; label: string; emoji: string }> = [
 export const TripDetailScreen: React.FC<Props> = ({
   tripId,
   backLabel = 'Trips',
+  initialTab,
   onBack,
   onOpenScanner,
   onOpenIgStudio,
@@ -249,7 +251,13 @@ export const TripDetailScreen: React.FC<Props> = ({
 
   const trip = trips.find((t) => t.id === tripId);
   const distanceUnit: DistanceUnit = profile?.distanceUnit ?? 'km';
-  const [tab, setTab] = useState<InnerTab>('memories');
+  const [tab, setTab] = useState<InnerTab>(initialTab ?? 'memories');
+
+  React.useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab, tripId]);
   const [selectedStopFilterId, setSelectedStopFilterId] = useState<string | null>(null);
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
   const [fxModalOpen, setFxModalOpen] = useState(false);

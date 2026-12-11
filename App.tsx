@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
   Image,
+  Linking,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -13,6 +14,7 @@ import * as Notifications from 'expo-notifications';
 import { useIncomingShare } from 'expo-sharing';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { QuickAddExpenseModal } from './src/components/modals/QuickAddExpenseModal';
 import { FEATURE_FLAGS } from './src/config/featureFlags';
 import { AppProvider, useApp } from './src/context/AppContext';
 import { ThemeProvider, useTheme, useThemedStyles } from './src/context/ThemeContext';
@@ -26,26 +28,99 @@ import { TripDetailScreen } from './src/screens/TripDetailScreen';
 import { TripsHubScreen } from './src/screens/TripsHubScreen';
 import { WelcomeScreen } from './src/screens/WelcomeScreen';
 import { WorldMapScreen } from './src/screens/WorldMapScreen';
+import { WrappedScreen } from './src/screens/WrappedScreen';
+import { parseWidgetDeepLink } from './src/services/widgetSyncService';
 import { ThemeColors, ThemeShadows } from './src/theme/tokens';
 import { IncomingSharePayload } from './src/types/models';
 
 type MainTab = 'trips' | 'map' | 'shared' | 'studio' | 'passport';
+type TripInnerTab = 'memories' | 'bookings' | 'plan' | 'spend';
 type OverlayRoute =
   | { name: 'none' }
-  | { name: 'trip'; tripId: string }
+  | { name: 'trip'; tripId: string; initialTab?: TripInnerTab }
   | { name: 'ig_studio'; tripId: string; returnTo?: 'trip' | 'studio' }
+  | { name: 'wrapped' }
   | { name: 'new_trip' }
   | { name: 'scanner'; incomingShare?: IncomingSharePayload | null; defaultTripId?: string }
   | { name: 'welcome' };
 
 const MainShell: React.FC = () => {
-  const { ready, profile } = useApp();
+  const { ready, profile, trips } = useApp();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [activeTab, setActiveTab] = useState<MainTab>('trips');
   const [overlay, setOverlay] = useState<OverlayRoute>({ name: 'none' });
+  const [widgetQuickAdd, setWidgetQuickAdd] = useState<{
+    open: boolean;
+    tripId?: string;
+  }>({ open: false });
   const { resolvedSharedPayloads, clearSharedPayloads } = useIncomingShare();
   const lastShareSigRef = useRef<string | null>(null);
+  const tripsRef = useRef(trips);
+  tripsRef.current = trips;
+
+  const handleDeepLinkUrl = useCallback((rawUrl?: string | null) => {
+    const action = parseWidgetDeepLink(rawUrl);
+    if (!action) return;
+
+    const currentTrips = tripsRef.current;
+    if (action.type === 'trip') {
+      const exists = currentTrips.some((t) => t.id === action.tripId);
+      if (exists) {
+        setOverlay({ name: 'trip', tripId: action.tripId });
+      } else {
+        setOverlay({ name: 'none' });
+        setActiveTab('trips');
+      }
+      return;
+    }
+
+    if (action.type === 'quick_add') {
+      const matchedTripId =
+        action.tripId && currentTrips.some((t) => t.id === action.tripId)
+          ? action.tripId
+          : undefined;
+      setWidgetQuickAdd({ open: true, tripId: matchedTripId });
+      return;
+    }
+
+    if (action.type === 'vault') {
+      if (action.tripId && currentTrips.some((t) => t.id === action.tripId)) {
+        setOverlay({ name: 'trip', tripId: action.tripId, initialTab: 'bookings' });
+      } else {
+        setOverlay({ name: 'none' });
+        setActiveTab('passport');
+      }
+      return;
+    }
+
+    if (action.type === 'home') {
+      setOverlay({ name: 'none' });
+      setActiveTab('trips');
+    }
+  }, []);
+
+  // Handle widget & scheme deep links (wanderledger://trip/..., quick-add, vault, home)
+  useEffect(() => {
+    if (!ready || !profile) return;
+    let active = true;
+
+    Linking.getInitialURL()
+      .then((initialUrl) => {
+        if (!active || !initialUrl) return;
+        handleDeepLinkUrl(initialUrl);
+      })
+      .catch(() => {});
+
+    const sub = Linking.addEventListener('url', ({ url }) => {
+      handleDeepLinkUrl(url);
+    });
+
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, [ready, profile, handleDeepLinkUrl]);
 
   // Open the matching trip directly when the user taps a local Travel Reminder notification
   useEffect(() => {
@@ -136,12 +211,20 @@ const MainShell: React.FC = () => {
   // Handle Android hardware Back button gracefully
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (widgetQuickAdd.open) {
+        setWidgetQuickAdd({ open: false });
+        return true;
+      }
       if (overlay.name === 'ig_studio') {
         if (overlay.returnTo === 'studio') {
           setOverlay({ name: 'none' });
         } else {
           setOverlay({ name: 'trip', tripId: overlay.tripId });
         }
+        return true;
+      }
+      if (overlay.name === 'wrapped') {
+        setOverlay({ name: 'none' });
         return true;
       }
       if (overlay.name === 'scanner' && overlay.defaultTripId) {
@@ -159,7 +242,7 @@ const MainShell: React.FC = () => {
       return false;
     });
     return () => sub.remove();
-  }, [overlay, activeTab]);
+  }, [overlay, activeTab, widgetQuickAdd.open]);
 
   if (!ready) {
     return (
@@ -183,6 +266,7 @@ const MainShell: React.FC = () => {
     setOverlay({ name: 'ig_studio', tripId, returnTo: 'trip' });
   const openIgStudioFromHub = (tripId: string) =>
     setOverlay({ name: 'ig_studio', tripId, returnTo: 'studio' });
+  const openWrapped = () => setOverlay({ name: 'wrapped' });
   const openScanner = (defaultTripId?: string) =>
     setOverlay({ name: 'scanner', defaultTripId });
   const openNewTrip = () => setOverlay({ name: 'new_trip' });
@@ -196,6 +280,9 @@ const MainShell: React.FC = () => {
   const renderContent = () => {
     if (overlay.name === 'welcome') {
       return <WelcomeScreen isRevisit onDone={() => setOverlay({ name: 'none' })} />;
+    }
+    if (overlay.name === 'wrapped') {
+      return <WrappedScreen onBack={() => setOverlay({ name: 'none' })} />;
     }
     if (overlay.name === 'scanner') {
       const returnTripId = overlay.defaultTripId;
@@ -255,6 +342,7 @@ const MainShell: React.FC = () => {
         <TripDetailScreen
           tripId={overlay.tripId}
           backLabel={backLabel}
+          initialTab={overlay.initialTab}
           onBack={() => setOverlay({ name: 'none' })}
           onOpenScanner={() => openScanner(overlay.tripId)}
           onOpenIgStudio={openIgStudio}
@@ -272,6 +360,7 @@ const MainShell: React.FC = () => {
           <StudioScreen
             onOpenTrip={openTrip}
             onOpenIgStudio={openIgStudioFromHub}
+            onOpenWrapped={openWrapped}
             onNewTrip={openNewTrip}
           />
         );
@@ -280,6 +369,7 @@ const MainShell: React.FC = () => {
           <StudioScreen
             onOpenTrip={openTrip}
             onOpenIgStudio={openIgStudioFromHub}
+            onOpenWrapped={openWrapped}
             onNewTrip={openNewTrip}
           />
         );
@@ -301,6 +391,7 @@ const MainShell: React.FC = () => {
   const showBottomBar =
     overlay.name !== 'scanner' &&
     overlay.name !== 'ig_studio' &&
+    overlay.name !== 'wrapped' &&
     overlay.name !== 'welcome';
 
   const isTabHighlighted = (tab: MainTab) =>
@@ -309,6 +400,16 @@ const MainShell: React.FC = () => {
   return (
     <View style={styles.shell}>
       <View style={{ flex: 1 }}>{renderContent()}</View>
+
+      <QuickAddExpenseModal
+        visible={widgetQuickAdd.open}
+        initialTripId={widgetQuickAdd.tripId}
+        onClose={() => setWidgetQuickAdd({ open: false })}
+        onSaved={(savedTripId) => {
+          setWidgetQuickAdd({ open: false });
+          setOverlay({ name: 'trip', tripId: savedTripId });
+        }}
+      />
 
       {showBottomBar && (
         <View style={styles.bottomNav}>
