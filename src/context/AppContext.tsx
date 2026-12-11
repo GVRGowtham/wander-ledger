@@ -18,6 +18,8 @@ import {
   deleteFlight,
   deleteMemory,
   deletePackingItem,
+  deletePackingItemsBatch,
+  deletePackingItemsForTrip,
   deletePackingTemplate,
   deletePlanPlace,
   deleteSampleTrips,
@@ -59,6 +61,7 @@ import {
   purgeLegacySeedDataIfNeeded,
   saveFxRates,
   saveFxRateSnapshot,
+  setAllPackingItemsPacked,
   TripEditablePatch,
   loadCustomPaymentMethods,
   saveCustomPaymentMethods,
@@ -296,6 +299,9 @@ interface AppContextValue {
   addPackingItemsBatch: (items: PackingItem[]) => void;
   editPackingItem: (item: PackingItem) => void;
   removePackingItem: (itemId: string) => void;
+  removePackingItemsBatch: (itemIds: string[]) => void;
+  clearPackingItemsForTrip: (tripId: string) => void;
+  setAllPackingPacked: (tripId: string, packed: boolean) => void;
   getPackingItemsForTrip: (tripId: string) => PackingItem[];
   packingTemplates: PackingTemplate[];
   savePackingTemplate: (template: PackingTemplate) => void;
@@ -1451,6 +1457,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [refreshAll]
   );
 
+  const removePackingItemsBatch = useCallback(
+    (itemIds: string[]) => {
+      if (itemIds.length === 0) return;
+      deletePackingItemsBatch(itemIds);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const clearPackingItemsForTrip = useCallback(
+    (tripId: string) => {
+      deletePackingItemsForTrip(tripId);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const setAllPackingPacked = useCallback(
+    (tripId: string, packed: boolean) => {
+      setAllPackingItemsPacked(tripId, packed);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
   const savePackingTemplate = useCallback(
     (template: PackingTemplate) => {
       insertPackingTemplate(template);
@@ -1552,6 +1583,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addPackingItemsBatch,
         editPackingItem,
         removePackingItem,
+        removePackingItemsBatch,
+        clearPackingItemsForTrip,
+        setAllPackingPacked,
         getPackingItemsForTrip: (id) => listPackingItems(id),
         packingTemplates,
         savePackingTemplate,

@@ -1847,6 +1847,38 @@ export function deletePackingItem(itemId: string): void {
   enqueueSyncMutation('packing_items', itemId, 'delete', { itemId });
 }
 
+export function deletePackingItemsBatch(itemIds: string[]): void {
+  if (itemIds.length === 0) return;
+  const db = getDb();
+  for (const id of itemIds) {
+    db.runSync('DELETE FROM packing_items WHERE id = ?', [id]);
+    enqueueSyncMutation('packing_items', id, 'delete', { itemId: id });
+  }
+}
+
+export function deletePackingItemsForTrip(tripId: string): void {
+  const existing = listPackingItems(tripId);
+  if (existing.length === 0) return;
+  const db = getDb();
+  db.runSync('DELETE FROM packing_items WHERE trip_id = ?', [tripId]);
+  for (const item of existing) {
+    enqueueSyncMutation('packing_items', item.id, 'delete', { itemId: item.id });
+  }
+}
+
+export function setAllPackingItemsPacked(tripId: string, packed: boolean): void {
+  const existing = listPackingItems(tripId);
+  if (existing.length === 0) return;
+  const db = getDb();
+  db.runSync('UPDATE packing_items SET packed = ? WHERE trip_id = ?', [
+    packed ? 1 : 0,
+    tripId,
+  ]);
+  for (const item of existing) {
+    enqueueSyncMutation('packing_items', item.id, 'upsert', { tripId });
+  }
+}
+
 export function listPackingTemplates(): PackingTemplate[] {
   const db = getDb();
   const rows = db.getAllSync<Record<string, unknown>>(
