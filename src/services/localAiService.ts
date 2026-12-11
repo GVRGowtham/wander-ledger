@@ -321,6 +321,7 @@ export async function summarizeLedgerFactsWithOnDeviceAi(
 const VALID_RICH_INTENTS: RichQueryIntent[] = [
   'geography',
   'trips_overview',
+  'payment_breakdown',
   'spend_total',
   'budget_check',
   'daily_average',
@@ -410,14 +411,14 @@ export async function planLedgerQueryWithOnDeviceAi(
   const prompt =
     `Choose the exact tool & filters for the traveler's message. Return ONLY minified JSON.\n` +
     `Tools (intent): ${VALID_RICH_INTENTS.join('|')}.\n` +
-    `Tool guide: "geography"=countries/cities/stamps/transit hubs; "trips_overview"=list/count/longest trips; "spend_total"/"budget_check"/"daily_average"/"day_breakdown"/"threshold_filter"/"trip_compare"/"category_compare"/"superlative"=spending math; "stays"/"flights_distance"/"memories"/"receipt_search"=specific items; "open_qa"=itinerary/vibe/captions/co-travelers/PNRs/general trip story.\n` +
+    `Tool guide: "geography"=countries/cities/stamps/transit hubs; "trips_overview"=list/count/longest trips; "superlative"=biggest/largest/highest/most expensive/cheapest spend or category; "payment_breakdown"=how did I pay / UPI vs cash / card split; "spend_total"/"budget_check"/"daily_average"/"day_breakdown"/"threshold_filter"/"trip_compare"/"category_compare"=spending math; "stays"/"flights_distance"/"memories"/"receipt_search"=specific items; "open_qa"=itinerary/vibe/captions/co-travelers/PNRs/general trip story.\n` +
     `Valid categories: ${VALID_RECEIPT_CATEGORIES.join('|')}.\n` +
-    `Schema: {"intent":"spend_total","tripIds":[],"year":null,"month":null,"includeCategories":[],"excludeCategories":[],"minAmountHome":null,"maxAmountHome":null,"direction":"highest","perDay":false,"searchText":null,"isFollowUp":false}\n` +
+    `Schema: {"intent":"<tool>","tripIds":[],"year":null,"month":null,"includeCategories":[],"excludeCategories":[],"minAmountHome":null,"maxAmountHome":null,"direction":"highest","perDay":false,"searchText":null,"isFollowUp":false}\n` +
     `TRIPS: ${tripCatalog || 'none'}\n` +
     `WORKING_MEMORY: ${contextLine}\n` +
     `RECENT_CHAT:\n${historyBlock}\n` +
     `MESSAGE: ${cleanMsg.slice(0, 260)}\n` +
-    `Rules: Match tripIds strictly from TRIPS (carry WORKING_MEMORY activeTripIds on follow-ups unless a global reset or new trip is named). Never invent IDs.\n` +
+    `Rules: Match tripIds strictly from TRIPS (carry WORKING_MEMORY activeTripIds on follow-ups unless a global reset or new trip is named). Use "superlative" for biggest/highest/most expensive/cheapest questions, NOT "spend_total". Never invent IDs.\n` +
     `JSON:`;
 
   const output = await activeProvider.generateText(prompt, {
@@ -524,10 +525,91 @@ export async function planLedgerQueryWithOnDeviceAi(
   };
 }
 
+const NUMERIC_GROUNDED_KINDS = new Set<LedgerAnswer['kind']>([
+  'superlative',
+  'spend_total',
+  'budget_check',
+  'daily_average',
+  'day_breakdown',
+  'category_compare',
+  'threshold_filter',
+]);
+
+function extractNumbersFromText(text: string): number[] {
+  // Strip ISO dates (YYYY-MM-DD) so date components aren't mistaken for spend figures
+  const withoutDates = text.replace(/\b20\d{2}-\d{2}-\d{2}\b/g, ' ');
+  const matches = withoutDates.match(/\d[\d,]*(?:\.\d+)?/g) ?? [];
+  const nums: number[] = [];
+  for (const m of matches) {
+    const val = parseFloat(m.replace(/,/g, ''));
+    if (Number.isFinite(val)) nums.push(val);
+  }
+  return nums;
+}
+
+function extractCurrencyNumbersFromText(text: string): number[] {
+  const rx =
+    /(?:₹|\$|€|£|¥|CHF|INR|USD|EUR|GBP|JPY|AED|SGD|THB|MYR|AUD|CAD|Rs\.?)\s*(\d[\d,]*(?:\.\d+)?)/gi;
+  const nums: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(text)) !== null) {
+    const val = parseFloat(m[1].replace(/,/g, ''));
+    if (Number.isFinite(val)) nums.push(val);
+  }
+  return nums;
+}
+
+function approxMatchesAny(target: number, pool: number[]): boolean {
+  const tol = Math.max(1, Math.abs(target) * 0.005);
+  return pool.some((v) => Math.abs(v - target) <= tol);
+}
+
+/**
+ * Post-generation grounding guard for small on-device LLMs:
+ * Ensures a generated reply for a structured numeric answer actually includes the
+ * primary headline figure and never hallucinates an ungrounded money amount (e.g.
+ * repeating a prior turn's ₹26,055 total when the verified answer is ₹12,000).
+ */
+export function isReplyGroundedInAnswer(
+  reply: string,
+  answer: LedgerAnswer
+): boolean {
+  const clean = reply.trim();
+  if (!clean) return false;
+  if (!NUMERIC_GROUNDED_KINDS.has(answer.kind)) return true;
+
+  const factPool = extractNumbersFromText(
+    `${answer.headline} ${answer.subline} ${answer.factSummaryForAi || ''}`
+  );
+  if (factPool.length === 0) return true;
+
+  const replyNums = extractNumbersFromText(clean);
+  const headlineCurrencyNums = extractCurrencyNumbersFromText(answer.headline);
+
+  // 1. If the verified headline has a primary currency amount, it must appear in the reply.
+  if (headlineCurrencyNums.length > 0) {
+    const primary = headlineCurrencyNums[0];
+    if (primary > 0 && !approxMatchesAny(primary, replyNums)) {
+      return false;
+    }
+  }
+
+  // 2. Every explicit currency figure mentioned in the reply must be grounded in the verified facts.
+  const replyCurrencyNums = extractCurrencyNumbersFromText(clean);
+  for (const amt of replyCurrencyNums) {
+    if (!approxMatchesAny(amt, factPool)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 /**
  * Stage 3 (Precision Grounded Narration): Generates a sharp, natural, chat-first
  * offline reply using Gemini Nano. Feeds ONLY the exact scoped tool output (never
- * unrelated spend dumps) plus the last 5 chat turns for seamless dialogue continuity.
+ * unrelated spend dumps or stale prior-turn totals for structured numeric answers)
+ * and verifies numeric grounding before returning.
  */
 export async function generateConversationalReplyWithOnDeviceAi(
   userMessage: string,
@@ -544,8 +626,11 @@ export async function generateConversationalReplyWithOnDeviceAi(
   const isOpen = answer.kind === 'open_qa';
   const isSummary = answer.kind === 'summary';
 
+  // Only include verbatim prior turns for open-ended / recap dialogue; for structured
+  // numeric queries, Stage 1 already resolved context and omitting old turn numbers
+  // prevents Gemini Nano from confusing a previous turn's total with the new answer.
   const historyBlock =
-    recentTurns.length > 0
+    (isOpen || isSummary) && recentTurns.length > 0
       ? `CONVERSATION HISTORY:\n${recentTurns
           .slice(-5)
           .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text.slice(0, 150)}`)
@@ -572,10 +657,16 @@ export async function generateConversationalReplyWithOnDeviceAi(
     `REPLY:`;
 
   const out = await activeProvider.generateText(prompt, {
-    temperature: isOpen ? 0.35 : 0.2,
+    temperature: isOpen ? 0.35 : 0.15,
     maxOutputTokens: isOpen ? 240 : 160,
   });
 
-  return out ? out.trim() : null;
+  const trimmed = out ? out.trim() : null;
+  if (!trimmed) return null;
+
+  if (!isReplyGroundedInAnswer(trimmed, answer)) {
+    return null;
+  }
+  return trimmed;
 }
 

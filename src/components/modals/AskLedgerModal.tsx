@@ -30,6 +30,7 @@ import {
   executeLedgerQueryPlan,
   LedgerAnswer,
   LedgerQueryDataset,
+  mergeQueryPlans,
   parseDeterministicQueryPlan,
   shouldUseNanoNlu,
 } from '../../services/ledgerQueryEngine';
@@ -439,23 +440,7 @@ export const AskLedgerModal: React.FC<Props> = ({
         if (activeReqIdRef.current !== reqId) return;
       }
 
-      const finalPlan = nanoPlan
-        ? {
-            ...nanoPlan,
-            tripIds:
-              nanoPlan.tripIds.length > 0
-                ? nanoPlan.tripIds
-                : deterministicPlan.tripIds,
-            excludeCategories:
-              nanoPlan.excludeCategories.length > 0
-                ? nanoPlan.excludeCategories
-                : deterministicPlan.excludeCategories,
-            minAmountHome:
-              nanoPlan.minAmountHome ?? deterministicPlan.minAmountHome,
-            maxAmountHome:
-              nanoPlan.maxAmountHome ?? deterministicPlan.maxAmountHome,
-          }
-        : deterministicPlan;
+      const finalPlan = mergeQueryPlans(deterministicPlan, nanoPlan);
 
       // 3) Stage 2 (Exact deterministic tool execution)
       const exec = executeLedgerQueryPlan(finalPlan, dataset, clean);

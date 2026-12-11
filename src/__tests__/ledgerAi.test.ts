@@ -7,6 +7,7 @@ import {
   executeLedgerQueryPlan,
   isLikelyLedgerQuestion,
   LedgerQueryDataset,
+  mergeQueryPlans,
   parseDeterministicQueryPlan,
   shouldUseNanoNlu,
 } from '../services/ledgerQueryEngine';
@@ -15,6 +16,7 @@ import {
   generateConversationalReplyWithOnDeviceAi,
   getOnDeviceAiDownloadState,
   getOnDeviceAiStatus,
+  isReplyGroundedInAnswer,
   LocalAiProvider,
   planLedgerQueryWithOnDeviceAi,
   setLocalAiProvider,
@@ -686,5 +688,119 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
       flagEmoji: '🇨🇭',
     });
     expect(multiCountries.map((c: { code: string }) => c.code)).toEqual(['CH', 'IT', 'FR']);
+  });
+
+  it('fast-paths "What is my biggest spend?" follow-up after total spend, never downgrades intent, and ranks runner-ups cleanly', () => {
+    // Turn 1: Total spend in Masinagudi (₹21,475 total = ₹16,000 Jungle Hut + ₹3,200 IndianOil + ₹1,230 Saffron + ₹1,045 Saffron)
+    const p1 = parseDeterministicQueryPlan(
+      'How much did I spend on my Masinagudi trip?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT
+    );
+    const r1 = executeLedgerQueryPlan(p1, SAMPLE_DATASET, 'How much did I spend on my Masinagudi trip?');
+    expect(r1.answer.kind).toBe('spend_total');
+    expect(r1.answer.headline).toContain('21,475');
+    // Largest bills in spend_total fact summary must be sorted highest-first (IndianOil ₹3,200 before Saffron ₹1,230)
+    const indianOilIdx = r1.answer.factSummaryForAi.indexOf('IndianOil Petrol Bunk');
+    const saffronIdx = r1.answer.factSummaryForAi.indexOf('Saffron');
+    expect(indianOilIdx).toBeGreaterThan(-1);
+    expect(saffronIdx).toBeGreaterThan(indianOilIdx);
+
+    // Turn 2: Follow-up "What is my biggest spend?" MUST hit superlative AND fast-path (no Stage-1 Nano overwrite!)
+    const p2 = parseDeterministicQueryPlan(
+      'What is my biggest spend?',
+      SAMPLE_DATASET,
+      r1.nextContext
+    );
+    expect(p2.intent).toBe('superlative');
+    expect(p2.tripIds).toEqual(['t_masi']);
+    expect(shouldUseNanoNlu('What is my biggest spend?', p2, r1.nextContext)).toBe(false);
+
+    const r2 = executeLedgerQueryPlan(p2, SAMPLE_DATASET, 'What is my biggest spend?');
+    expect(r2.answer.kind).toBe('superlative');
+    expect(r2.answer.headline).toContain('Jungle Hut Resort');
+    expect(r2.answer.headline).toContain('16,000');
+    // Must NEVER leak the ₹21,475 trip total into the superlative fact block
+    expect(r2.answer.factSummaryForAi).not.toContain('21,475');
+    expect(r2.answer.factSummaryForAi).toContain('#1 Jungle Hut Resort');
+    expect(r2.answer.factSummaryForAi).toContain('#2 IndianOil Petrol Bunk');
+
+    // Even if Nano NLU were invoked (e.g. via pronoun) and returned spend_total, mergeQueryPlans blocks the downgrade
+    const downgradedNanoPlan = {
+      ...p2,
+      intent: 'spend_total' as const,
+      paymentMethod: null,
+    };
+    const merged = mergeQueryPlans(
+      { ...p2, paymentMethod: 'HDFC Infinia' },
+      downgradedNanoPlan
+    );
+    expect(merged.intent).toBe('superlative');
+    expect(merged.paymentMethod).toBe('HDFC Infinia');
+  });
+
+  it('catches hallucinated Stage-3 totals via grounding guard and omits stale turn numbers on structured queries', async () => {
+    const p1 = parseDeterministicQueryPlan(
+      'How much did I spend on my Masinagudi trip?',
+      SAMPLE_DATASET,
+      EMPTY_CONVERSATION_CONTEXT
+    );
+    const r1 = executeLedgerQueryPlan(p1, SAMPLE_DATASET, 'How much did I spend on my Masinagudi trip?');
+    const p2 = parseDeterministicQueryPlan('What is my biggest spend?', SAMPLE_DATASET, r1.nextContext);
+    const r2 = executeLedgerQueryPlan(p2, SAMPLE_DATASET, 'What is my biggest spend?');
+
+    // Direct grounding guard checks
+    expect(
+      isReplyGroundedInAnswer(
+        'Your biggest spend was ₹21,475.00, which includes one stay of ₹21,475.00.',
+        r2.answer
+      )
+    ).toBe(false);
+    expect(
+      isReplyGroundedInAnswer(
+        'Your biggest single spend on Masinagudi Getaway was Jungle Hut Resort at ₹16,000.00, followed by IndianOil Petrol Bunk at ₹3,200.00.',
+        r2.answer
+      )
+    ).toBe(true);
+
+    // Stage 3 must NOT leak prior turn's ₹21,475 total into the prompt, AND must return null if model still hallucinates
+    let capturedPrompt = '';
+    const hallucinatingProvider: LocalAiProvider = {
+      id: 'gemini_nano',
+      displayName: 'Mock Hallucinating Nano',
+      getStatus: async () => 'available',
+      prepare: async () => true,
+      generateText: async (prompt) => {
+        capturedPrompt = prompt;
+        return 'Your biggest spend was ₹21,475.00.';
+      },
+    };
+    setLocalAiProvider(hallucinatingProvider);
+
+    const hallucinatedResult = await generateConversationalReplyWithOnDeviceAi(
+      'What is my biggest spend?',
+      r2.answer,
+      [
+        { role: 'user', text: 'How much did I spend on my Masinagudi trip?' },
+        { role: 'assistant', text: 'You spent ₹21,475.00 total on Masinagudi Getaway.' },
+      ]
+    );
+    expect(capturedPrompt).not.toContain('21,475');
+    expect(hallucinatedResult).toBeNull();
+
+    // When the model stays grounded, Stage 3 returns the natural conversational reply
+    const groundedProvider: LocalAiProvider = {
+      ...hallucinatingProvider,
+      generateText: async () =>
+        'Your biggest single spend was Jungle Hut Resort at ₹16,000.00 on 2026-12-05, followed by IndianOil Petrol Bunk at ₹3,200.00.',
+    };
+    setLocalAiProvider(groundedProvider);
+    const goodResult = await generateConversationalReplyWithOnDeviceAi(
+      'What is my biggest spend?',
+      r2.answer,
+      []
+    );
+    expect(goodResult).toContain('Jungle Hut Resort');
+    expect(goodResult).toContain('16,000');
   });
 });

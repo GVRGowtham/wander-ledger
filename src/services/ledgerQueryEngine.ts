@@ -981,6 +981,66 @@ export function buildSuggestedQuestions(
   return Array.from(new Set(suggestions)).slice(0, 4);
 }
 
+const HIGH_CONFIDENCE_STRUCTURED_INTENTS: RichQueryIntent[] = [
+  'geography',
+  'trips_overview',
+  'payment_breakdown',
+  'spend_total',
+  'budget_check',
+  'daily_average',
+  'day_breakdown',
+  'category_compare',
+  'threshold_filter',
+  'superlative',
+  'trip_compare',
+  'stays',
+  'flights_distance',
+  'memories',
+  'summary',
+];
+
+const SPECIFIC_NON_GENERIC_INTENTS = new Set<RichQueryIntent>(
+  HIGH_CONFIDENCE_STRUCTURED_INTENTS.filter((i) => i !== 'spend_total')
+);
+
+/**
+ * Safely merges an optional Stage-1 Gemini Nano NLU plan with the deterministic
+ * query plan: never allows the small on-device model to downgrade a specific
+ * structured intent (e.g. `superlative` or `payment_breakdown`) back to generic
+ * `spend_total`, and preserves payment method / trip / threshold filters.
+ */
+export function mergeQueryPlans(
+  deterministicPlan: LedgerQueryPlan,
+  nanoPlan: LedgerQueryPlan | null
+): LedgerQueryPlan {
+  if (!nanoPlan) return deterministicPlan;
+
+  const preventDowngrade =
+    nanoPlan.intent === 'spend_total' &&
+    SPECIFIC_NON_GENERIC_INTENTS.has(deterministicPlan.intent);
+
+  return {
+    ...nanoPlan,
+    intent: preventDowngrade ? deterministicPlan.intent : nanoPlan.intent,
+    direction: preventDowngrade ? deterministicPlan.direction : nanoPlan.direction,
+    tripIds:
+      nanoPlan.tripIds.length > 0 ? nanoPlan.tripIds : deterministicPlan.tripIds,
+    year: nanoPlan.year ?? deterministicPlan.year,
+    month: nanoPlan.month ?? deterministicPlan.month,
+    includeCategories:
+      nanoPlan.includeCategories.length > 0
+        ? nanoPlan.includeCategories
+        : deterministicPlan.includeCategories,
+    excludeCategories:
+      nanoPlan.excludeCategories.length > 0
+        ? nanoPlan.excludeCategories
+        : deterministicPlan.excludeCategories,
+    paymentMethod: nanoPlan.paymentMethod ?? deterministicPlan.paymentMethod ?? null,
+    minAmountHome: nanoPlan.minAmountHome ?? deterministicPlan.minAmountHome,
+    maxAmountHome: nanoPlan.maxAmountHome ?? deterministicPlan.maxAmountHome,
+  };
+}
+
 /**
  * 2-Speed Routing Helper: Decides whether a user's freeform message needs
  * Stage-1 Gemini Nano NLU (ambiguous phrasing, pronouns, or complex follow-ups)
@@ -998,21 +1058,7 @@ export function shouldUseNanoNlu(
   // If deterministic parser already hit a high-confidence structured tool without ambiguous pronouns, fast-path!
   if (
     !hasPronounRef &&
-    [
-      'geography',
-      'trips_overview',
-      'spend_total',
-      'budget_check',
-      'daily_average',
-      'day_breakdown',
-      'category_compare',
-      'threshold_filter',
-      'trip_compare',
-      'stays',
-      'flights_distance',
-      'memories',
-      'summary',
-    ].includes(deterministicPlan.intent)
+    HIGH_CONFIDENCE_STRUCTURED_INTENTS.includes(deterministicPlan.intent)
   ) {
     return false;
   }
@@ -1103,6 +1149,11 @@ export function parseDeterministicQueryPlan(
     ) ||
     /\b(?:instead|that trip|those bills|same trip|excluding|without)\b/.test(queryNorm);
 
+  const hasSuperlativeCue =
+    /\b(?:biggest|largest|highest|most expensive|priciest|costliest|top spend|top expense|top bill|max spend|maximum spend|cheapest|lowest|smallest|minimum spend)\b/.test(
+      queryNorm
+    );
+
   const isFollowUp =
     hasPrevContext &&
     !isGlobalResetCue &&
@@ -1113,7 +1164,8 @@ export function parseDeterministicQueryPlan(
           newlyIncluded.length > 0 ||
           minAmountHome !== null ||
           maxAmountHome !== null ||
-          /\b(?:per day|daily|budget|which day|biggest|cheapest)\b/.test(queryNorm))));
+          hasSuperlativeCue ||
+          /\b(?:per day|daily|budget|which day)\b/.test(queryNorm))));
 
   // Resolve tripIds with follow-up carryover
   let tripIds: string[] = matchedTrips.map((t) => t.id);
@@ -1156,7 +1208,8 @@ export function parseDeterministicQueryPlan(
       newlyExcluded.length === 0 &&
       (minAmountHome !== null ||
         maxAmountHome !== null ||
-        /\b(?:per day|daily|which day|biggest|cheapest)\b/.test(queryNorm))
+        hasSuperlativeCue ||
+        /\b(?:per day|daily|which day)\b/.test(queryNorm))
     ) {
       includeCategories = [...prevContext.includeCategories];
       excludeCategories = [...prevContext.excludeCategories];
@@ -1193,11 +1246,8 @@ export function parseDeterministicQueryPlan(
     );
   const isSummaryIntent =
     /\b(?:summarize|summary|recap|overview|highlight|highlights)\b/.test(queryNorm);
-  const isSuperlative =
-    /\b(?:biggest|largest|highest|most expensive|priciest|top spend|cheapest|lowest|smallest)\b/.test(
-      queryNorm
-    ) && !isDayBreakdownIntent;
-  const isCheapest = /\b(?:cheapest|lowest|smallest)\b/.test(queryNorm);
+  const isSuperlative = hasSuperlativeCue && !isDayBreakdownIntent;
+  const isCheapest = /\b(?:cheapest|lowest|smallest|minimum spend)\b/.test(queryNorm);
   const isCategoryCompareIntent =
     includeCategories.length >= 2 &&
     /\b(?:vs|versus|compare|more on|higher|pricier|cheaper|or)\b/.test(queryNorm);
@@ -2653,6 +2703,16 @@ export function executeLedgerQueryPlan(
 
     if (allRanked.length > 0) {
       const top = allRanked[0];
+      const runnersUp = allRanked.slice(1, 4);
+      const runnerText =
+        runnersUp.length > 0
+          ? ` Next ${isCheapest ? 'smallest' : 'largest'}: ${runnersUp
+              .map(
+                (r, idx) =>
+                  `#${idx + 2} ${r.title} (${CATEGORY_LABELS[r.category]}) at ${formatMoney(r.amountHome, homeCurr)} on ${r.date}`
+              )
+              .join('; ')}.`
+          : '';
       return finalize(
         {
           kind: 'superlative',
@@ -2680,7 +2740,7 @@ export function executeLedgerQueryPlan(
           })),
           matchedFlights: [],
           matchedMemories: [],
-          factSummaryForAi: `${isCheapest ? 'Smallest' : 'Biggest'} expense in ${scopeLabel}: ${top.title} for ${formatMoney(top.amountHome, homeCurr)} on ${top.date} (${CATEGORY_LABELS[top.category]}).`,
+          factSummaryForAi: `${isCheapest ? 'Smallest' : 'Biggest'} single spend in ${scopeLabel}: #1 ${top.title} (${CATEGORY_LABELS[top.category]}) for ${formatMoney(top.amountHome, homeCurr)} on ${top.date}.${runnerText}`,
           prefersAiSummary: false,
         },
         `Your ${isCheapest ? 'smallest' : 'biggest'} expense in ${scopeLabel} was ${top.title} for ${formatMoney(top.amountHome, homeCurr)} on ${top.date}.`
@@ -2717,8 +2777,11 @@ export function executeLedgerQueryPlan(
     const sorted = [...filteredExpenses].sort(
       (a, b) => b.expenseDate.localeCompare(a.expenseDate) || expHome(b) - expHome(a)
     );
+    const topByAmount = [...filteredExpenses].sort(
+      (a, b) => expHome(b) - expHome(a) || b.expenseDate.localeCompare(a.expenseDate)
+    );
     const sortedStays = [...filteredStays].sort(
-      (a, b) => b.checkIn.localeCompare(a.checkIn) || stayHome(b) - stayHome(a)
+      (a, b) => stayHome(b) - stayHome(a) || b.checkIn.localeCompare(a.checkIn)
     );
 
     const countParts: string[] = [];
@@ -2746,7 +2809,7 @@ export function executeLedgerQueryPlan(
 
     const stayFactText =
       sortedStays.length > 0
-        ? ` Stays: ${sortedStays
+        ? ` Stays (included in total): ${sortedStays
             .slice(0, 5)
             .map(
               (st) =>
@@ -2765,8 +2828,8 @@ export function executeLedgerQueryPlan(
             .join('; ')}.`
         : '';
     const billFactText =
-      sorted.length > 0
-        ? ` Top bills: ${sorted
+      topByAmount.length > 0
+        ? ` Largest bills (highest first): ${topByAmount
             .slice(0, 5)
             .map(
               (e) =>
