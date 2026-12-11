@@ -12,6 +12,7 @@ import Svg, {
 } from 'react-native-svg';
 import { lookupAirport } from '../../db/airportsData';
 import { Flight, Trip } from '../../types/models';
+import { GroundMapRoute } from '../../services/multimodalService';
 import { GeoPlace, TransitHubSummary } from '../../services/travelGeography';
 
 export interface MapVisitedPin extends GeoPlace {
@@ -21,6 +22,7 @@ export interface MapVisitedPin extends GeoPlace {
 interface Props {
   trips: Trip[];
   flights: Flight[];
+  groundRoutes?: GroundMapRoute[];
   visitedPins?: MapVisitedPin[];
   transitHubs?: TransitHubSummary[];
   selectedTripId: string | null;
@@ -48,6 +50,7 @@ const PIN_COLORS = ['#F97316', '#0EA5E9', '#8B5CF6', '#10B981', '#EC4899'];
 export const WorldMapSvg: React.FC<Props> = ({
   trips,
   flights,
+  groundRoutes = [],
   visitedPins,
   transitHubs = [],
   selectedTripId,
@@ -94,6 +97,33 @@ export const WorldMapSvg: React.FC<Props> = ({
     color: string;
     originPt: { x: number; y: number };
   }>;
+
+  const groundPaths = groundRoutes.map((route) => {
+    const p1 = project(route.origin.lat, route.origin.lng);
+    const p2 = project(route.destination.lat, route.destination.lng);
+    const midX = (p1.x + p2.x) / 2;
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const midY = Math.max(10, Math.min(p1.y, p2.y) - Math.min(18, Math.max(4, dist * 0.16)));
+    const color =
+      route.routeGroup === 'road'
+        ? '#D97706'
+        : route.routeGroup === 'ferry'
+          ? '#0284C7'
+          : '#0D9488';
+    const dash =
+      route.routeGroup === 'road'
+        ? '4,2'
+        : route.routeGroup === 'ferry'
+          ? '2,2.5'
+          : '3.5,2.5';
+    return {
+      id: route.id,
+      path: `M ${p1.x} ${p1.y} Q ${midX} ${midY} ${p2.x} ${p2.y}`,
+      color,
+      dash,
+      originPt: p1,
+    };
+  });
 
   return (
     <View style={styles.wrap}>
@@ -163,6 +193,21 @@ export const WorldMapSvg: React.FC<Props> = ({
               opacity={0.9}
             />
             <Circle cx={a.originPt.x} cy={a.originPt.y} r={2.8} fill="#FFFFFF" stroke={a.color} strokeWidth={1.4} />
+          </G>
+        ))}
+
+        {/* Ground & Sea Multimodal Routes (Rail/Bus = Teal, Road Trips = Amber, Ferry = Sky) */}
+        {groundPaths.map((g) => (
+          <G key={`ground_${g.id}`}>
+            <Path
+              d={g.path}
+              fill="none"
+              stroke={g.color}
+              strokeWidth={2.2}
+              strokeDasharray={g.dash}
+              opacity={0.95}
+            />
+            <Circle cx={g.originPt.x} cy={g.originPt.y} r={2.5} fill="#FFFFFF" stroke={g.color} strokeWidth={1.4} />
           </G>
         ))}
 

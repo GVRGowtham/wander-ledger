@@ -1,10 +1,18 @@
 import {
+  Expense,
   Flight,
   Stay,
   TransportLeg,
   Trip,
+  TripPlanPlace,
+  TripStop,
   VaultDocument,
 } from '../types/models';
+import {
+  isInternationalTrip,
+  resolveTripForeignCurrency,
+} from './multimodalService';
+import { getPlannedPlacesForToday } from './planAndPackingService';
 import { getTodayYmd, normalizeYmdDate } from './spendCurrencyUtils';
 
 export type TodayStayStatus = 'Check-in Today' | 'Staying Tonight' | 'Check-out Today' | 'Upcoming Stay';
@@ -21,6 +29,10 @@ export interface ActiveTripTodaySummary {
   todayStay: Stay | null;
   stayStatusLabel: TodayStayStatus | null;
   pinnedDocs: VaultDocument[];
+  todayPlaces: TripPlanPlace[];
+  isFallbackAnytimePlaces: boolean;
+  isInternational: boolean;
+  suggestedForeignCurrency: string;
 }
 
 function diffDaysYmd(fromYmd: string, toYmd: string): number {
@@ -47,17 +59,41 @@ export function buildActiveTripTodaySummary(input: {
   transports: TransportLeg[];
   stays: Stay[];
   vaultDocs: VaultDocument[];
+  planPlaces?: TripPlanPlace[];
+  stops?: TripStop[];
+  expenses?: Expense[];
+  homeCurrency?: string;
   todayYmd?: string;
 }): ActiveTripTodaySummary {
   const today = normalizeYmdDate(input.todayYmd) ?? getTodayYmd();
   const start = normalizeYmdDate(input.trip.startDate) ?? today;
   const end = normalizeYmdDate(input.trip.endDate) ?? start;
+  const homeCurrency = (input.homeCurrency || input.trip.homeCurrency || 'USD').toUpperCase();
 
   const totalDays = Math.max(1, diffDaysYmd(start, end) + 1);
   const daysUntilDeparture = diffDaysYmd(today, start);
   const isActive = today >= start && today <= end;
   const isDepartingSoon = !isActive && daysUntilDeparture >= 1 && daysUntilDeparture <= 2;
   const shouldShow = isActive || isDepartingSoon;
+
+  const isInternational = isInternationalTrip({
+    trip: input.trip,
+    flights: input.flights,
+    transports: input.transports,
+    stops: input.stops,
+    expenses: input.expenses,
+    stays: input.stays,
+    homeCurrency,
+  });
+  const suggestedForeignCurrency = resolveTripForeignCurrency({
+    trip: input.trip,
+    flights: input.flights,
+    transports: input.transports,
+    stops: input.stops,
+    expenses: input.expenses,
+    stays: input.stays,
+    homeCurrency,
+  });
 
   if (!shouldShow) {
     return {
@@ -72,6 +108,10 @@ export function buildActiveTripTodaySummary(input: {
       todayStay: null,
       stayStatusLabel: null,
       pinnedDocs: [],
+      todayPlaces: [],
+      isFallbackAnytimePlaces: false,
+      isInternational,
+      suggestedForeignCurrency,
     };
   }
 
@@ -141,6 +181,9 @@ export function buildActiveTripTodaySummary(input: {
   const pinnedDocs =
     explicitlyPinned.length > 0 ? explicitlyPinned.slice(0, 6) : input.vaultDocs.slice(0, 2);
 
+  // Today's planned places (active trip -> today's dayNumber; departing soon -> Day 1)
+  const planResult = getPlannedPlacesForToday(input.trip, input.planPlaces ?? [], today);
+
   return {
     shouldShow: true,
     mode: isActive ? 'active' : 'departing_soon',
@@ -153,5 +196,9 @@ export function buildActiveTripTodaySummary(input: {
     todayStay,
     stayStatusLabel,
     pinnedDocs,
+    todayPlaces: planResult.places,
+    isFallbackAnytimePlaces: planResult.isFallbackAnytime,
+    isInternational,
+    suggestedForeignCurrency,
   };
 }

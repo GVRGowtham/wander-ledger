@@ -59,6 +59,7 @@ export interface Trip {
   coTravelerRoles?: Record<string, CoTravelerRole>; // lowercase email/name -> 'editor' | 'viewer'
   lat: number;
   lng: number;
+  isSample?: boolean; // true = built-in demo trip, strictly excluded from Drive backups
   createdAt: string;
   updatedAt: string;
 }
@@ -104,6 +105,12 @@ export interface TransportLeg {
   startDate: string; // YYYY-MM-DD or YYYY-MM-DDTHH:mm
   endDate?: string; // YYYY-MM-DD or YYYY-MM-DDTHH:mm
   seatOrVehicle?: string; // e.g., "Coach B4 • 32" or "VW Golf" or "KA-01-XX"
+  platformOrGate?: string; // e.g., "Platform 7" / "Bay 12"
+  boardingPoint?: string; // e.g., "Majestic Bus Stand, Gate 3" / "Zurich HB"
+  dropPoint?: string; // e.g., "Madikeri Private Stand" / "Luzern Bahnhof"
+  odometerStart?: number; // Car/road-trip start reading (km or mi per trip distance)
+  odometerEnd?: number; // Car/road-trip end reading
+  fuelLiters?: number; // Optional fuel consumed in liters for km/L efficiency
   distanceKm?: number; // Stored canonically in km, displayed in user's km/mi preference
   costAmount?: number; // Ticket / rental cost in local currency
   currency?: string;
@@ -112,6 +119,64 @@ export interface TransportLeg {
   payLater?: boolean; // true = unpaid / pay-at-pickup booking (uses live rate until startDate)
   paymentMethod?: string;
   notes?: string;
+  createdAt: string;
+}
+
+export type PlanPlaceCategory =
+  | 'sight'
+  | 'food'
+  | 'cafe'
+  | 'shop'
+  | 'activity'
+  | 'other';
+
+export interface TripPlanPlace {
+  id: string;
+  tripId: string;
+  title: string;
+  category: PlanPlaceCategory;
+  dayNumber?: number; // 1..N for scheduled Day #, undefined = Anytime
+  timeHint?: string; // e.g., "09:30" or "Sunset"
+  address?: string;
+  mapUrl?: string;
+  notes?: string;
+  visited: boolean;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export type PackingCategory =
+  | 'essentials'
+  | 'documents'
+  | 'clothing'
+  | 'tech'
+  | 'toiletries'
+  | 'road_trip'
+  | 'other';
+
+export interface PackingItem {
+  id: string;
+  tripId: string;
+  label: string;
+  category: PackingCategory;
+  packed: boolean;
+  quantity?: number;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface PackingTemplateItem {
+  label: string;
+  category: PackingCategory;
+  quantity?: number;
+}
+
+export interface PackingTemplate {
+  id: string;
+  name: string;
+  emoji: string;
+  items: PackingTemplateItem[];
+  isBuiltIn?: boolean;
   createdAt: string;
 }
 

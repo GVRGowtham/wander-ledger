@@ -1,15 +1,21 @@
-import { Flight, Stay, TransportLeg, Trip } from '../types/models';
+import { Flight, Stay, TransportLeg, Trip, VaultDocument } from '../types/models';
 
 export interface PlannedReminder {
   key: string;
   tripId: string;
-  kind: 'flight_checkin' | 'flight_departure' | 'stay_checkin' | 'transport_departure';
+  kind:
+    | 'flight_checkin'
+    | 'flight_departure'
+    | 'stay_checkin'
+    | 'transport_departure'
+    | 'vault_expiry';
   title: string;
   body: string;
   fireAt: Date;
 }
 
 const MAX_SCHEDULED_REMINDERS = 48; // Safely below iOS 64-notification OS limit
+const DAY_MS = 24 * 3600 * 1000;
 
 function parseLocalDateTime(raw?: string | null, fallbackHour = 9): Date | null {
   if (!raw) return null;
@@ -51,24 +57,29 @@ function parseLocalDateTime(raw?: string | null, fallbackHour = 9): Date | null 
 }
 
 /**
- * Computes upcoming offline travel reminders for flights (24h check-in + 3h airport alert),
- * hotel stays (9 AM check-in morning alert), and ground/sea transports (3h before departure).
- * Returns chronological reminders strictly in the future, capped at 48 items.
+ * Computes upcoming offline travel reminders for:
+ * - Flights (24h check-in + 3h airport alert)
+ * - Hotel stays (9 AM check-in morning alert)
+ * - Ground/sea transports (3h before departure, with platform & boarding point)
+ * - Travel Vault document expiries (Passports: 180d & 30d; Visas/Insurance/Other: 30d & 7d)
+ * Sample trips are excluded. Returns chronological reminders strictly in the future, capped at 48 items.
  */
 export function buildTravelReminders(input: {
   trips: Trip[];
   flights: Flight[];
   stays: Stay[];
   transports: TransportLeg[];
+  vaultDocs?: VaultDocument[];
   now?: Date;
 }): PlannedReminder[] {
   const nowMs = (input.now ?? new Date()).getTime();
   const minFireMs = nowMs + 60 * 1000; // At least 1 minute in the future
-  const tripIds = new Set(input.trips.map((t) => t.id));
+  const realTripIds = new Set(input.trips.filter((t) => !t.isSample).map((t) => t.id));
+  const sampleTripIds = new Set(input.trips.filter((t) => t.isSample).map((t) => t.id));
   const planned: PlannedReminder[] = [];
 
   for (const f of input.flights) {
-    if (!tripIds.has(f.tripId)) continue;
+    if (!realTripIds.has(f.tripId)) continue;
     const dep = parseLocalDateTime(f.departureTime, 10);
     if (!dep) continue;
 
@@ -113,7 +124,7 @@ export function buildTravelReminders(input: {
   }
 
   for (const s of input.stays) {
-    if (!tripIds.has(s.tripId)) continue;
+    if (!realTripIds.has(s.tripId)) continue;
     const morning = parseLocalDateTime(s.checkIn, 9);
     if (!morning || morning.getTime() <= minFireMs) continue;
     planned.push({
@@ -133,19 +144,29 @@ export function buildTravelReminders(input: {
   }
 
   for (const tr of input.transports) {
-    if (!tripIds.has(tr.tripId)) continue;
+    if (!realTripIds.has(tr.tripId)) continue;
     const hasTime = tr.startDate.includes('T');
     const start = parseLocalDateTime(tr.startDate, 8);
     if (!start) continue;
     const alertAt = hasTime ? new Date(start.getTime() - 3 * 3600 * 1000) : start;
     if (alertAt.getTime() <= minFireMs) continue;
+    const modeEmoji =
+      tr.mode === 'bus'
+        ? '🚌'
+        : tr.mode === 'own_car' || tr.mode === 'rental_car'
+          ? '🚗'
+          : tr.mode === 'ferry'
+            ? '⛴️'
+            : '🚆';
     planned.push({
       key: `trn_dep_${tr.id}`,
       tripId: tr.tripId,
       kind: 'transport_departure',
-      title: `🚆 Upcoming ${tr.mode.replace('_', ' ')}: ${tr.title}`,
+      title: `${modeEmoji} Upcoming ${tr.mode.replace('_', ' ')}: ${tr.title}`,
       body: [
         tr.origin && tr.destination ? `${tr.origin} → ${tr.destination}` : '',
+        tr.platformOrGate || '',
+        tr.boardingPoint || '',
         tr.referenceCode ? `Ref ${tr.referenceCode}` : '',
         tr.seatOrVehicle || '',
       ]
@@ -153,6 +174,47 @@ export function buildTravelReminders(input: {
         .join(' • '),
       fireAt: alertAt,
     });
+  }
+
+  // Proactive Travel Vault Document Expiry Alerts
+  for (const doc of input.vaultDocs ?? []) {
+    if (doc.tripId && sampleTripIds.has(doc.tripId)) continue;
+    if (!doc.expiryDate) continue;
+    const expiryMorning = parseLocalDateTime(doc.expiryDate, 9);
+    if (!expiryMorning) continue;
+
+    const leadDaysList = doc.category === 'passport_id' ? [180, 30] : [30, 7];
+    for (const leadDays of leadDaysList) {
+      const fireAt = new Date(expiryMorning.getTime() - leadDays * DAY_MS);
+      if (fireAt.getTime() <= minFireMs) continue;
+
+      const isPassport = doc.category === 'passport_id';
+      const leadLabel =
+        leadDays === 180
+          ? '6 months'
+          : leadDays === 30
+            ? '30 days'
+            : `${leadDays} days`;
+
+      planned.push({
+        key: `vault_exp_${doc.id}_${leadDays}d`,
+        tripId: doc.tripId || 'personal_vault',
+        kind: 'vault_expiry',
+        title: isPassport
+          ? `🛂 Passport / ID expires in ${leadLabel}`
+          : `🪪 ${doc.title} expires in ${leadLabel}`,
+        body: isPassport
+          ? `${doc.title} expires on ${doc.expiryDate} — many countries require 6+ months validity.`
+          : [
+              `Expires on ${doc.expiryDate}`,
+              doc.referenceCode ? `Ref ${doc.referenceCode}` : '',
+              'Review in your Travel Vault.',
+            ]
+              .filter(Boolean)
+              .join(' • '),
+        fireAt,
+      });
+    }
   }
 
   planned.sort((a, b) => a.fireAt.getTime() - b.fireAt.getTime());

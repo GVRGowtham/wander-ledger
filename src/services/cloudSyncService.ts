@@ -5,6 +5,9 @@ import {
   insertExpense,
   insertFlight,
   insertMemory,
+  insertPackingItem,
+  insertPackingTemplate,
+  insertPlanPlace,
   insertStay,
   insertTransport,
   insertTrip,
@@ -14,6 +17,9 @@ import {
   listFlights,
   listLoyaltyAccounts,
   listMemories,
+  listPackingItems,
+  listPackingTemplates,
+  listPlanPlaces,
   listStays,
   listSyncQueue,
   listTransports,
@@ -27,6 +33,7 @@ import {
   setAppMeta,
   upsertLoyaltyAccount,
 } from '../db/database';
+import { filterOutSampleTripsFromSnapshot } from './driveBackupHelpers';
 import { getSupabaseClient, isCloudConfigured } from './authService';
 import { deleteEntityFromCloud, deleteMemoryFromCloud, deleteTripFromCloud } from './cloudDeleteService';
 import { CoTravelerRole, UserProfile } from '../types/models';
@@ -825,7 +832,7 @@ export async function runFullCloudSync(
 // ============================================================================
 
 export function buildLocalBackupSnapshot(): LocalBackupSnapshot {
-  return {
+  const raw: LocalBackupSnapshot = {
     schemaVersion: 2,
     app: "Wanderer's Ledger",
     exportedAt: new Date().toISOString(),
@@ -840,7 +847,11 @@ export function buildLocalBackupSnapshot(): LocalBackupSnapshot {
     fxSnapshots: loadAllFxRateSnapshots(),
     customPaymentMethods: loadCustomPaymentMethods(),
     vaultDocuments: listVaultDocuments(),
+    planPlaces: listPlanPlaces(),
+    packingItems: listPackingItems(),
+    packingTemplates: listPackingTemplates(),
   };
+  return filterOutSampleTripsFromSnapshot(raw);
 }
 
 export function restoreFromBackupSnapshot(snapshot: LocalBackupSnapshot): {
@@ -851,7 +862,7 @@ export function restoreFromBackupSnapshot(snapshot: LocalBackupSnapshot): {
   let itemsRestored = 0;
 
   for (const t of snapshot.trips) {
-    if (!t?.id) continue;
+    if (!t?.id || t.isSample) continue;
     insertTrip(t, { skipSyncQueue: true });
     tripsRestored += 1;
   }
@@ -894,6 +905,27 @@ export function restoreFromBackupSnapshot(snapshot: LocalBackupSnapshot): {
     for (const doc of snapshot.vaultDocuments) {
       if (!doc?.id) continue;
       insertVaultDocument(doc, { skipSyncQueue: true });
+      itemsRestored += 1;
+    }
+  }
+  if (Array.isArray(snapshot.planPlaces)) {
+    for (const place of snapshot.planPlaces) {
+      if (!place?.id) continue;
+      insertPlanPlace(place, { skipSyncQueue: true });
+      itemsRestored += 1;
+    }
+  }
+  if (Array.isArray(snapshot.packingItems)) {
+    for (const item of snapshot.packingItems) {
+      if (!item?.id) continue;
+      insertPackingItem(item, { skipSyncQueue: true });
+      itemsRestored += 1;
+    }
+  }
+  if (Array.isArray(snapshot.packingTemplates)) {
+    for (const tpl of snapshot.packingTemplates) {
+      if (!tpl?.id) continue;
+      insertPackingTemplate(tpl, { skipSyncQueue: true });
       itemsRestored += 1;
     }
   }

@@ -4,9 +4,12 @@ import {
   Flight,
   LoyaltyAccount,
   Memory,
+  PackingItem,
+  PackingTemplate,
   Stay,
   TransportLeg,
   Trip,
+  TripPlanPlace,
   TripStop,
   VaultDocument,
 } from '../types/models';
@@ -26,6 +29,9 @@ export interface LocalBackupSnapshot {
   fxSnapshots?: Record<string, Record<string, number>>;
   customPaymentMethods?: string[];
   vaultDocuments?: VaultDocument[];
+  planPlaces?: TripPlanPlace[];
+  packingItems?: PackingItem[];
+  packingTemplates?: PackingTemplate[];
 }
 
 export function normalizeIsoTimestamp(val?: string | null): string {
@@ -521,5 +527,20 @@ export function validateBackupSnapshot(raw: unknown): LocalBackupSnapshot | null
       obj.fxSnapshots && typeof obj.fxSnapshots === 'object' && !Array.isArray(obj.fxSnapshots)
         ? (obj.fxSnapshots as Record<string, Record<string, number>>)
         : undefined,
+    customPaymentMethods: Array.isArray(obj.customPaymentMethods)
+      ? (obj.customPaymentMethods as string[])
+      : undefined,
+    vaultDocuments: Array.isArray(obj.vaultDocuments)
+      ? (obj.vaultDocuments as VaultDocument[])
+      : undefined,
+    planPlaces: Array.isArray(obj.planPlaces)
+      ? (obj.planPlaces as TripPlanPlace[])
+      : undefined,
+    packingItems: Array.isArray(obj.packingItems)
+      ? (obj.packingItems as PackingItem[])
+      : undefined,
+    packingTemplates: Array.isArray(obj.packingTemplates)
+      ? (obj.packingTemplates as PackingTemplate[])
+      : undefined,
   };
 }

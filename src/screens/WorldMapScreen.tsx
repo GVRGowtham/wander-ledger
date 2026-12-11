@@ -11,6 +11,7 @@ import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { getTripStatus } from '../db/database';
 import { formatDistance, formatDistanceValue, milesToKm } from '../services/distanceUtils';
+import { resolveGroundRoutesForMap } from '../services/multimodalService';
 import { deriveGlobalTravelGeography } from '../services/travelGeography';
 import { formatMoney, ThemeColors, ThemeShadows } from '../theme/tokens';
 
@@ -72,6 +73,11 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
   const visibleTransports = useMemo(
     () => allTransports.filter((t) => visibleTripIds.has(t.tripId)),
     [allTransports, visibleTripIds]
+  );
+
+  const groundRoutes = useMemo(
+    () => resolveGroundRoutesForMap(visibleTransports),
+    [visibleTransports]
   );
 
   const visibleStops = useMemo(
@@ -142,11 +148,49 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
       <WorldMapSvg
         trips={visibleTrips}
         flights={visibleFlights}
+        groundRoutes={groundRoutes}
         visitedPins={geography.visitedCities}
         transitHubs={geography.transitHubs}
         selectedTripId={selectedTrip?.id ?? null}
         onSelectTrip={setSelectedId}
       />
+
+      {(visibleFlights.length > 0 || groundRoutes.length > 0) && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingHorizontal: 4 }}>
+          {visibleFlights.length > 0 && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <View style={{ width: 12, height: 2.5, backgroundColor: '#F97316', borderRadius: 2 }} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
+                ✈️ Flights
+              </Text>
+            </View>
+          )}
+          {groundRoutes.some((r) => r.routeGroup === 'rail_bus') && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <View style={{ width: 12, height: 2.5, backgroundColor: '#0D9488', borderRadius: 2 }} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
+                🚆 Rail / Bus
+              </Text>
+            </View>
+          )}
+          {groundRoutes.some((r) => r.routeGroup === 'road') && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <View style={{ width: 12, height: 2.5, backgroundColor: '#D97706', borderRadius: 2 }} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
+                🚗 Road Trips
+              </Text>
+            </View>
+          )}
+          {groundRoutes.some((r) => r.routeGroup === 'ferry') && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <View style={{ width: 12, height: 2.5, backgroundColor: '#0284C7', borderRadius: 2 }} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
+                ⛴️ Ferries
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
 
       {geography.transitHubs.length > 0 && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 }}>

@@ -17,6 +17,10 @@ import {
   deleteExpense,
   deleteFlight,
   deleteMemory,
+  deletePackingItem,
+  deletePackingTemplate,
+  deletePlanPlace,
+  deleteSampleTrips,
   deleteStay,
   deleteTransport,
   deleteTrip,
@@ -29,6 +33,9 @@ import {
   insertExpense,
   insertFlight,
   insertMemory,
+  insertPackingItem,
+  insertPackingTemplate,
+  insertPlanPlace,
   insertStay,
   insertTransport,
   insertTrip,
@@ -38,6 +45,9 @@ import {
   listFlights,
   listLoyaltyAccounts,
   listMemories,
+  listPackingItems,
+  listPackingTemplates,
+  listPlanPlaces,
   listStays,
   listTransports,
   listTrips,
@@ -59,6 +69,7 @@ import {
   updateTripCover,
   updateTripSharing,
 } from '../db/database';
+import { buildDemoTripsBundle } from '../services/demoTripService';
 import {
   deleteEntityFromCloud,
   deleteMemoryFromCloud,
@@ -126,9 +137,12 @@ import {
   Flight,
   LoyaltyAccount,
   Memory,
+  PackingItem,
+  PackingTemplate,
   Stay,
   TransportLeg,
   Trip,
+  TripPlanPlace,
   TripStop,
   TripSummaryStats,
   UserProfile,
@@ -270,6 +284,25 @@ interface AppContextValue {
   removeVaultDoc: (docId: string) => Promise<void>;
   getVaultDocsForTrip: (tripId: string) => VaultDocument[];
   getPersonalVaultDocs: () => VaultDocument[];
+  // Plan Places, Smart Packing Checklist & Custom Templates (v0.12.0)
+  allPlanPlaces: TripPlanPlace[];
+  addPlanPlace: (place: TripPlanPlace) => void;
+  editPlanPlace: (place: TripPlanPlace) => void;
+  removePlanPlace: (placeId: string) => void;
+  getPlanPlacesForTrip: (tripId: string) => TripPlanPlace[];
+  allPackingItems: PackingItem[];
+  addPackingItem: (item: PackingItem) => void;
+  addPackingItemsBatch: (items: PackingItem[]) => void;
+  editPackingItem: (item: PackingItem) => void;
+  removePackingItem: (itemId: string) => void;
+  getPackingItemsForTrip: (tripId: string) => PackingItem[];
+  packingTemplates: PackingTemplate[];
+  savePackingTemplate: (template: PackingTemplate) => void;
+  removePackingTemplate: (templateId: string) => void;
+  // 1-Tap Demo Trips Onboarding (v0.12.0 — strictly excluded from Drive backups)
+  hasSampleTrips: boolean;
+  loadDemoTrips: () => void;
+  clearDemoTrips: () => void;
   getFlightsForTrip: (tripId: string) => Flight[];
   getTransportsForTrip: (tripId: string) => TransportLeg[];
   getStopsForTrip: (tripId: string) => TripStop[];
@@ -305,6 +338,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [loyaltyAccounts, setLoyaltyAccounts] = useState<LoyaltyAccount[]>([]);
   const [customPaymentMethods, setCustomPaymentMethods] = useState<string[]>([]);
   const [allVaultDocs, setAllVaultDocs] = useState<VaultDocument[]>([]);
+  const [allPlanPlaces, setAllPlanPlaces] = useState<TripPlanPlace[]>([]);
+  const [allPackingItems, setAllPackingItems] = useState<PackingItem[]>([]);
+  const [packingTemplates, setPackingTemplates] = useState<PackingTemplate[]>([]);
   const [fxRates, setFxRates] = useState<FxRatesMap>(DEFAULT_USD_RATES);
   const [fxSnapshots, setFxSnapshots] = useState<FxRateSnapshotsMap>({});
   const [fxSource, setFxSource] = useState<'live' | 'fallback'>('fallback');
@@ -333,9 +369,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const catchUpInFlightRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const profileRef = useRef<UserProfile | null>(null);
+  const fxRatesRef = useRef<FxRatesMap>(DEFAULT_USD_RATES);
   const fxSnapshotsRef = useRef<FxRateSnapshotsMap>({});
   const fxFetchingDatesRef = useRef<Set<string>>(new Set());
   profileRef.current = profile;
+  fxRatesRef.current = fxRates;
   fxSnapshotsRef.current = fxSnapshots;
 
   const ensureFxSnapshotsForDates = useCallback((dates: string[]) => {
@@ -377,6 +415,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextTransports = listTransports();
     const nextStays = listStays();
     const nextExpenses = listExpenses();
+    const nextVaultDocs = listVaultDocuments();
     const storedFxSnapshots = loadAllFxRateSnapshots();
     setTrips(nextTrips);
     setAllFlights(nextFlights);
@@ -387,7 +426,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAllMemories(listMemories());
     setLoyaltyAccounts(listLoyaltyAccounts());
     setCustomPaymentMethods(loadCustomPaymentMethods());
-    setAllVaultDocs(listVaultDocuments());
+    setAllVaultDocs(nextVaultDocs);
+    setAllPlanPlaces(listPlanPlaces());
+    setAllPackingItems(listPackingItems());
+    setPackingTemplates(listPackingTemplates());
     setPendingSyncCount(getPendingSyncCount());
     setFxSnapshots(storedFxSnapshots);
     fxSnapshotsRef.current = storedFxSnapshots;
@@ -409,6 +451,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         flights: nextFlights,
         stays: nextStays,
         transports: nextTransports,
+        vaultDocs: nextVaultDocs,
       })
         .then((r) => setScheduledRemindersCount(r.scheduledCount))
         .catch(() => {});
@@ -437,6 +480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       flights: listFlights(),
       stays: listStays(),
       transports: listTransports(),
+      vaultDocs: listVaultDocuments(),
     });
     setScheduledRemindersCount(res.scheduledCount);
     return true;
@@ -1334,6 +1378,113 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [refreshAll]
   );
 
+  // --- PLAN PLACES, PACKING CHECKLIST & TEMPLATES ---
+
+  const addPlanPlace = useCallback(
+    (place: TripPlanPlace) => {
+      insertPlanPlace(place);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const editPlanPlace = useCallback(
+    (place: TripPlanPlace) => {
+      insertPlanPlace(place);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const removePlanPlace = useCallback(
+    (placeId: string) => {
+      deletePlanPlace(placeId);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const addPackingItem = useCallback(
+    (item: PackingItem) => {
+      insertPackingItem(item);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const addPackingItemsBatch = useCallback(
+    (items: PackingItem[]) => {
+      if (items.length === 0) return;
+      for (const item of items) {
+        insertPackingItem(item);
+      }
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const editPackingItem = useCallback(
+    (item: PackingItem) => {
+      insertPackingItem(item);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const removePackingItem = useCallback(
+    (itemId: string) => {
+      deletePackingItem(itemId);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const savePackingTemplate = useCallback(
+    (template: PackingTemplate) => {
+      insertPackingTemplate(template);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const removePackingTemplate = useCallback(
+    (templateId: string) => {
+      deletePackingTemplate(templateId);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  // --- 1-TAP DEMO TRIPS ONBOARDING (Strictly excluded from Drive backups) ---
+
+  const hasSampleTrips = trips.some((t) => Boolean(t.isSample));
+
+  const loadDemoTrips = useCallback(() => {
+    const bundle = buildDemoTripsBundle({
+      ownerId: profileRef.current?.id || 'local_wanderer',
+      homeCurrency: profileRef.current?.homeCurrency || 'INR',
+      fxRates: fxRatesRef.current,
+    });
+    const opts = { skipSyncQueue: true };
+    for (const t of bundle.trips) insertTrip(t, opts);
+    for (const s of bundle.stops) insertTripStop(s, opts);
+    for (const f of bundle.flights) insertFlight(f, opts);
+    for (const tr of bundle.transports) insertTransport(tr, opts);
+    for (const st of bundle.stays) insertStay(st, opts);
+    for (const e of bundle.expenses) insertExpense(e, opts);
+    for (const m of bundle.memories) insertMemory(m, opts);
+    for (const d of bundle.vaultDocs) insertVaultDocument(d, opts);
+    for (const p of bundle.planPlaces) insertPlanPlace(p, opts);
+    for (const pi of bundle.packingItems) insertPackingItem(pi, opts);
+    // Intentionally use loadLocalSnapshotIntoState (NOT refreshAll) so demo trips don't trigger cloud/Drive backup churn
+    loadLocalSnapshotIntoState();
+  }, [loadLocalSnapshotIntoState]);
+
+  const clearDemoTrips = useCallback(() => {
+    deleteSampleTrips();
+    loadLocalSnapshotIntoState();
+  }, [loadLocalSnapshotIntoState]);
+
   return (
     <AppContext.Provider
       value={{
@@ -1379,6 +1530,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         removeVaultDoc,
         getVaultDocsForTrip: (id) => listVaultDocuments(id),
         getPersonalVaultDocs: () => listVaultDocuments(null),
+        allPlanPlaces,
+        addPlanPlace,
+        editPlanPlace,
+        removePlanPlace,
+        getPlanPlacesForTrip: (id) => listPlanPlaces(id),
+        allPackingItems,
+        addPackingItem,
+        addPackingItemsBatch,
+        editPackingItem,
+        removePackingItem,
+        getPackingItemsForTrip: (id) => listPackingItems(id),
+        packingTemplates,
+        savePackingTemplate,
+        removePackingTemplate,
+        hasSampleTrips,
+        loadDemoTrips,
+        clearDemoTrips,
         fxRates,
         fxSnapshots,
         fxSource,

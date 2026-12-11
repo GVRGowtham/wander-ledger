@@ -32,6 +32,8 @@ interface QuickAddExpenseModalProps {
   visible: boolean;
   onClose: () => void;
   initialTripId?: string;
+  initialAmount?: number;
+  initialCurrency?: string;
   onSaved?: (tripId: string) => void;
 }
 
@@ -61,6 +63,8 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
   visible,
   onClose,
   initialTripId,
+  initialAmount,
+  initialCurrency,
   onSaved,
 }) => {
   const {
@@ -133,18 +137,22 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
       (initialTripId && sortedTrips.find((t) => t.id === initialTripId)?.id) ||
       sortedTrips[0]?.id ||
       '';
+    const hasPrefill = typeof initialAmount === 'number' && initialAmount > 0;
+    const prefillCurr = (initialCurrency || '').trim().toUpperCase();
     setSelectedTripId(target);
-    setNaturalText('');
+    setNaturalText(
+      hasPrefill ? `${initialAmount}${prefillCurr ? ` ${prefillCurr}` : ''} ` : ''
+    );
     setParsedPreview(null);
-    setShowFullEditor(false);
+    setShowFullEditor(hasPrefill);
     setMerchant('');
-    setAmount('');
-    setCurrency('');
+    setAmount(hasPrefill ? String(initialAmount) : '');
+    setCurrency(prefillCurr);
     setCategory('dining');
     setDate(getTodayYmd());
     setPaymentMethod(undefined);
     setNotes('');
-  }, [visible, initialTripId, sortedTrips]);
+  }, [visible, initialTripId, initialAmount, initialCurrency, sortedTrips]);
 
   const applyParsedToFields = (p: ParsedQuickExpense) => {
     setParsedPreview(p);

@@ -5,9 +5,15 @@ import {
   Flight,
   LoyaltyAccount,
   Memory,
+  PackingCategory,
+  PackingItem,
+  PackingTemplate,
+  PackingTemplateItem,
+  PlanPlaceCategory,
   Stay,
   TransportLeg,
   Trip,
+  TripPlanPlace,
   TripStatus,
   TripStop,
   TripSummaryStats,
@@ -51,6 +57,7 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       co_traveler_roles TEXT NOT NULL DEFAULT '{}',
       lat REAL NOT NULL DEFAULT 0,
       lng REAL NOT NULL DEFAULT 0,
+      is_sample INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -96,6 +103,12 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       start_date TEXT NOT NULL,
       end_date TEXT,
       seat_or_vehicle TEXT,
+      platform_or_gate TEXT,
+      boarding_point TEXT,
+      drop_point TEXT,
+      odometer_start REAL,
+      odometer_end REAL,
+      fuel_liters REAL,
       distance_km INTEGER,
       cost_amount REAL,
       currency TEXT,
@@ -234,6 +247,40 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       is_pinned INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS trip_plan_places (
+      id TEXT PRIMARY KEY NOT NULL,
+      trip_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'sight',
+      day_number INTEGER,
+      time_hint TEXT,
+      address TEXT,
+      map_url TEXT,
+      notes TEXT,
+      visited INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS packing_items (
+      id TEXT PRIMARY KEY NOT NULL,
+      trip_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'essentials',
+      packed INTEGER NOT NULL DEFAULT 0,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS packing_templates (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      emoji TEXT NOT NULL DEFAULT '🎒',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Safe non-destructive migrations for existing databases
@@ -249,6 +296,9 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
     const tripCols = db.getAllSync<{ name: string }>('PRAGMA table_info(trips)');
     if (!tripCols.some((c) => c.name === 'co_traveler_roles')) {
       db.execSync("ALTER TABLE trips ADD COLUMN co_traveler_roles TEXT NOT NULL DEFAULT '{}'");
+    }
+    if (!tripCols.some((c) => c.name === 'is_sample')) {
+      db.execSync('ALTER TABLE trips ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0');
     }
   } catch {
     // Ignore if already migrated
@@ -283,6 +333,24 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
     }
     if (!trnCols.some((c) => c.name === 'payment_method')) {
       db.execSync('ALTER TABLE transports ADD COLUMN payment_method TEXT');
+    }
+    if (!trnCols.some((c) => c.name === 'platform_or_gate')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN platform_or_gate TEXT');
+    }
+    if (!trnCols.some((c) => c.name === 'boarding_point')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN boarding_point TEXT');
+    }
+    if (!trnCols.some((c) => c.name === 'drop_point')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN drop_point TEXT');
+    }
+    if (!trnCols.some((c) => c.name === 'odometer_start')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN odometer_start REAL');
+    }
+    if (!trnCols.some((c) => c.name === 'odometer_end')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN odometer_end REAL');
+    }
+    if (!trnCols.some((c) => c.name === 'fuel_liters')) {
+      db.execSync('ALTER TABLE transports ADD COLUMN fuel_liters REAL');
     }
   } catch {
     // Ignore if already migrated
@@ -369,8 +437,8 @@ export function insertTrip(trip: Trip, options?: DbWriteOptions): void {
       id, owner_id, title, destination_city, destination_country, country_code,
       flag_emoji, start_date, end_date, home_currency, budget, vibe,
       cover_photo_uri, is_shared, share_token, co_travelers, co_traveler_roles, lat, lng,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      is_sample, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       trip.id,
       trip.ownerId,
@@ -391,6 +459,7 @@ export function insertTrip(trip: Trip, options?: DbWriteOptions): void {
       JSON.stringify(trip.coTravelerRoles ?? {}),
       trip.lat,
       trip.lng,
+      trip.isSample ? 1 : 0,
       trip.createdAt,
       trip.updatedAt,
     ]
@@ -556,8 +625,18 @@ export function deleteTrip(tripId: string): void {
   db.runSync('DELETE FROM expenses WHERE trip_id = ?', [tripId]);
   db.runSync('DELETE FROM memories WHERE trip_id = ?', [tripId]);
   db.runSync('DELETE FROM vault_documents WHERE trip_id = ?', [tripId]);
+  db.runSync('DELETE FROM trip_plan_places WHERE trip_id = ?', [tripId]);
+  db.runSync('DELETE FROM packing_items WHERE trip_id = ?', [tripId]);
   db.runSync('DELETE FROM trips WHERE id = ?', [tripId]);
   enqueueSyncMutation('trips', tripId, 'delete', { tripId });
+}
+
+export function deleteSampleTrips(): string[] {
+  const sampleTrips = listTrips().filter((t) => t.isSample);
+  for (const t of sampleTrips) {
+    deleteTrip(t.id);
+  }
+  return sampleTrips.map((t) => t.id);
 }
 
 function mapTripRow(r: Record<string, unknown>): Trip {
@@ -598,6 +677,7 @@ function mapTripRow(r: Record<string, unknown>): Trip {
     coTravelerRoles,
     lat: Number(r.lat ?? 0),
     lng: Number(r.lng ?? 0),
+    isSample: Number(r.is_sample ?? 0) === 1,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -798,6 +878,21 @@ export function listTransports(tripId?: string): TransportLeg[] {
     startDate: String(r.start_date),
     endDate: (r.end_date as string) || undefined,
     seatOrVehicle: (r.seat_or_vehicle as string) || undefined,
+    platformOrGate: (r.platform_or_gate as string) || undefined,
+    boardingPoint: (r.boarding_point as string) || undefined,
+    dropPoint: (r.drop_point as string) || undefined,
+    odometerStart:
+      r.odometer_start !== null && r.odometer_start !== undefined
+        ? Number(r.odometer_start)
+        : undefined,
+    odometerEnd:
+      r.odometer_end !== null && r.odometer_end !== undefined
+        ? Number(r.odometer_end)
+        : undefined,
+    fuelLiters:
+      r.fuel_liters !== null && r.fuel_liters !== undefined
+        ? Number(r.fuel_liters)
+        : undefined,
     distanceKm:
       r.distance_km !== null && r.distance_km !== undefined ? Number(r.distance_km) : undefined,
     costAmount:
@@ -819,8 +914,9 @@ export function insertTransport(t: TransportLeg, options?: DbWriteOptions): void
     `INSERT OR REPLACE INTO transports (
       id, trip_id, mode, title, operator_name, reference_code,
       origin, destination, start_date, end_date, seat_or_vehicle,
+      platform_or_gate, boarding_point, drop_point, odometer_start, odometer_end, fuel_liters,
       distance_km, cost_amount, currency, home_cost, fx_date, pay_later, payment_method, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       t.id,
       t.tripId,
@@ -833,6 +929,12 @@ export function insertTransport(t: TransportLeg, options?: DbWriteOptions): void
       t.startDate,
       t.endDate ?? null,
       t.seatOrVehicle ?? null,
+      t.platformOrGate ?? null,
+      t.boardingPoint ?? null,
+      t.dropPoint ?? null,
+      t.odometerStart ?? null,
+      t.odometerEnd ?? null,
+      t.fuelLiters ?? null,
       t.distanceKm ?? null,
       t.costAmount ?? null,
       t.currency ?? null,
@@ -1543,6 +1645,9 @@ export function clearAllLocalData(): void {
     DELETE FROM expenses;
     DELETE FROM memories;
     DELETE FROM vault_documents;
+    DELETE FROM trip_plan_places;
+    DELETE FROM packing_items;
+    DELETE FROM packing_templates;
     DELETE FROM trips;
     DELETE FROM loyalty_accounts;
     DELETE FROM sync_queue;
@@ -1624,6 +1729,179 @@ export function deleteVaultDocument(docId: string): void {
   const db = getDb();
   db.runSync('DELETE FROM vault_documents WHERE id = ?', [docId]);
   enqueueSyncMutation('vault_documents', docId, 'delete', { docId });
+}
+
+// --- TRIP PLAN PLACES (Places & Day Plan) ---
+
+export function listPlanPlaces(tripId?: string): TripPlanPlace[] {
+  const db = getDb();
+  const rows = tripId
+    ? db.getAllSync<Record<string, unknown>>(
+        'SELECT * FROM trip_plan_places WHERE trip_id = ? ORDER BY COALESCE(day_number, 9999) ASC, sort_order ASC, created_at ASC',
+        [tripId]
+      )
+    : db.getAllSync<Record<string, unknown>>(
+        'SELECT * FROM trip_plan_places ORDER BY COALESCE(day_number, 9999) ASC, sort_order ASC, created_at ASC'
+      );
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    tripId: String(r.trip_id),
+    title: String(r.title),
+    category: (r.category as PlanPlaceCategory) || 'sight',
+    dayNumber:
+      r.day_number !== null && r.day_number !== undefined ? Number(r.day_number) : undefined,
+    timeHint: (r.time_hint as string) || undefined,
+    address: (r.address as string) || undefined,
+    mapUrl: (r.map_url as string) || undefined,
+    notes: (r.notes as string) || undefined,
+    visited: Number(r.visited ?? 0) === 1,
+    sortOrder: Number(r.sort_order ?? 0),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function insertPlanPlace(place: TripPlanPlace, options?: DbWriteOptions): void {
+  const db = getDb();
+  db.runSync(
+    `INSERT OR REPLACE INTO trip_plan_places (
+      id, trip_id, title, category, day_number, time_hint,
+      address, map_url, notes, visited, sort_order, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      place.id,
+      place.tripId,
+      place.title,
+      place.category,
+      place.dayNumber ?? null,
+      place.timeHint ?? null,
+      place.address ?? null,
+      place.mapUrl ?? null,
+      place.notes ?? null,
+      place.visited ? 1 : 0,
+      place.sortOrder,
+      place.createdAt,
+    ]
+  );
+  if (!options?.skipSyncQueue) {
+    enqueueSyncMutation('trip_plan_places', place.id, 'upsert', { tripId: place.tripId });
+  }
+}
+
+export function deletePlanPlace(placeId: string): void {
+  const db = getDb();
+  db.runSync('DELETE FROM trip_plan_places WHERE id = ?', [placeId]);
+  enqueueSyncMutation('trip_plan_places', placeId, 'delete', { placeId });
+}
+
+// --- SMART PACKING CHECKLIST & CUSTOM TEMPLATES ---
+
+export function listPackingItems(tripId?: string): PackingItem[] {
+  const db = getDb();
+  const rows = tripId
+    ? db.getAllSync<Record<string, unknown>>(
+        'SELECT * FROM packing_items WHERE trip_id = ? ORDER BY packed ASC, sort_order ASC, created_at ASC',
+        [tripId]
+      )
+    : db.getAllSync<Record<string, unknown>>(
+        'SELECT * FROM packing_items ORDER BY packed ASC, sort_order ASC, created_at ASC'
+      );
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    tripId: String(r.trip_id),
+    label: String(r.label),
+    category: (r.category as PackingCategory) || 'essentials',
+    packed: Number(r.packed ?? 0) === 1,
+    quantity: r.quantity !== null && r.quantity !== undefined ? Number(r.quantity) : 1,
+    sortOrder: Number(r.sort_order ?? 0),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function insertPackingItem(item: PackingItem, options?: DbWriteOptions): void {
+  const db = getDb();
+  db.runSync(
+    `INSERT OR REPLACE INTO packing_items (
+      id, trip_id, label, category, packed, quantity, sort_order, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      item.id,
+      item.tripId,
+      item.label,
+      item.category,
+      item.packed ? 1 : 0,
+      item.quantity ?? 1,
+      item.sortOrder,
+      item.createdAt,
+    ]
+  );
+  if (!options?.skipSyncQueue) {
+    enqueueSyncMutation('packing_items', item.id, 'upsert', { tripId: item.tripId });
+  }
+}
+
+export function deletePackingItem(itemId: string): void {
+  const db = getDb();
+  db.runSync('DELETE FROM packing_items WHERE id = ?', [itemId]);
+  enqueueSyncMutation('packing_items', itemId, 'delete', { itemId });
+}
+
+export function listPackingTemplates(): PackingTemplate[] {
+  const db = getDb();
+  const rows = db.getAllSync<Record<string, unknown>>(
+    'SELECT * FROM packing_templates ORDER BY created_at DESC'
+  );
+  return rows.map((r) => {
+    let items: PackingTemplateItem[] = [];
+    try {
+      const parsed = JSON.parse(String(r.items_json || '[]'));
+      if (Array.isArray(parsed)) {
+        items = parsed
+          .filter((x) => x && typeof x.label === 'string' && x.label.trim())
+          .map((x) => ({
+            label: String(x.label).trim(),
+            category: (x.category as PackingCategory) || 'essentials',
+            quantity: x.quantity ? Number(x.quantity) : 1,
+          }));
+      }
+    } catch {
+      items = [];
+    }
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      emoji: String(r.emoji || '🎒'),
+      items,
+      isBuiltIn: false,
+      createdAt: String(r.created_at),
+    };
+  });
+}
+
+export function insertPackingTemplate(tpl: PackingTemplate, options?: DbWriteOptions): void {
+  const db = getDb();
+  db.runSync(
+    `INSERT OR REPLACE INTO packing_templates (
+      id, name, emoji, items_json, created_at
+    ) VALUES (?, ?, ?, ?, ?)`,
+    [
+      tpl.id,
+      tpl.name,
+      tpl.emoji || '🎒',
+      JSON.stringify(tpl.items ?? []),
+      tpl.createdAt,
+    ]
+  );
+  if (!options?.skipSyncQueue) {
+    enqueueSyncMutation('packing_templates', tpl.id, 'upsert', { id: tpl.id });
+  }
+}
+
+export function deletePackingTemplate(templateId: string): void {
+  const db = getDb();
+  db.runSync('DELETE FROM packing_templates WHERE id = ?', [templateId]);
+  enqueueSyncMutation('packing_templates', templateId, 'delete', { templateId });
 }
 
 const CUSTOM_PAYMENT_METHODS_META_KEY = 'custom_payment_methods_v1';

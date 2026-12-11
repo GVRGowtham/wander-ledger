@@ -4,9 +4,12 @@ import {
   Flight,
   LoyaltyAccount,
   Memory,
+  PackingItem,
+  PackingTemplate,
   Stay,
   TransportLeg,
   Trip,
+  TripPlanPlace,
   TripStop,
   VaultDocument,
 } from '../types/models';
@@ -150,17 +153,59 @@ export function isDriveMediaFileName(name: string): boolean {
 }
 
 /**
+ * Strips any built-in sample/demo trips (`isSample: true`) and all their child records
+ * so demo content never pollutes Google Drive or portable JSON backups.
+ */
+export function filterOutSampleTripsFromSnapshot(
+  snapshot: LocalBackupSnapshot
+): LocalBackupSnapshot {
+  const sampleTripIds = new Set(
+    snapshot.trips.filter((t) => Boolean(t.isSample)).map((t) => t.id)
+  );
+  if (sampleTripIds.size === 0) return snapshot;
+
+  return {
+    ...snapshot,
+    trips: snapshot.trips.filter((t) => !sampleTripIds.has(t.id)),
+    flights: snapshot.flights.filter((f) => !sampleTripIds.has(f.tripId)),
+    transports: snapshot.transports.filter((tr) => !sampleTripIds.has(tr.tripId)),
+    stops: snapshot.stops.filter((s) => !sampleTripIds.has(s.tripId)),
+    stays: snapshot.stays.filter((s) => !sampleTripIds.has(s.tripId)),
+    expenses: snapshot.expenses.filter((e) => !sampleTripIds.has(e.tripId)),
+    memories: snapshot.memories.filter((m) => !sampleTripIds.has(m.tripId)),
+    ...(snapshot.vaultDocuments
+      ? {
+          vaultDocuments: snapshot.vaultDocuments.filter(
+            (doc) => !doc.tripId || !sampleTripIds.has(doc.tripId)
+          ),
+        }
+      : {}),
+    ...(snapshot.planPlaces
+      ? {
+          planPlaces: snapshot.planPlaces.filter((p) => !sampleTripIds.has(p.tripId)),
+        }
+      : {}),
+    ...(snapshot.packingItems
+      ? {
+          packingItems: snapshot.packingItems.filter((item) => !sampleTripIds.has(item.tripId)),
+        }
+      : {}),
+  };
+}
+
+/**
  * Produces a portable copy of a LocalBackupSnapshot (with all local media URIs rewritten
  * to relative `memories/...` and `receipts/...` paths) alongside a deduplicated list of
- * local media files to back up.
+ * local media files to back up. Sample trips are strictly excluded.
  */
 export function extractPortableSnapshotAndMedia(
-  snapshot: LocalBackupSnapshot,
+  rawSnapshot: LocalBackupSnapshot,
   baseDir: string
 ): {
   portableSnapshot: LocalBackupSnapshot;
   localMedia: LocalMediaRef[];
 } {
+  const snapshot = filterOutSampleTripsFromSnapshot(rawSnapshot);
   const mediaByRel = new Map<string, LocalMediaRef>();
 
   const registerMedia = (
@@ -404,6 +449,21 @@ export function mergeBackupSnapshots(
     })
   );
 
+  const planPlaces = mergeById<TripPlanPlace>(
+    local.planPlaces ?? [],
+    remote.planPlaces ?? []
+  );
+
+  const packingItems = mergeById<PackingItem>(
+    local.packingItems ?? [],
+    remote.packingItems ?? []
+  );
+
+  const packingTemplates = mergeById<PackingTemplate>(
+    local.packingTemplates ?? [],
+    remote.packingTemplates ?? []
+  );
+
   const customPaymentMethods = Array.from(
     new Set([...(local.customPaymentMethods ?? []), ...(remote.customPaymentMethods ?? [])])
   );
@@ -423,6 +483,9 @@ export function mergeBackupSnapshots(
     fxSnapshots,
     ...(customPaymentMethods.length > 0 ? { customPaymentMethods } : {}),
     ...(vaultDocuments.length > 0 ? { vaultDocuments } : {}),
+    ...(planPlaces.length > 0 ? { planPlaces } : {}),
+    ...(packingItems.length > 0 ? { packingItems } : {}),
+    ...(packingTemplates.length > 0 ? { packingTemplates } : {}),
   };
 }
 

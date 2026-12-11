@@ -17,6 +17,12 @@ export interface TransportDraft {
   endDate: string;
   referenceCode: string;
   seatOrVehicle: string;
+  platformOrGate?: string;
+  boardingPoint?: string;
+  dropPoint?: string;
+  odometerStart?: string;
+  odometerEnd?: string;
+  fuelLiters?: string;
   distanceInput: string;
   costAmount: string;
   currency: string;
@@ -47,6 +53,19 @@ export const TransportFormFields: React.FC<Props> = ({
   const styles = useThemedStyles(createStyles);
   const isCar = draft.mode === 'rental_car' || draft.mode === 'own_car';
   const isOwnCar = draft.mode === 'own_car';
+  const isPublicTransit = draft.mode === 'train' || draft.mode === 'bus' || draft.mode === 'ferry';
+
+  const handleOdometerChange = (field: 'odometerStart' | 'odometerEnd', val: string) => {
+    const nextStart = field === 'odometerStart' ? val : (draft.odometerStart || '');
+    const nextEnd = field === 'odometerEnd' ? val : (draft.odometerEnd || '');
+    const sNum = parseFloat(nextStart);
+    const eNum = parseFloat(nextEnd);
+    const patch: Partial<TransportDraft> = { [field]: val };
+    if (Number.isFinite(sNum) && Number.isFinite(eNum) && eNum > sNum) {
+      patch.distanceInput = String(Math.round((eNum - sNum) * 10) / 10);
+    }
+    onChange(patch);
+  };
 
   return (
     <View style={styles.wrap}>
@@ -165,6 +184,83 @@ export const TransportFormFields: React.FC<Props> = ({
           />
         </View>
       </View>
+
+      {isPublicTransit && (
+        <>
+          <View style={styles.row}>
+            <View style={{ flex: 0.9 }}>
+              <Text style={styles.label}>
+                {draft.mode === 'bus' ? 'BAY / STAND (OPT.)' : 'PLATFORM / GATE (OPT.)'}
+              </Text>
+              <TextInput
+                value={draft.platformOrGate || ''}
+                onChangeText={(v) => onChange({ platformOrGate: v })}
+                placeholder={draft.mode === 'bus' ? 'e.g. Bay 12' : 'e.g. Platform 7'}
+                placeholderTextColor={colors.inkSoft}
+                style={styles.input}
+              />
+            </View>
+            <View style={{ flex: 1.1 }}>
+              <Text style={styles.label}>BOARDING POINT (OPT.)</Text>
+              <TextInput
+                value={draft.boardingPoint || ''}
+                onChangeText={(v) => onChange({ boardingPoint: v })}
+                placeholder={draft.mode === 'bus' ? 'e.g. Silk Board Gate 2' : 'e.g. Zurich HB'}
+                placeholderTextColor={colors.inkSoft}
+                style={styles.input}
+              />
+            </View>
+          </View>
+          <View>
+            <Text style={styles.label}>DROP / ARRIVAL POINT (OPT.)</Text>
+            <TextInput
+              value={draft.dropPoint || ''}
+              onChangeText={(v) => onChange({ dropPoint: v })}
+              placeholder={draft.mode === 'bus' ? 'e.g. Madikeri Private Stand' : 'e.g. Luzern Bahnhof'}
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+            />
+          </View>
+        </>
+      )}
+
+      {isCar && (
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.label}>ODO START ({distanceUnit.toUpperCase()})</Text>
+            <TextInput
+              value={draft.odometerStart || ''}
+              onChangeText={(v) => handleOdometerChange('odometerStart', v)}
+              placeholder="e.g. 24180"
+              keyboardType="numeric"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.label}>ODO END ({distanceUnit.toUpperCase()})</Text>
+            <TextInput
+              value={draft.odometerEnd || ''}
+              onChangeText={(v) => handleOdometerChange('odometerEnd', v)}
+              placeholder="e.g. 24664"
+              keyboardType="numeric"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+            />
+          </View>
+          <View style={{ flex: 0.85 }}>
+            <Text style={styles.label}>FUEL (L, OPT.)</Text>
+            <TextInput
+              value={draft.fuelLiters || ''}
+              onChangeText={(v) => onChange({ fuelLiters: v })}
+              placeholder="e.g. 28"
+              keyboardType="decimal-pad"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.input}
+            />
+          </View>
+        </View>
+      )}
 
       {!isOwnCar && (
         <>

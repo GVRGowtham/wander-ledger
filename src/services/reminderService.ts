@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { getAppMeta, setAppMeta } from '../db/database';
-import { Flight, Stay, TransportLeg, Trip } from '../types/models';
+import { Flight, Stay, TransportLeg, Trip, VaultDocument } from '../types/models';
 import { buildTravelReminders } from './reminderPlanner';
 
 const REMINDERS_ENABLED_META = 'travel_reminders_enabled_v1';
@@ -31,7 +31,8 @@ async function ensureAndroidChannel(): Promise<void> {
       importance: Notifications.AndroidImportance.DEFAULT,
       vibrationPattern: [0, 200, 150, 200],
       lightColor: '#F43F5E',
-      description: 'Offline reminders for flight check-in, departures, and hotel check-in.',
+      description:
+        'Offline reminders for flight check-in, departures, hotel check-in, and Vault document expiries.',
     });
   } catch {
     // Non-fatal
@@ -59,14 +60,15 @@ export async function cancelAllTravelReminders(): Promise<void> {
 }
 
 /**
- * Rebuilds the phone's offline scheduled travel reminders cleanly from current SQLite bookings.
- * Uses 'bestEffort' DATE triggers (zero SCHEDULE_EXACT_ALARM requirement on Android 14+).
+ * Rebuilds the phone's offline scheduled travel reminders cleanly from current SQLite bookings
+ * and Travel Vault expiry dates. Uses 'bestEffort' DATE triggers (zero SCHEDULE_EXACT_ALARM).
  */
 export async function syncTravelReminders(input: {
   trips: Trip[];
   flights: Flight[];
   stays: Stay[];
   transports: TransportLeg[];
+  vaultDocs?: VaultDocument[];
 }): Promise<{ scheduledCount: number; enabled: boolean }> {
   const enabled = getTravelRemindersEnabled();
   if (!enabled) {

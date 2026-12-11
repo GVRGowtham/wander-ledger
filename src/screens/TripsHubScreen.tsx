@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,11 +12,13 @@ import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
 import { AskLedgerModal } from '../components/modals/AskLedgerModal';
+import { FxConverterModal } from '../components/modals/FxConverterModal';
 import { QuickAddExpenseModal } from '../components/modals/QuickAddExpenseModal';
 import { VaultDocumentViewerModal } from '../components/modals/VaultDocumentViewerModal';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { getTripDayProgress, getTripStatus } from '../db/database';
+import { resolveTripCurrencies } from '../services/currencyDirectory';
 import { formatDistance, milesToKm } from '../services/distanceUtils';
 import { isLikelyLedgerQuestion } from '../services/ledgerQueryEngine';
 import {
@@ -63,6 +66,10 @@ export const TripsHubScreen: React.FC<Props> = ({
     allStays,
     allMemories,
     allVaultDocs,
+    allPlanPlaces,
+    hasSampleTrips,
+    loadDemoTrips,
+    clearDemoTrips,
     fxRates,
     getSummaryForTrip,
     editVaultDoc,
@@ -78,6 +85,12 @@ export const TripsHubScreen: React.FC<Props> = ({
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [askInitialQuery, setAskInitialQuery] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddPrefill, setQuickAddPrefill] = useState<{
+    tripId?: string;
+    amount?: number;
+    currency?: string;
+  }>({});
+  const [fxModalOpen, setFxModalOpen] = useState(false);
   const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
 
   const handleOpenVaultDoc = async (doc: VaultDocument) => {
@@ -90,6 +103,29 @@ export const TripsHubScreen: React.FC<Props> = ({
   const openAskLedger = (q?: string) => {
     setAskInitialQuery((q ?? searchQuery).trim());
     setAskModalOpen(true);
+  };
+
+  const handleLoadDemoTrips = () => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    loadDemoTrips();
+  };
+
+  const handleRemoveDemoTrips = () => {
+    Alert.alert(
+      'Remove sample trips?',
+      'This removes only the built-in sample trips. Your own trips are untouched.',
+      [
+        { text: 'Keep Exploring', style: 'cancel' },
+        {
+          text: 'Remove Samples',
+          style: 'destructive',
+          onPress: () => {
+            Haptics.selectionAsync().catch(() => {});
+            clearDemoTrips();
+          },
+        },
+      ]
+    );
   };
 
   const tripYears = useMemo(() => extractTripYears(trips), [trips]);
@@ -148,8 +184,22 @@ export const TripsHubScreen: React.FC<Props> = ({
         transports: allTransports.filter((t) => t.tripId === heroTrip.id),
         stays: allStays.filter((s) => s.tripId === heroTrip.id),
         vaultDocs: allVaultDocs.filter((d) => d.tripId === heroTrip.id),
+        planPlaces: allPlanPlaces.filter((p) => p.tripId === heroTrip.id),
+        stops: allStops.filter((s) => s.tripId === heroTrip.id),
+        expenses: allExpenses.filter((e) => e.tripId === heroTrip.id),
+        homeCurrency: preferredCurrency,
       })
     : null;
+
+  const heroTripCurrencies = useMemo(() => {
+    if (!heroTrip) return [];
+    return resolveTripCurrencies(
+      heroTrip,
+      allFlights.filter((f) => f.tripId === heroTrip.id),
+      allTransports.filter((t) => t.tripId === heroTrip.id),
+      allStops.filter((s) => s.tripId === heroTrip.id)
+    );
+  }, [heroTrip, allFlights, allTransports, allStops]);
 
   return (
     <>
@@ -179,7 +229,10 @@ export const TripsHubScreen: React.FC<Props> = ({
           {trips.length > 0 && (
             <TouchableOpacity
               style={styles.quickAddPill}
-              onPress={() => setQuickAddOpen(true)}
+              onPress={() => {
+                setQuickAddPrefill({});
+                setQuickAddOpen(true);
+              }}
               activeOpacity={0.82}
               accessibilityLabel="Quick Add Expense"
             >
@@ -191,6 +244,25 @@ export const TripsHubScreen: React.FC<Props> = ({
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* Dismissible Sample Trips Banner (strictly excluded from Google Drive backups) */}
+      {hasSampleTrips && (
+        <View style={styles.sampleBanner}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sampleBannerTitle}>✨ Viewing Sample Trips</Text>
+            <Text style={styles.sampleBannerSub}>
+              Explore Today Mode, Day Plan, Road Telemetry & FX — never backed up to Drive.
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={handleRemoveDemoTrips}
+            style={styles.sampleRemoveBtn}
+            activeOpacity={0.82}
+          >
+            <Text style={styles.sampleRemoveText}>Remove</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Search & Ask Hybrid Bar + Year Filter Strip */}
       {trips.length > 0 && (
@@ -399,6 +471,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               distanceUnit={distanceUnit}
               onOpen={() => onOpenTrip(heroTrip.id)}
               onScan={onOpenScanner}
+              onOpenFx={() => setFxModalOpen(true)}
               onOpenVaultDoc={handleOpenVaultDoc}
             />
           ) : nextUpcoming ? (
@@ -425,6 +498,15 @@ export const TripsHubScreen: React.FC<Props> = ({
               <TouchableOpacity onPress={onNewTrip} style={styles.emptySecondaryBtn} activeOpacity={0.85}>
                 <Text style={styles.emptySecondaryText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
                   ✨ Create My First Trip
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleLoadDemoTrips}
+                style={styles.emptyDemoBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.emptyDemoText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+                  🌍 Explore Demo Trips (2 sample journeys)
                 </Text>
               </TouchableOpacity>
             </View>
@@ -552,7 +634,7 @@ export const TripsHubScreen: React.FC<Props> = ({
                         </View>
                         <View style={styles.photoCountBadge}>
                           <Text style={styles.photoCountText} numberOfLines={1}>
-                            {stats.memoriesCount} 📸
+                            {trip.isSample ? 'SAMPLE' : `${stats.memoriesCount} 📸`}
                           </Text>
                         </View>
                       </View>
@@ -582,7 +664,28 @@ export const TripsHubScreen: React.FC<Props> = ({
     />
     <QuickAddExpenseModal
       visible={quickAddOpen}
-      onClose={() => setQuickAddOpen(false)}
+      initialTripId={quickAddPrefill.tripId}
+      initialAmount={quickAddPrefill.amount}
+      initialCurrency={quickAddPrefill.currency}
+      onClose={() => {
+        setQuickAddOpen(false);
+        setQuickAddPrefill({});
+      }}
+    />
+    <FxConverterModal
+      visible={fxModalOpen}
+      onClose={() => setFxModalOpen(false)}
+      initialFromCurrency={heroTodaySummary?.suggestedForeignCurrency || 'EUR'}
+      initialToCurrency={preferredCurrency}
+      tripCurrencies={heroTripCurrencies}
+      onLogExpense={({ amount, currency }) => {
+        setQuickAddPrefill({
+          tripId: heroTrip?.id,
+          amount,
+          currency,
+        });
+        setQuickAddOpen(true);
+      }}
     />
     <VaultDocumentViewerModal
       doc={viewingVaultDoc}
@@ -617,6 +720,7 @@ const ActiveHeroCard: React.FC<{
   distanceUnit: DistanceUnit;
   onOpen: () => void;
   onScan: () => void;
+  onOpenFx: () => void;
   onOpenVaultDoc: (doc: VaultDocument) => void;
 }> = ({
   trip,
@@ -629,6 +733,7 @@ const ActiveHeroCard: React.FC<{
   distanceUnit,
   onOpen,
   onScan,
+  onOpenFx,
   onOpenVaultDoc,
 }) => {
   const { colors, isDark } = useTheme();
@@ -644,6 +749,7 @@ const ActiveHeroCard: React.FC<{
       (todaySummary.nextFlight ||
         todaySummary.nextTransport ||
         todaySummary.todayStay ||
+        todaySummary.todayPlaces.length > 0 ||
         todaySummary.pinnedDocs.length > 0)
   );
 
@@ -657,6 +763,11 @@ const ActiveHeroCard: React.FC<{
               ☀️ DAY {currentDay} OF {totalDays}
             </Text>
           </View>
+          {trip.isSample && (
+            <View style={styles.samplePill}>
+              <Text style={styles.samplePillText}>SAMPLE</Text>
+            </View>
+          )}
           {FEATURE_FLAGS.CLOUD_COLLAB_ENABLED && trip.coTravelers.length > 0 && (
             <View style={styles.sharedPill}>
               <Text style={styles.sharedPillText}>
@@ -723,10 +834,23 @@ const ActiveHeroCard: React.FC<{
           </View>
         </View>
 
-        {/* COMPACT "UP NEXT" + PINNED VAULT DOCS STRIP */}
-        {hasUpNextContent && todaySummary && (
+        {/* COMPACT "UP NEXT" + PINNED VAULT DOCS + FX STRIP */}
+        {(hasUpNextContent || todaySummary?.isInternational) && todaySummary && (
           <View style={styles.heroUpNextBox}>
-            <Text style={styles.heroUpNextLabel}>⚡ UP NEXT</Text>
+            <View style={styles.heroUpNextHead}>
+              <Text style={styles.heroUpNextLabel}>⚡ UP NEXT</Text>
+              {todaySummary.isInternational && (
+                <TouchableOpacity
+                  onPress={onOpenFx}
+                  style={styles.heroFxPill}
+                  activeOpacity={0.82}
+                >
+                  <Text style={styles.heroFxPillText}>
+                    💱 {todaySummary.suggestedForeignCurrency} ↔ {preferredCurrency}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
             {todaySummary.nextFlight && (
               <Text style={styles.heroUpNextLine} numberOfLines={1}>
                 ✈️ {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
@@ -737,8 +861,20 @@ const ActiveHeroCard: React.FC<{
             )}
             {todaySummary.nextTransport && (
               <Text style={styles.heroUpNextLine} numberOfLines={1}>
-                🚆 {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
+                {todaySummary.nextTransport.mode === 'bus'
+                  ? '🚌'
+                  : todaySummary.nextTransport.mode === 'own_car' ||
+                      todaySummary.nextTransport.mode === 'rental_car'
+                    ? '🚗'
+                    : '🚆'}{' '}
+                {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
                 {todaySummary.nextTransport.destination}
+                {todaySummary.nextTransport.platformOrGate
+                  ? ` · ${todaySummary.nextTransport.platformOrGate}`
+                  : ''}
+                {todaySummary.nextTransport.seatOrVehicle
+                  ? ` · ${todaySummary.nextTransport.seatOrVehicle}`
+                  : ''}
               </Text>
             )}
             {todaySummary.todayStay && (
@@ -746,6 +882,14 @@ const ActiveHeroCard: React.FC<{
                 🏨 {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
                 {todaySummary.todayStay.confirmationCode
                   ? ` (#${todaySummary.todayStay.confirmationCode})`
+                  : ''}
+              </Text>
+            )}
+            {todaySummary.todayPlaces.length > 0 && (
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+                📍 Today’s Plan: {todaySummary.todayPlaces.filter((p) => !p.visited)[0]?.title ?? todaySummary.todayPlaces[0].title}
+                {todaySummary.todayPlaces.length > 1
+                  ? ` (+${todaySummary.todayPlaces.length - 1} more)`
                   : ''}
               </Text>
             )}
@@ -1318,5 +1462,86 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 11.5,
       fontWeight: '800',
       color: COLORS.ink,
+    },
+    sampleBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: COLORS.amberSoft,
+      borderWidth: 1,
+      borderColor: COLORS.amberBorder,
+      borderRadius: 16,
+      paddingHorizontal: 13,
+      paddingVertical: 10,
+    },
+    sampleBannerTitle: {
+      fontSize: 12.5,
+      fontWeight: '900',
+      color: COLORS.amberText,
+    },
+    sampleBannerSub: {
+      fontSize: 11,
+      color: COLORS.inkMuted,
+      marginTop: 1,
+    },
+    sampleRemoveBtn: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.amberBorder,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 99,
+    },
+    sampleRemoveText: {
+      fontSize: 11.5,
+      fontWeight: '900',
+      color: COLORS.amberText,
+    },
+    emptyDemoBtn: {
+      width: '100%',
+      backgroundColor: COLORS.indigoSoft,
+      borderWidth: 1,
+      borderColor: COLORS.indigoBorder,
+      borderRadius: 14,
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+      marginTop: 4,
+    },
+    emptyDemoText: {
+      fontSize: 13,
+      fontWeight: '900',
+      color: COLORS.indigo,
+    },
+    samplePill: {
+      backgroundColor: '#F59E0B',
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 99,
+    },
+    samplePillText: {
+      fontSize: 10,
+      fontWeight: '900',
+      color: '#FFFFFF',
+      letterSpacing: 0.5,
+    },
+    heroUpNextHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    heroFxPill: {
+      backgroundColor: COLORS.emeraldSoft,
+      borderWidth: 1,
+      borderColor: COLORS.emeraldBorder,
+      paddingHorizontal: 9,
+      paddingVertical: 3,
+      borderRadius: 99,
+    },
+    heroFxPillText: {
+      fontSize: 10.5,
+      fontWeight: '900',
+      color: COLORS.emeraldText,
     },
   });

@@ -3,6 +3,8 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { formatDistance } from '../../services/distanceUtils';
+import { computeTransportLegDistanceKm } from '../../services/multimodalService';
+import { openPropertyInGoogleMaps } from '../../services/placeLookupService';
 import {
   formatMoney,
   getTransportModeMeta,
@@ -58,6 +60,11 @@ export const TransportCard: React.FC<Props> = ({
   const gradient = MODE_GRADIENTS[transport.mode];
   const borderColor = (isDark ? DARK_MODE_BORDERS : LIGHT_MODE_BORDERS)[transport.mode];
   const isCar = transport.mode === 'rental_car' || transport.mode === 'own_car';
+  const effectiveKm = computeTransportLegDistanceKm(transport);
+  const kmPerLiter =
+    isCar && effectiveKm > 0 && transport.fuelLiters && transport.fuelLiters > 0
+      ? (effectiveKm / transport.fuelLiters).toFixed(1)
+      : null;
 
   const dateRange =
     transport.endDate && transport.endDate.slice(0, 10) !== transport.startDate.slice(0, 10)
@@ -97,9 +104,9 @@ export const TransportCard: React.FC<Props> = ({
               <View style={[styles.dashLine, { borderColor }]} />
               <Text style={styles.modeMini}>{meta.emoji}</Text>
             </View>
-            {Boolean(transport.distanceKm && transport.distanceKm > 0) && (
+            {effectiveKm > 0 && (
               <Text style={styles.distanceText}>
-                {formatDistance(transport.distanceKm!, distanceUnit)}
+                {formatDistance(effectiveKm, distanceUnit)}
               </Text>
             )}
           </View>
@@ -121,10 +128,56 @@ export const TransportCard: React.FC<Props> = ({
           {transport.seatOrVehicle ? (
             <MetaItem label={isCar ? 'VEHICLE' : 'COACH / SEAT'} value={transport.seatOrVehicle} styles={styles} />
           ) : null}
+          {transport.platformOrGate ? (
+            <MetaItem label={transport.mode === 'bus' ? 'BAY / STAND' : 'PLATFORM'} value={transport.platformOrGate} styles={styles} />
+          ) : null}
           {transport.referenceCode ? (
             <MetaItem label="REF / PNR" value={transport.referenceCode} styles={styles} />
           ) : null}
+          {isCar && transport.odometerStart !== undefined && transport.odometerEnd !== undefined ? (
+            <MetaItem
+              label="ODOMETER"
+              value={`${transport.odometerStart.toLocaleString()} → ${transport.odometerEnd.toLocaleString()}`}
+              styles={styles}
+            />
+          ) : null}
+          {kmPerLiter ? (
+            <MetaItem label="EFFICIENCY" value={`${kmPerLiter} km/L`} styles={styles} />
+          ) : null}
         </View>
+
+        {(transport.boardingPoint || transport.dropPoint) && !isCar ? (
+          <View style={[styles.noteStrip, { backgroundColor: meta.bg, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }]}>
+            <View style={{ flex: 1 }}>
+              {transport.boardingPoint ? (
+                <Text style={[styles.noteText, { color: meta.color }]} numberOfLines={1}>
+                  📍 Board: {transport.boardingPoint}
+                </Text>
+              ) : null}
+              {transport.dropPoint ? (
+                <Text style={[styles.noteText, { color: meta.color }]} numberOfLines={1}>
+                  🏁 Drop: {transport.dropPoint}
+                </Text>
+              ) : null}
+            </View>
+            {transport.boardingPoint ? (
+              <TouchableOpacity
+                onPress={() => openPropertyInGoogleMaps(transport.boardingPoint!, undefined, transport.origin)}
+                style={{
+                  backgroundColor: colors.card,
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                  borderRadius: 99,
+                  borderWidth: 1,
+                  borderColor,
+                }}
+                activeOpacity={0.82}
+              >
+                <Text style={{ fontSize: 10.5, fontWeight: '800', color: meta.color }}>🗺️ Maps</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
 
         {transport.notes ? (
           <View style={[styles.noteStrip, { backgroundColor: meta.bg }]}>
