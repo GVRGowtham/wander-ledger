@@ -1,5 +1,15 @@
+import type {
+  NativeChatContent,
+  NativeChatTurnRequest,
+  NativeChatTurnResponse,
+  NativeGenAiCapabilities,
+} from '../../modules/local-genai';
 import { resolveTripFallbackCountries } from '../db/airportsData';
 import { ExpenseCategory } from '../types/models';
+import {
+  NativeAgentTurnOutcome,
+  runNativeToolCallingAgentTurn,
+} from './ledgerAgentTools';
 import {
   EMPTY_CONVERSATION_CONTEXT,
   LedgerConversationContext,
@@ -9,6 +19,8 @@ import {
 } from './ledgerChatTypes';
 import type { LedgerAnswer, LedgerQueryDataset } from './ledgerQueryEngine';
 import { deriveGlobalTravelGeography } from './travelGeography';
+
+export type { NativeChatContent, NativeGenAiCapabilities, NativeAgentTurnOutcome };
 
 export type LocalAiAvailability =
   | 'available'
@@ -28,19 +40,32 @@ export interface LocalAiDownloadState {
   error: string | null;
 }
 
+export const DEFAULT_UNAVAILABLE_CAPABILITIES: NativeGenAiCapabilities = {
+  status: 'unavailable',
+  modelName: null,
+  supportsFunctionCalling: false,
+  supportsSystemPrompt: false,
+  supportsPrefixCaching: false,
+  supportsStructuredOutput: false,
+};
+
 /**
  * Pluggable on-device AI provider contract.
- * - Phase 1 (v0.9.5+): `geminiNanoProvider` via Android ML Kit GenAI (AICore, 0 MB bundled).
- * - Phase 2 (future): drop-in downloadable GGUF provider (`llama.rn`) with zero UI changes.
+ * - Tier 1 (Gemini Nano 4+): Native multi-turn `List<Content>` + typed `FunctionDeclaration` tool calling.
+ * - Tier 2 (Gemini Nano v2/v3): Single-turn `generateText` via Android ML Kit GenAI (AICore, 0 MB bundled).
+ * - Future: drop-in downloadable GGUF provider (`llama.rn`) with zero UI changes.
  */
 export interface LocalAiProvider {
   id: 'gemini_nano' | 'local_gguf';
   displayName: string;
   getStatus(): Promise<LocalAiAvailability>;
+  getCapabilities?(): Promise<NativeGenAiCapabilities>;
   prepare(): Promise<boolean>;
   startDownload?(): Promise<LocalAiDownloadState>;
   getDownloadState?(): Promise<LocalAiDownloadState>;
   generateText(prompt: string, opts?: LocalAiGenerateOptions): Promise<string | null>;
+  generateChatTurn?(request: NativeChatTurnRequest): Promise<NativeChatTurnResponse | null>;
+  deleteSessionCache?(sessionId: string): Promise<boolean>;
 }
 
 const geminiNanoProvider: LocalAiProvider = {
@@ -56,6 +81,17 @@ const geminiNanoProvider: LocalAiProvider = {
       return await mod.getGeminiNanoStatusNative();
     } catch {
       return 'unavailable';
+    }
+  },
+  async getCapabilities(): Promise<NativeGenAiCapabilities> {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const mod = require('../../modules/local-genai') as {
+        getGeminiNanoCapabilitiesNative: () => Promise<NativeGenAiCapabilities>;
+      };
+      return await mod.getGeminiNanoCapabilitiesNative();
+    } catch {
+      return DEFAULT_UNAVAILABLE_CAPABILITIES;
     }
   },
   async prepare(): Promise<boolean> {
@@ -111,10 +147,37 @@ const geminiNanoProvider: LocalAiProvider = {
       return null;
     }
   },
+  async generateChatTurn(
+    request: NativeChatTurnRequest
+  ): Promise<NativeChatTurnResponse | null> {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const mod = require('../../modules/local-genai') as {
+        generateGeminiNanoChatTurnNative: (
+          req: NativeChatTurnRequest
+        ) => Promise<NativeChatTurnResponse | null>;
+      };
+      return await mod.generateGeminiNanoChatTurnNative(request);
+    } catch {
+      return null;
+    }
+  },
+  async deleteSessionCache(sessionId: string): Promise<boolean> {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const mod = require('../../modules/local-genai') as {
+        deleteGeminiNanoSessionCacheNative: (sid: string) => Promise<boolean>;
+      };
+      return await mod.deleteGeminiNanoSessionCacheNative(sessionId);
+    } catch {
+      return false;
+    }
+  },
 };
 
 let activeProvider: LocalAiProvider = geminiNanoProvider;
 let cachedStatus: { value: LocalAiAvailability; at: number } | null = null;
+let cachedCaps: { value: NativeGenAiCapabilities; at: number } | null = null;
 const STATUS_CACHE_MS = 15_000;
 
 export function getActiveLocalAiProvider(): LocalAiProvider {
@@ -125,6 +188,7 @@ export function getActiveLocalAiProvider(): LocalAiProvider {
 export function setLocalAiProvider(provider: LocalAiProvider | null): void {
   activeProvider = provider ?? geminiNanoProvider;
   cachedStatus = null;
+  cachedCaps = null;
 }
 
 export async function getOnDeviceAiStatus(
@@ -139,12 +203,32 @@ export async function getOnDeviceAiStatus(
   return status;
 }
 
+export async function getOnDeviceAiCapabilities(
+  forceRefresh = false
+): Promise<NativeGenAiCapabilities> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCaps && now - cachedCaps.at < STATUS_CACHE_MS) {
+    return cachedCaps.value;
+  }
+  let caps: NativeGenAiCapabilities;
+  if (activeProvider.getCapabilities) {
+    caps = await activeProvider.getCapabilities();
+  } else {
+    const status = await activeProvider.getStatus();
+    caps = { ...DEFAULT_UNAVAILABLE_CAPABILITIES, status };
+  }
+  cachedCaps = { value: caps, at: now };
+  cachedStatus = { value: caps.status, at: now };
+  return caps;
+}
+
 export async function isOnDeviceAiReady(forceRefresh = false): Promise<boolean> {
   return (await getOnDeviceAiStatus(forceRefresh)) === 'available';
 }
 
 export async function prepareOnDeviceAiModel(): Promise<boolean> {
   cachedStatus = null;
+  cachedCaps = null;
   const ok = await activeProvider.prepare();
   if (ok) {
     cachedStatus = { value: 'available', at: Date.now() };
@@ -154,6 +238,7 @@ export async function prepareOnDeviceAiModel(): Promise<boolean> {
 
 export async function startOnDeviceAiDownload(): Promise<LocalAiDownloadState> {
   cachedStatus = null;
+  cachedCaps = null;
   if (activeProvider.startDownload) {
     const state = await activeProvider.startDownload();
     cachedStatus = { value: state.status, at: Date.now() };
@@ -174,6 +259,55 @@ export async function getOnDeviceAiDownloadState(): Promise<LocalAiDownloadState
   const status = await activeProvider.getStatus();
   cachedStatus = { value: status, at: Date.now() };
   return { status, bytesDownloaded: 0, totalBytes: 0, error: null };
+}
+
+export async function deleteOnDeviceAiSessionCache(sessionId: string): Promise<boolean> {
+  if (!sessionId.trim() || !activeProvider.deleteSessionCache) return false;
+  try {
+    return await activeProvider.deleteSessionCache(sessionId);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Tier-1 Native Multi-Turn Tool Calling entry point (Gemini Nano 4+).
+ * Automatically checks runtime `supportsFunctionCalling`, executes typed SQLite
+ * tools locally inside a multi-turn `List<Content>` loop, and verifies numeric
+ * grounding before returning. Returns `null` if unavailable so caller falls back
+ * seamlessly to Tier 2.
+ */
+export async function runLedgerNativeAgentTurn(params: {
+  userMessage: string;
+  history: NativeChatContent[];
+  sessionId: string;
+  dataset: LedgerQueryDataset;
+  prevContext: LedgerConversationContext;
+  scopedTripId?: string;
+}): Promise<NativeAgentTurnOutcome | null> {
+  const caps = await getOnDeviceAiCapabilities();
+  if (
+    caps.status !== 'available' ||
+    !caps.supportsFunctionCalling ||
+    !activeProvider.generateChatTurn
+  ) {
+    return null;
+  }
+
+  return runNativeToolCallingAgentTurn({
+    ...params,
+    callNativeTurn: async (contents, systemInstruction, tools, sessionId) => {
+      return activeProvider.generateChatTurn!({
+        contents,
+        systemInstruction: caps.supportsSystemPrompt ? systemInstruction : undefined,
+        tools,
+        sessionId: caps.supportsPrefixCaching ? sessionId : undefined,
+        temperature: 0.1,
+        maxOutputTokens: 220,
+      });
+    },
+    verifyGrounded: isReplyGroundedInAnswer,
+  });
 }
 
 /**

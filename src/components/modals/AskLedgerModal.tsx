@@ -35,10 +35,15 @@ import {
   shouldUseNanoNlu,
 } from '../../services/ledgerQueryEngine';
 import {
+  DEFAULT_UNAVAILABLE_CAPABILITIES,
+  deleteOnDeviceAiSessionCache,
   generateConversationalReplyWithOnDeviceAi,
-  getOnDeviceAiStatus,
+  getOnDeviceAiCapabilities,
   LocalAiAvailability,
+  NativeChatContent,
+  NativeGenAiCapabilities,
   planLedgerQueryWithOnDeviceAi,
+  runLedgerNativeAgentTurn,
 } from '../../services/localAiService';
 import {
   formatMoney,
@@ -75,7 +80,8 @@ interface ChatMessageItem {
   planning?: boolean;
   revealChars?: number;
   revealDone?: boolean;
-  resolvedBy?: 'nano_nlu' | 'deterministic';
+  resolvedBy?: 'nano_tools' | 'nano_nlu' | 'deterministic';
+  toolsUsed?: string[];
   followUpChips?: string[];
   appliedFilterTags?: string[];
 }
@@ -83,7 +89,12 @@ interface ChatMessageItem {
 interface SessionBucket {
   messages: ChatMessageItem[];
   context: LedgerConversationContext;
+  nativeContents: NativeChatContent[];
+  nativeSessionId: string;
 }
+
+const makeNativeSessionId = (key: string) =>
+  `wl_chat_${key}_${Date.now().toString(36)}`;
 
 // In-memory session store: keeps chat alive while the app stays open, resets on cold restart.
 const sessionChatStore = new Map<string, SessionBucket>();
@@ -125,7 +136,14 @@ export const AskLedgerModal: React.FC<Props> = ({
   const [convContext, setConvContext] = useState<LedgerConversationContext>(
     EMPTY_CONVERSATION_CONTEXT
   );
-  const [aiStatus, setAiStatus] = useState<LocalAiAvailability>('unavailable');
+  const [nativeContents, setNativeContents] = useState<NativeChatContent[]>([]);
+  const [nativeSessionId, setNativeSessionId] = useState<string>(() =>
+    makeNativeSessionId(sessionKey)
+  );
+  const [aiCaps, setAiCaps] = useState<NativeGenAiCapabilities>(
+    DEFAULT_UNAVAILABLE_CAPABILITIES
+  );
+  const aiStatus: LocalAiAvailability = aiCaps.status;
   const [autoNarrate, setAutoNarrate] = useState(true);
   const [expandedBillsByMsg, setExpandedBillsByMsg] = useState<Record<string, boolean>>({});
   const [lightboxItem, setLightboxItem] = useState<ReceiptLightboxItem | null>(null);
@@ -283,9 +301,13 @@ export const AskLedgerModal: React.FC<Props> = ({
         )
       );
       setConvContext(saved.context);
+      setNativeContents(saved.nativeContents);
+      setNativeSessionId(saved.nativeSessionId);
     } else {
       setMessages([]);
       setConvContext(EMPTY_CONVERSATION_CONTEXT);
+      setNativeContents([]);
+      setNativeSessionId(makeNativeSessionId(sessionKey));
     }
     setShowJumpDown(false);
   }, [visible, sessionKey, stopTypewriter]);
@@ -293,10 +315,15 @@ export const AskLedgerModal: React.FC<Props> = ({
   // Persist session bucket in memory on change
   useEffect(() => {
     if (!visible) return;
-    sessionChatStore.set(sessionKey, { messages, context: convContext });
-  }, [visible, sessionKey, messages, convContext]);
+    sessionChatStore.set(sessionKey, {
+      messages,
+      context: convContext,
+      nativeContents,
+      nativeSessionId,
+    });
+  }, [visible, sessionKey, messages, convContext, nativeContents, nativeSessionId]);
 
-  // Probe Gemini Nano readiness when modal opens
+  // Probe Gemini Nano readiness & runtime capabilities (Nano 4 native tool calling, caching)
   useEffect(() => {
     if (!visible) {
       consumedInitialRef.current = '';
@@ -306,9 +333,9 @@ export const AskLedgerModal: React.FC<Props> = ({
     }
     setScopeToTrip(Boolean(scopedTripId));
     let cancelled = false;
-    getOnDeviceAiStatus()
-      .then((status) => {
-        if (!cancelled) setAiStatus(status);
+    getOnDeviceAiCapabilities()
+      .then((caps) => {
+        if (!cancelled) setAiCaps(caps);
       })
       .catch(() => {});
     return () => {
@@ -423,7 +450,53 @@ export const AskLedgerModal: React.FC<Props> = ({
         thinkingBubble,
       ]);
 
-      // 2) Stage 1 (Optional Nano Tool Router for ambiguous / pronoun follow-ups)
+      // 2) Tier 1 — Native Multi-Turn Function Calling (Gemini Nano 4+ with Feature.FUNCTION_CALLING)
+      if (aiCaps.supportsFunctionCalling && !opts?.fromChip) {
+        let nativeTurn = null;
+        try {
+          nativeTurn = await runLedgerNativeAgentTurn({
+            userMessage: clean,
+            history: nativeContents,
+            sessionId: nativeSessionId,
+            dataset,
+            prevContext: convContext,
+            scopedTripId: effectiveScopedTripId,
+          });
+        } catch {
+          nativeTurn = null;
+        }
+        if (activeReqIdRef.current !== reqId) return;
+
+        if (nativeTurn) {
+          setConvContext(nativeTurn.nextContext);
+          setNativeContents(nativeTurn.nextNativeContents);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    text: nativeTurn.deterministicReply,
+                    answer: nativeTurn.answer,
+                    deterministicReply: nativeTurn.deterministicReply,
+                    aiReply: nativeTurn.reply,
+                    planning: false,
+                    aiReplyLoading: false,
+                    revealChars: 0,
+                    revealDone: false,
+                    resolvedBy: 'nano_tools',
+                    toolsUsed: nativeTurn.toolsUsed,
+                    followUpChips: nativeTurn.followUpChips,
+                    appliedFilterTags: nativeTurn.appliedFilterTags,
+                  }
+                : m
+            )
+          );
+          startTypewriterReveal(assistantMsgId, nativeTurn.reply);
+          return;
+        }
+      }
+
+      // 3) Tier 2 — Deterministic Fast-Path / Optional Nano NLU -> Exact Execution -> Grounded Nano Narration
       let nanoPlan = null;
       if (useNanoNlu) {
         try {
@@ -442,11 +515,9 @@ export const AskLedgerModal: React.FC<Props> = ({
 
       const finalPlan = mergeQueryPlans(deterministicPlan, nanoPlan);
 
-      // 3) Stage 2 (Exact deterministic tool execution)
       const exec = executeLedgerQueryPlan(finalPlan, dataset, clean);
       setConvContext(exec.nextContext);
 
-      // 4) Stage 3 (Gemini Nano reply generation — completes before revealing card & chips!)
       let reply: string | null = null;
       if (exec.answer.kind !== 'empty') {
         try {
@@ -462,6 +533,15 @@ export const AskLedgerModal: React.FC<Props> = ({
       }
 
       const displayReplyText = reply || exec.deterministicReply;
+      // Keep native multi-turn history roughly synced when chips/Tier-2 run on a Nano 4 device
+      if (aiCaps.supportsFunctionCalling) {
+        setNativeContents((prev) => [
+          ...prev.slice(-10),
+          { role: 'user', parts: [{ type: 'text', text: clean }] },
+          { role: 'model', parts: [{ type: 'text', text: displayReplyText }] },
+        ]);
+      }
+
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantMsgId
@@ -487,12 +567,15 @@ export const AskLedgerModal: React.FC<Props> = ({
       startTypewriterReveal(assistantMsgId, displayReplyText);
     },
     [
+      aiCaps.supportsFunctionCalling,
       aiStatus,
       autoNarrate,
       cancelPendingAutoScroll,
       convContext,
       dataset,
       messages,
+      nativeContents,
+      nativeSessionId,
       scopeToTrip,
       scopedTripId,
       startTypewriterReveal,
@@ -561,8 +644,13 @@ export const AskLedgerModal: React.FC<Props> = ({
     activeReqIdRef.current += 1;
     stopTypewriter();
     cancelPendingAutoScroll();
+    if (nativeSessionId) {
+      deleteOnDeviceAiSessionCache(nativeSessionId).catch(() => {});
+    }
     setMessages([]);
     setConvContext(EMPTY_CONVERSATION_CONTEXT);
+    setNativeContents([]);
+    setNativeSessionId(makeNativeSessionId(sessionKey));
     setExpandedBillsByMsg({});
     setShowJumpDown(false);
     sessionChatStore.delete(sessionKey);
@@ -620,7 +708,9 @@ export const AskLedgerModal: React.FC<Props> = ({
             <Text style={styles.headerTitle}>✨ Ask My Ledger</Text>
             <Text style={styles.headerSub} numberOfLines={1}>
               {aiStatus === 'available'
-                ? '⚡ Gemini Nano + exact trip data · 100% offline'
+                ? aiCaps.supportsFunctionCalling
+                  ? `⚡ ${aiCaps.modelName || 'Gemini Nano 4'} · Native multi-turn tools`
+                  : `⚡ ${aiCaps.modelName || 'Gemini Nano'} + exact trip data · 100% offline`
                 : '⚡ Smart offline chat & receipt search · 100% private'}
             </Text>
           </View>
@@ -919,7 +1009,9 @@ export const AskLedgerModal: React.FC<Props> = ({
                               </Text>
                               {isRevealed && (
                                 <Text style={styles.aiMicroBadge}>
-                                  ✨ Gemini Nano · Offline
+                                  {msg.resolvedBy === 'nano_tools'
+                                    ? `✨ ${aiCaps.modelName || 'Gemini Nano 4'} · Native Tools${msg.toolsUsed && msg.toolsUsed.length > 0 ? ` (${Array.from(new Set(msg.toolsUsed)).join(', ')})` : ''}`
+                                    : '✨ Gemini Nano · Offline'}
                                 </Text>
                               )}
                             </View>

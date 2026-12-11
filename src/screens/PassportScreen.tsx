@@ -22,8 +22,11 @@ import { ThemePreference, useTheme, useThemedStyles } from '../context/ThemeCont
 import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers';
 import { formatDistanceValue, milesToKm } from '../services/distanceUtils';
 import {
+  DEFAULT_UNAVAILABLE_CAPABILITIES,
+  getOnDeviceAiCapabilities,
   getOnDeviceAiDownloadState,
   LocalAiDownloadState,
+  NativeGenAiCapabilities,
   startOnDeviceAiDownload,
 } from '../services/localAiService';
 import { shareLocalFileSafely } from '../services/shareMediaService';
@@ -161,6 +164,9 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
     totalBytes: 0,
     error: null,
   });
+  const [aiCaps, setAiCaps] = useState<NativeGenAiCapabilities>(
+    DEFAULT_UNAVAILABLE_CAPABILITIES
+  );
   const [startingAiDownload, setStartingAiDownload] = useState(false);
   const prevAiStatusRef = useRef<LocalAiDownloadState['status']>('unavailable');
 
@@ -172,6 +178,11 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
           prevAiStatusRef.current = st.status;
           setAiDownloadState(st);
         }
+      })
+      .catch(() => {});
+    getOnDeviceAiCapabilities()
+      .then((caps) => {
+        if (active) setAiCaps(caps);
       })
       .catch(() => {});
     return () => {
@@ -190,6 +201,11 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
           prevAiStatusRef.current = next.status;
           setAiDownloadState(next);
           if (prevStatus === 'downloading' && next.status === 'available') {
+            getOnDeviceAiCapabilities(true)
+              .then((caps) => {
+                if (active) setAiCaps(caps);
+              })
+              .catch(() => {});
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             Alert.alert(
               'Gemini Nano Ready ✨',
@@ -1084,7 +1100,9 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
                   <Text style={styles.switchTitle}>✨ On-Device AI &amp; Smart Search</Text>
                   <Text style={styles.switchSub}>
                     {aiStatus === 'available'
-                      ? 'Ask My Ledger + Gemini Nano (Android AICore) are ready 100% offline. Offline AI Clean is enabled.'
+                      ? aiCaps.supportsFunctionCalling
+                        ? `${aiCaps.modelName || 'Gemini Nano 4'} (Android AICore) with native multi-turn tool calling & Offline AI Clean is ready 100% offline.`
+                        : `${aiCaps.modelName || 'Gemini Nano'} (Android AICore) is ready 100% offline. Ask My Ledger & Offline AI Clean are enabled.`
                       : aiStatus === 'downloading'
                       ? aiPct !== null
                         ? `Downloading Gemini Nano · ${formatBytes(bytesDownloaded)} / ${formatBytes(totalBytes)} (${aiPct}%)`
@@ -1155,7 +1173,11 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
                         color: aiStatus === 'available' ? colors.emeraldText : colors.inkMuted,
                       }}
                     >
-                      {aiStatus === 'available' ? 'Nano Ready' : 'Smart Search'}
+                      {aiStatus === 'available'
+                        ? aiCaps.supportsFunctionCalling
+                          ? 'Nano 4 · Tools'
+                          : 'Nano Ready'
+                        : 'Smart Search'}
                     </Text>
                   </View>
                 )}

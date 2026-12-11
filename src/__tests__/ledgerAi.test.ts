@@ -12,13 +12,16 @@ import {
   shouldUseNanoNlu,
 } from '../services/ledgerQueryEngine';
 import {
+  deleteOnDeviceAiSessionCache,
   extractJsonObjectFromLlmOutput,
   generateConversationalReplyWithOnDeviceAi,
+  getOnDeviceAiCapabilities,
   getOnDeviceAiDownloadState,
   getOnDeviceAiStatus,
   isReplyGroundedInAnswer,
   LocalAiProvider,
   planLedgerQueryWithOnDeviceAi,
+  runLedgerNativeAgentTurn,
   setLocalAiProvider,
   startOnDeviceAiDownload,
   summarizeLedgerFactsWithOnDeviceAi,
@@ -802,5 +805,223 @@ describe('v0.9.5 Ask My Ledger & On-Device Gemini Nano', () => {
     );
     expect(goodResult).toContain('Jungle Hut Resort');
     expect(goodResult).toContain('16,000');
+  });
+
+  it('Tier 1 (Gemini Nano 4): executes native multi-turn Function Calling across 2 turns, preserves List<Content>, and cleans session cache', async () => {
+    const deletedSessions: string[] = [];
+    const seenSessionIds: Array<string | undefined> = [];
+
+    const mockNano4: LocalAiProvider = {
+      id: 'gemini_nano',
+      displayName: 'Mock Gemini Nano 4',
+      getStatus: async () => 'available',
+      getCapabilities: async () => ({
+        status: 'available',
+        modelName: 'gemini-nano-4',
+        supportsFunctionCalling: true,
+        supportsSystemPrompt: true,
+        supportsPrefixCaching: true,
+        supportsStructuredOutput: true,
+      }),
+      prepare: async () => true,
+      generateText: async () => null,
+      deleteSessionCache: async (sid) => {
+        deletedSessions.push(sid);
+        return true;
+      },
+      generateChatTurn: async (req) => {
+        seenSessionIds.push(req.sessionId);
+        const last = req.contents[req.contents.length - 1];
+        const lastPart = last.parts[last.parts.length - 1];
+
+        // If last message is a functionResponse, synthesize final natural reply using the exact tool output!
+        if (lastPart.type === 'functionResponse') {
+          if (lastPart.name === 'getSpendTotal') {
+            return {
+              text: 'You spent ₹21,475.00 in total on your Masinagudi Getaway across 3 bills and 1 stay.',
+              functionCalls: [],
+            };
+          }
+          if (lastPart.name === 'getTopOrLowestSpend') {
+            return {
+              text: 'Your biggest single spend on Masinagudi Getaway was Jungle Hut Resort at ₹16,000.00, followed by IndianOil Petrol Bunk at ₹3,200.00.',
+              functionCalls: [],
+            };
+          }
+        }
+
+        // Otherwise inspect user prompt and emit typed FunctionCall!
+        const userText = lastPart.type === 'text' ? lastPart.text.toLowerCase() : '';
+        if (userText.includes('biggest')) {
+          return {
+            text: null,
+            functionCalls: [
+              {
+                id: 'call_2',
+                name: 'getTopOrLowestSpend',
+                args: { direction: 'highest' },
+              },
+            ],
+          };
+        }
+        return {
+          text: null,
+          functionCalls: [
+            {
+              id: 'call_1',
+              name: 'getSpendTotal',
+              args: { tripName: 'Masinagudi' },
+            },
+          ],
+        };
+      },
+    };
+    setLocalAiProvider(mockNano4);
+
+    const caps = await getOnDeviceAiCapabilities(true);
+    expect(caps.supportsFunctionCalling).toBe(true);
+    expect(caps.modelName).toBe('gemini-nano-4');
+
+    // Turn 1: Total spend
+    const turn1 = await runLedgerNativeAgentTurn({
+      userMessage: 'How much did I spend on my Masinagudi trip?',
+      history: [],
+      sessionId: 'sess_test_1',
+      dataset: SAMPLE_DATASET,
+      prevContext: EMPTY_CONVERSATION_CONTEXT,
+    });
+    expect(turn1).not.toBeNull();
+    expect(turn1!.toolsUsed).toEqual(['getSpendTotal']);
+    expect(turn1!.answer.kind).toBe('spend_total');
+    expect(turn1!.reply).toContain('21,475');
+    expect(turn1!.groundedFallbackUsed).toBe(false);
+    // Native history contains user -> model(functionCall) -> user(functionResponse) -> model(text)
+    expect(turn1!.nextNativeContents).toHaveLength(4);
+    expect(turn1!.nextNativeContents[1].parts[0].type).toBe('functionCall');
+    expect(turn1!.nextNativeContents[2].parts[0].type).toBe('functionResponse');
+
+    // Turn 2: Follow-up "What is my biggest spend?" using full multi-turn native history!
+    const turn2 = await runLedgerNativeAgentTurn({
+      userMessage: 'What is my biggest spend?',
+      history: turn1!.nextNativeContents,
+      sessionId: 'sess_test_1',
+      dataset: SAMPLE_DATASET,
+      prevContext: turn1!.nextContext,
+    });
+    expect(turn2).not.toBeNull();
+    expect(turn2!.toolsUsed).toEqual(['getTopOrLowestSpend']);
+    expect(turn2!.answer.kind).toBe('superlative');
+    expect(turn2!.answer.headline).toContain('Jungle Hut Resort');
+    expect(turn2!.answer.headline).toContain('16,000');
+    expect(turn2!.reply).toContain('16,000');
+    expect(turn2!.groundedFallbackUsed).toBe(false);
+    expect(seenSessionIds.every((s) => s === 'sess_test_1')).toBe(true);
+
+    // Clearing chat frees on-device AICore KV session cache
+    expect(await deleteOnDeviceAiSessionCache('sess_test_1')).toBe(true);
+    expect(deletedSessions).toEqual(['sess_test_1']);
+  });
+
+  it('Tier 1 safety net: catches hallucinated tool synthesis, blocks tool-less spend guesses, and degrades cleanly on Nano v2/v3', async () => {
+    // Case A: Nano 4 calls tool correctly, then hallucinates wrong number on synthesis -> grounding guard swaps deterministicReply
+    setLocalAiProvider({
+      id: 'gemini_nano',
+      displayName: 'Hallucinating Nano 4',
+      getStatus: async () => 'available',
+      getCapabilities: async () => ({
+        status: 'available',
+        modelName: 'gemini-nano-4',
+        supportsFunctionCalling: true,
+        supportsSystemPrompt: true,
+        supportsPrefixCaching: false,
+        supportsStructuredOutput: false,
+      }),
+      prepare: async () => true,
+      generateText: async () => null,
+      generateChatTurn: async (req) => {
+        const lastPart = req.contents[req.contents.length - 1].parts[0];
+        if (lastPart.type === 'functionResponse') {
+          return {
+            text: 'Your biggest spend was ₹99,999.00.',
+            functionCalls: [],
+          };
+        }
+        return {
+          text: null,
+          functionCalls: [
+            { id: 'c1', name: 'getTopOrLowestSpend', args: { tripName: 'Masinagudi', direction: 'highest' } },
+          ],
+        };
+      },
+    });
+
+    const guarded = await runLedgerNativeAgentTurn({
+      userMessage: 'Biggest spend in Masinagudi?',
+      history: [],
+      sessionId: 's_guard',
+      dataset: SAMPLE_DATASET,
+      prevContext: EMPTY_CONVERSATION_CONTEXT,
+    });
+    expect(guarded).not.toBeNull();
+    expect(guarded!.groundedFallbackUsed).toBe(true);
+    expect(guarded!.reply).toContain('Jungle Hut Resort');
+    expect(guarded!.reply).toContain('16,000');
+    expect(guarded!.reply).not.toContain('99,999');
+
+    // Case B: Nano 4 skips tool calls on a numeric spend query -> returns null so Tier 2 takes over cleanly
+    setLocalAiProvider({
+      id: 'gemini_nano',
+      displayName: 'Lazy Nano 4',
+      getStatus: async () => 'available',
+      getCapabilities: async () => ({
+        status: 'available',
+        modelName: 'gemini-nano-4',
+        supportsFunctionCalling: true,
+        supportsSystemPrompt: true,
+        supportsPrefixCaching: false,
+        supportsStructuredOutput: false,
+      }),
+      prepare: async () => true,
+      generateText: async () => null,
+      generateChatTurn: async () => ({
+        text: 'I think you spent around ₹50,000.',
+        functionCalls: [],
+      }),
+    });
+
+    const skippedTools = await runLedgerNativeAgentTurn({
+      userMessage: 'How much did I spend in Masinagudi?',
+      history: [],
+      sessionId: 's_lazy',
+      dataset: SAMPLE_DATASET,
+      prevContext: EMPTY_CONVERSATION_CONTEXT,
+    });
+    expect(skippedTools).toBeNull();
+
+    // Case C: Older Gemini Nano v2/v3 (supportsFunctionCalling=false) -> immediately returns null for Tier 2
+    setLocalAiProvider({
+      id: 'gemini_nano',
+      displayName: 'Nano v3',
+      getStatus: async () => 'available',
+      getCapabilities: async () => ({
+        status: 'available',
+        modelName: 'gemini-nano-v3',
+        supportsFunctionCalling: false,
+        supportsSystemPrompt: false,
+        supportsPrefixCaching: false,
+        supportsStructuredOutput: false,
+      }),
+      prepare: async () => true,
+      generateText: async () => null,
+    });
+
+    const v3Turn = await runLedgerNativeAgentTurn({
+      userMessage: 'How much did I spend in Masinagudi?',
+      history: [],
+      sessionId: 's_v3',
+      dataset: SAMPLE_DATASET,
+      prevContext: EMPTY_CONVERSATION_CONTEXT,
+    });
+    expect(v3Turn).toBeNull();
   });
 });
