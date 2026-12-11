@@ -56,7 +56,7 @@ import {
   listTripStops,
   listVaultDocuments,
   loadAllFxRateSnapshots,
-  loadCachedFxRates,
+  loadCachedFxRatesWithMeta,
   MemoryEditablePatch,
   purgeLegacySeedDataIfNeeded,
   saveFxRates,
@@ -223,6 +223,8 @@ interface AppContextValue {
   fxRates: FxRatesMap;
   fxSnapshots: FxRateSnapshotsMap;
   fxSource: 'live' | 'fallback';
+  fxUpdatedAt: string | null;
+  refreshFxRates: () => Promise<{ ok: boolean; updatedAt?: string }>;
   remindersEnabled: boolean;
   scheduledRemindersCount: number;
   toggleTravelReminders: (enable: boolean) => Promise<boolean>;
@@ -351,6 +353,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [fxRates, setFxRates] = useState<FxRatesMap>(DEFAULT_USD_RATES);
   const [fxSnapshots, setFxSnapshots] = useState<FxRateSnapshotsMap>({});
   const [fxSource, setFxSource] = useState<'live' | 'fallback'>('fallback');
+  const [fxUpdatedAt, setFxUpdatedAt] = useState<string | null>(null);
   const [remindersEnabled, setRemindersEnabled] = useState(false);
   const [scheduledRemindersCount, setScheduledRemindersCount] = useState(0);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(
@@ -914,7 +917,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         purgeLegacySeedDataIfNeeded();
         configureGoogleDriveAuth();
         const saved = await loadSavedProfile();
-        const cachedFx = loadCachedFxRates();
+        const cachedFxMeta = loadCachedFxRatesWithMeta();
         const storedSnapshots = loadAllFxRateSnapshots();
         const savedSyncTime = getLastSyncedAt();
         const savedDriveAt = getLastDriveBackupAt();
@@ -925,7 +928,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setStoredWifiOnlyBackup(Boolean(saved.wifiOnlyPhotoSync));
         }
         if (mounted) {
-          setFxRates(cachedFx);
+          setFxRates(cachedFxMeta.rates);
+          setFxUpdatedAt(cachedFxMeta.updatedAt);
+          if (cachedFxMeta.hasCachedLive) {
+            setFxSource('live');
+          }
           setFxSnapshots(storedSnapshots);
           fxSnapshotsRef.current = storedSnapshots;
           setLastSyncedAt(savedSyncTime || saved?.lastSyncedAt || null);
@@ -966,19 +973,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Background daily FX rate refresh (free Frankfurter ECB API)
         const latest = await fetchLatestUsdRates();
-        if (mounted) {
+        if (mounted && latest.source === 'live') {
           setFxRates(latest.rates);
-          setFxSource(latest.source);
-          if (latest.source === 'live') {
-            saveFxRates(latest.rates, latest.updatedAt);
-            const todayKey = getTodayYmd();
-            saveFxRateSnapshot(todayKey, latest.rates, 'live');
-            setFxSnapshots((prev) => {
-              const next = { ...prev, [todayKey]: latest.rates };
-              fxSnapshotsRef.current = next;
-              return next;
-            });
-          }
+          setFxSource('live');
+          setFxUpdatedAt(latest.updatedAt);
+          saveFxRates(latest.rates, latest.updatedAt);
+          const todayKey = getTodayYmd();
+          saveFxRateSnapshot(todayKey, latest.rates, 'live');
+          setFxSnapshots((prev) => {
+            const next = { ...prev, [todayKey]: latest.rates };
+            fxSnapshotsRef.current = next;
+            return next;
+          });
         }
       } catch {
         if (mounted) setReady(true);
@@ -989,6 +995,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     };
   }, [cloudReady, loadLocalSnapshotIntoState, refreshDriveMetaFromDb, syncNowWithProfile]);
+
+  const refreshFxRates = useCallback(async (): Promise<{ ok: boolean; updatedAt?: string }> => {
+    const latest = await fetchLatestUsdRates();
+    if (latest.source === 'live') {
+      setFxRates(latest.rates);
+      setFxSource('live');
+      setFxUpdatedAt(latest.updatedAt);
+      saveFxRates(latest.rates, latest.updatedAt);
+      const todayKey = getTodayYmd();
+      saveFxRateSnapshot(todayKey, latest.rates, 'live');
+      setFxSnapshots((prev) => {
+        const next = { ...prev, [todayKey]: latest.rates };
+        fxSnapshotsRef.current = next;
+        return next;
+      });
+      return { ok: true, updatedAt: latest.updatedAt };
+    }
+    return { ok: false };
+  }, []);
 
   // Live Wi-Fi & Foreground Resume Listener: automatically resumes any skipped daily backup
   // the instant Wi-Fi becomes available (or when returning to the app on Wi-Fi).
@@ -1596,6 +1621,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fxRates,
         fxSnapshots,
         fxSource,
+        fxUpdatedAt,
+        refreshFxRates,
         remindersEnabled,
         scheduledRemindersCount,
         toggleTravelReminders,

@@ -1482,16 +1482,30 @@ export function saveFxRates(rates: FxRatesMap, updatedAt: string): void {
 }
 
 export function loadCachedFxRates(): FxRatesMap {
+  return loadCachedFxRatesWithMeta().rates;
+}
+
+export function loadCachedFxRatesWithMeta(): {
+  rates: FxRatesMap;
+  updatedAt: string | null;
+  hasCachedLive: boolean;
+} {
   const db = getDb();
-  const rows = db.getAllSync<{ currency: string; rate_from_usd: number }>(
-    'SELECT currency, rate_from_usd FROM fx_cache'
+  const rows = db.getAllSync<{ currency: string; rate_from_usd: number; updated_at: string }>(
+    'SELECT currency, rate_from_usd, updated_at FROM fx_cache'
   );
-  if (!rows.length) return { ...DEFAULT_USD_RATES };
+  if (!rows.length) {
+    return { rates: { ...DEFAULT_USD_RATES }, updatedAt: null, hasCachedLive: false };
+  }
   const map: FxRatesMap = { ...DEFAULT_USD_RATES };
+  let latestUpdatedAt: string | null = null;
   for (const r of rows) {
     map[r.currency] = r.rate_from_usd;
+    if (r.updated_at && (!latestUpdatedAt || r.updated_at > latestUpdatedAt)) {
+      latestUpdatedAt = r.updated_at;
+    }
   }
-  return map;
+  return { rates: map, updatedAt: latestUpdatedAt, hasCachedLive: true };
 }
 
 export function saveFxRateSnapshot(

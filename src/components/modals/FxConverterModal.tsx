@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,7 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { CURRENCY_BY_CODE, CURRENCY_DIRECTORY } from '../../services/currencyDirectory';
-import { convertCurrency } from '../../services/fxService';
+import { convertCurrency, isLiveEcbCurrency } from '../../services/fxService';
 import { formatMoney, ThemeColors } from '../../theme/tokens';
 import { BottomSheetModal } from '../layout/BottomSheetModal';
 
@@ -26,6 +27,14 @@ interface FxConverterModalProps {
 
 const QUICK_AMOUNTS = [10, 25, 50, 100, 500];
 
+function formatFxDateLabel(ymd: string | null): string {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd.slice(0, 10))) return '';
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return ymd;
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 /**
  * Offline Pocket Currency Converter powered by the app's cached 44-currency ECB FX rates.
  * Auto-defaults to [local trip currency] -> [home currency] and offers 1-tap handoff
@@ -39,7 +48,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
   tripCurrencies = [],
   onLogExpense,
 }) => {
-  const { fxRates, fxSource } = useApp();
+  const { fxRates, fxSource, fxUpdatedAt, refreshFxRates } = useApp();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
 
@@ -48,6 +57,8 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
   const [amountText, setAmountText] = useState('50');
   const [pickingSlot, setPickingSlot] = useState<'from' | 'to' | null>(null);
   const [searchText, setSearchText] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible) return;
@@ -58,7 +69,31 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
     setAmountText('50');
     setPickingSlot(null);
     setSearchText('');
+    setRefreshStatus(null);
   }, [visible, initialFromCurrency, initialToCurrency]);
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    Haptics.selectionAsync().catch(() => {});
+    setRefreshing(true);
+    setRefreshStatus(null);
+    try {
+      const res = await refreshFxRates();
+      if (res.ok) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        setRefreshStatus(`Updated ✓`);
+      } else {
+        setRefreshStatus('Offline — using cached rates');
+      }
+    } catch {
+      setRefreshStatus('Offline — using cached rates');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const bothEcbLive = isLiveEcbCurrency(fromCurrency) && isLiveEcbCurrency(toCurrency);
+  const formattedUpdated = formatFxDateLabel(fxUpdatedAt);
 
   const numericAmount = useMemo(() => {
     const cleaned = amountText.replace(/,/g, '.').replace(/[^0-9.]/g, '');
@@ -133,11 +168,48 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
       title="💱 Pocket FX Converter"
       onClose={onClose}
     >
-      <Text style={styles.subtitle}>
-        {fxSource === 'live'
-          ? 'ECB cached rates · works 100% offline'
-          : 'Offline bundled rates · updates when online'}
-      </Text>
+      {/* Rate Freshness Bar + 1-Tap Manual Refresh */}
+      <View style={styles.freshnessBar}>
+        <View style={{ flex: 1 }}>
+          <View style={styles.freshnessTitleRow}>
+            <View
+              style={[
+                styles.statusDot,
+                {
+                  backgroundColor:
+                    fxSource === 'live' && bothEcbLive
+                      ? colors.emerald
+                      : colors.amber,
+                },
+              ]}
+            />
+            <Text style={styles.freshnessText} numberOfLines={1}>
+              {!bothEcbLive
+                ? `Reference rate (non-ECB) · offline ready`
+                : fxSource === 'live' && formattedUpdated
+                  ? `ECB Live · Updated ${formattedUpdated}`
+                  : fxSource === 'live'
+                    ? 'ECB Live rates · cached offline'
+                    : 'Offline bundled rates · tap refresh online'}
+            </Text>
+          </View>
+          {refreshStatus && (
+            <Text style={styles.refreshFeedbackText}>{refreshStatus}</Text>
+          )}
+        </View>
+        <TouchableOpacity
+          style={styles.refreshBtn}
+          onPress={handleManualRefresh}
+          disabled={refreshing}
+          activeOpacity={0.8}
+        >
+          {refreshing ? (
+            <ActivityIndicator size="small" color={colors.coralDark} />
+          ) : (
+            <Text style={styles.refreshBtnText}>↻ Refresh</Text>
+          )}
+        </TouchableOpacity>
+      </View>
 
       {pickingSlot ? (
         <View style={styles.pickerWrap}>
@@ -337,6 +409,58 @@ const createStyles = (COLORS: ThemeColors) =>
     },
     title: { fontSize: 18, fontWeight: '900', color: COLORS.ink },
     subtitle: { fontSize: 11.5, color: COLORS.inkMuted, marginBottom: 12 },
+    freshnessBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      backgroundColor: COLORS.surfaceMuted,
+      borderRadius: 12,
+      paddingHorizontal: 11,
+      paddingVertical: 8,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      marginBottom: 12,
+    },
+    freshnessTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+    },
+    statusDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+    },
+    freshnessText: {
+      flex: 1,
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: COLORS.inkMuted,
+    },
+    refreshFeedbackText: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.emeraldText,
+      marginTop: 2,
+      marginLeft: 14,
+    },
+    refreshBtn: {
+      backgroundColor: COLORS.coralSoft,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+      borderRadius: 99,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      minWidth: 74,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    refreshBtnText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
     closeBtn: {
       width: 32,
       height: 32,

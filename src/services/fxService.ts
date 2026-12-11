@@ -2,6 +2,48 @@ export type FxRatesMap = Record<string, number>; // Base USD = 1.0
 export type FxRateSnapshotsMap = Record<string, FxRatesMap>; // Keyed by YYYY-MM-DD
 
 /**
+ * Currencies published daily by the European Central Bank via Frankfurter API
+ * (plus USD base). Other currencies in DEFAULT_USD_RATES use bundled reference rates.
+ */
+export const ECB_LIVE_CURRENCIES: ReadonlySet<string> = new Set([
+  'USD',
+  'AUD',
+  'BGN',
+  'BRL',
+  'CAD',
+  'CHF',
+  'CNY',
+  'CZK',
+  'DKK',
+  'EUR',
+  'GBP',
+  'HKD',
+  'HUF',
+  'IDR',
+  'ILS',
+  'INR',
+  'ISK',
+  'JPY',
+  'KRW',
+  'MXN',
+  'MYR',
+  'NOK',
+  'NZD',
+  'PHP',
+  'PLN',
+  'RON',
+  'SEK',
+  'SGD',
+  'THB',
+  'TRY',
+  'ZAR',
+]);
+
+export function isLiveEcbCurrency(code: string): boolean {
+  return ECB_LIVE_CURRENCIES.has((code || '').trim().toUpperCase());
+}
+
+/**
  * Bundled offline fallback exchange rates (relative to 1 USD).
  * Automatically refreshed daily from the free Frankfurter (ECB) API when online.
  */

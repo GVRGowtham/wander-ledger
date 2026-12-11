@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -6,18 +6,32 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { WorldMapSvg } from '../components/map/WorldMapSvg';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
+import { lookupAirport } from '../db/airportsData';
 import { getTripStatus } from '../db/database';
 import { formatDistance, formatDistanceValue, milesToKm } from '../services/distanceUtils';
-import { resolveGroundRoutesForMap } from '../services/multimodalService';
+import {
+  computeBoundingViewport,
+  FULL_WORLD_VIEWPORT,
+  MapPoint,
+  MapViewport,
+  projectLatLng,
+} from '../services/mapViewport';
+import {
+  computeTransportLegDistanceKm,
+  resolveGroundRoutesForMap,
+} from '../services/multimodalService';
 import { deriveGlobalTravelGeography } from '../services/travelGeography';
 import { formatMoney, ThemeColors, ThemeShadows } from '../theme/tokens';
 
 interface Props {
   onOpenTrip: (tripId: string) => void;
 }
+
+type MapModeFilter = 'all' | 'flight' | 'rail_bus' | 'road' | 'ferry';
 
 export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
   const {
@@ -31,8 +45,12 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
   } = useApp();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
+
   const [selectedYear, setSelectedYear] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(trips[0]?.id ?? null);
+  const [modeFilter, setModeFilter] = useState<MapModeFilter>('all');
+  const [viewport, setViewport] = useState<MapViewport>(FULL_WORLD_VIEWPORT);
+  const [mapGestureActive, setMapGestureActive] = useState(false);
 
   // Extract distinct trip years newest-first (e.g. ['2026', '2025'])
   const availableYears = useMemo(() => {
@@ -75,7 +93,7 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
     [allTransports, visibleTripIds]
   );
 
-  const groundRoutes = useMemo(
+  const allGroundRoutes = useMemo(
     () => resolveGroundRoutesForMap(visibleTransports),
     [visibleTransports]
   );
@@ -83,11 +101,6 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
   const visibleStops = useMemo(
     () => allStops.filter((s) => visibleTripIds.has(s.tripId)),
     [allStops, visibleTripIds]
-  );
-
-  const selectedTrip = useMemo(
-    () => visibleTrips.find((t) => t.id === selectedId) ?? visibleTrips[0] ?? null,
-    [visibleTrips, selectedId]
   );
 
   const geography = useMemo(
@@ -100,6 +113,155 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
       ),
     [visibleTrips, visibleFlights, visibleTransports, visibleStops]
   );
+
+  // Mode counts for interactive filter pills
+  const flightCount = visibleFlights.length;
+  const railBusCount = useMemo(
+    () => allGroundRoutes.filter((r) => r.routeGroup === 'rail_bus').length,
+    [allGroundRoutes]
+  );
+  const roadCount = useMemo(
+    () => allGroundRoutes.filter((r) => r.routeGroup === 'road').length,
+    [allGroundRoutes]
+  );
+  const ferryCount = useMemo(
+    () => allGroundRoutes.filter((r) => r.routeGroup === 'ferry').length,
+    [allGroundRoutes]
+  );
+
+  const effectiveModeFilter: MapModeFilter = useMemo(() => {
+    if (modeFilter === 'flight' && flightCount === 0) return 'all';
+    if (modeFilter === 'rail_bus' && railBusCount === 0) return 'all';
+    if (modeFilter === 'road' && roadCount === 0) return 'all';
+    if (modeFilter === 'ferry' && ferryCount === 0) return 'all';
+    return modeFilter;
+  }, [modeFilter, flightCount, railBusCount, roadCount, ferryCount]);
+
+  // Filtered routes passed to WorldMapSvg
+  const mapFlights = useMemo(
+    () =>
+      effectiveModeFilter === 'all' || effectiveModeFilter === 'flight'
+        ? visibleFlights
+        : [],
+    [visibleFlights, effectiveModeFilter]
+  );
+
+  const mapGroundRoutes = useMemo(() => {
+    if (effectiveModeFilter === 'all') return allGroundRoutes;
+    if (effectiveModeFilter === 'flight') return [];
+    return allGroundRoutes.filter((r) => r.routeGroup === effectiveModeFilter);
+  }, [allGroundRoutes, effectiveModeFilter]);
+
+  const mapVisitedPins = useMemo(() => {
+    if (effectiveModeFilter === 'all') return geography.visitedCities;
+    const matchingTripIds = new Set<string>();
+    for (const f of mapFlights) matchingTripIds.add(f.tripId);
+    for (const g of mapGroundRoutes) matchingTripIds.add(g.tripId);
+    if (matchingTripIds.size === 0) return geography.visitedCities;
+    return geography.visitedCities.filter((p) => matchingTripIds.has(p.tripId));
+  }, [geography.visitedCities, effectiveModeFilter, mapFlights, mapGroundRoutes]);
+
+  const selectedTrip = useMemo(
+    () => visibleTrips.find((t) => t.id === selectedId) ?? visibleTrips[0] ?? null,
+    [visibleTrips, selectedId]
+  );
+
+  const visitedCountryCodes = useMemo(
+    () => geography.countryStamps.map((s) => s.code),
+    [geography.countryStamps]
+  );
+
+  const collectPointsForTrip = useCallback(
+    (tripId: string): MapPoint[] => {
+      const pts: MapPoint[] = [];
+      for (const pin of geography.visitedCities) {
+        if (pin.tripId === tripId) {
+          pts.push(projectLatLng(pin.lat, pin.lng));
+        }
+      }
+      for (const g of allGroundRoutes) {
+        if (g.tripId === tripId) {
+          pts.push(projectLatLng(g.origin.lat, g.origin.lng));
+          pts.push(projectLatLng(g.destination.lat, g.destination.lng));
+        }
+      }
+      for (const f of visibleFlights) {
+        if (f.tripId === tripId) {
+          const o = lookupAirport(f.originIata);
+          const d = lookupAirport(f.destIata);
+          if (o) pts.push(projectLatLng(o.lat, o.lng));
+          if (d) pts.push(projectLatLng(d.lat, d.lng));
+        }
+      }
+      if (!pts.length) {
+        const trip = visibleTrips.find((t) => t.id === tripId);
+        if (trip) pts.push(projectLatLng(trip.lat, trip.lng));
+      }
+      return pts;
+    },
+    [geography.visitedCities, allGroundRoutes, visibleFlights, visibleTrips]
+  );
+
+  const handleFocusSelectedTrip = useCallback(() => {
+    if (!selectedTrip) return;
+    Haptics.selectionAsync().catch(() => {});
+    const pts = collectPointsForTrip(selectedTrip.id);
+    if (!pts.length) return;
+    setViewport(
+      computeBoundingViewport(pts, {
+        paddingRatio: 0.35,
+        minSpanX: 28,
+        maxZoom: 11,
+      })
+    );
+  }, [selectedTrip, collectPointsForTrip]);
+
+  const handleSelectModeFilter = (nextMode: MapModeFilter) => {
+    Haptics.selectionAsync().catch(() => {});
+    setModeFilter(nextMode);
+
+    if (nextMode === 'all') {
+      setViewport(FULL_WORLD_VIEWPORT);
+      return;
+    }
+
+    if (nextMode === 'flight') {
+      const pts: MapPoint[] = [];
+      for (const f of visibleFlights) {
+        const o = lookupAirport(f.originIata);
+        const d = lookupAirport(f.destIata);
+        if (o) pts.push(projectLatLng(o.lat, o.lng));
+        if (d) pts.push(projectLatLng(d.lat, d.lng));
+      }
+      setViewport(
+        pts.length
+          ? computeBoundingViewport(pts, { paddingRatio: 0.22, minSpanX: 45, maxZoom: 6 })
+          : FULL_WORLD_VIEWPORT
+      );
+      return;
+    }
+
+    // Ground/Sea mode selected (Road Trips / Rail & Bus / Ferries) -> auto-zoom tightly!
+    const matching = allGroundRoutes.filter((r) => r.routeGroup === nextMode);
+    if (matching.length > 0) {
+      // Also select the first matching trip if the currently selected trip doesn't have this mode
+      if (!selectedTrip || !matching.some((r) => r.tripId === selectedTrip.id)) {
+        setSelectedId(matching[0].tripId);
+      }
+      const pts: MapPoint[] = [];
+      for (const r of matching) {
+        pts.push(projectLatLng(r.origin.lat, r.origin.lng));
+        pts.push(projectLatLng(r.destination.lat, r.destination.lng));
+      }
+      setViewport(
+        computeBoundingViewport(pts, {
+          paddingRatio: 0.35,
+          minSpanX: 26,
+          maxZoom: 11,
+        })
+      );
+    }
+  };
 
   const distanceUnit = profile?.distanceUnit ?? 'km';
   const totalDistanceKm =
@@ -125,19 +287,69 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
       ? selectedGeo.visitedCountries.length - 1
       : 0;
 
+  // Compact route legs strip for the selected trip postcard
+  const selectedRouteLegs = useMemo(() => {
+    if (!selectedTrip) return [];
+    const items: Array<{ id: string; emoji: string; label: string; distLabel?: string; color: string }> = [];
+    const tripTransports = visibleTransports.filter((t) => t.tripId === selectedTrip.id);
+    for (const leg of tripTransports) {
+      const emoji =
+        leg.mode === 'own_car' || leg.mode === 'rental_car'
+          ? '🚗'
+          : leg.mode === 'train'
+            ? '🚆'
+            : leg.mode === 'bus'
+              ? '🚌'
+              : leg.mode === 'ferry'
+                ? '⛴️'
+                : '🚐';
+      const color =
+        leg.mode === 'own_car' || leg.mode === 'rental_car'
+          ? '#D97706'
+          : leg.mode === 'ferry'
+            ? '#0284C7'
+            : '#0D9488';
+      const km = computeTransportLegDistanceKm(leg);
+      const orig = (leg.origin || '').split(',')[0].trim();
+      const dest = (leg.destination || '').split(',')[0].trim();
+      if (!orig && !dest) continue;
+      items.push({
+        id: `t_${leg.id}`,
+        emoji,
+        label: orig && dest ? `${orig} → ${dest}` : orig || dest,
+        distLabel: km > 0 ? formatDistance(km, distanceUnit) : undefined,
+        color,
+      });
+    }
+    const tripFlights = visibleFlights.filter((f) => f.tripId === selectedTrip.id);
+    for (const f of tripFlights) {
+      items.push({
+        id: `f_${f.id}`,
+        emoji: '✈️',
+        label: `${f.originIata} → ${f.destIata}`,
+        distLabel: f.distanceMiles > 0 ? formatDistance(milesToKm(f.distanceMiles), distanceUnit) : undefined,
+        color: '#F97316',
+      });
+    }
+    return items.slice(0, 8);
+  }, [selectedTrip, visibleTransports, visibleFlights, distanceUnit]);
+
+  const hasAnyRoutes = flightCount > 0 || allGroundRoutes.length > 0;
+
   return (
     <ScrollView
       style={styles.root}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
+      scrollEnabled={!mapGestureActive}
     >
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>🌍 Your World Map</Text>
           <Text style={styles.subtitle}>
             {activeYear
-              ? `Showing your ${activeYear} journeys • tap any pin to peek`
-              : 'Tap any glowing pin to peek at its postcard!'}
+              ? `${activeYear} scratch-map · pinch to zoom or tap a mode`
+              : 'Visited countries glow · pinch to zoom or focus any trip'}
           </Text>
         </View>
         <View style={styles.orbitBadge}>
@@ -147,59 +359,168 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
 
       <WorldMapSvg
         trips={visibleTrips}
-        flights={visibleFlights}
-        groundRoutes={groundRoutes}
-        visitedPins={geography.visitedCities}
-        transitHubs={geography.transitHubs}
+        flights={mapFlights}
+        groundRoutes={mapGroundRoutes}
+        visitedPins={mapVisitedPins}
+        visitedCountryCodes={visitedCountryCodes}
+        transitHubs={effectiveModeFilter === 'all' || effectiveModeFilter === 'flight' ? geography.transitHubs : []}
         selectedTripId={selectedTrip?.id ?? null}
         onSelectTrip={setSelectedId}
+        viewport={viewport}
+        onViewportChange={setViewport}
+        onFocusSelectedTrip={handleFocusSelectedTrip}
+        canFocusSelectedTrip={Boolean(selectedTrip)}
+        onGestureActiveChange={setMapGestureActive}
       />
 
-      {(visibleFlights.length > 0 || groundRoutes.length > 0) && (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingHorizontal: 4 }}>
-          {visibleFlights.length > 0 && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <View style={{ width: 12, height: 2.5, backgroundColor: '#F97316', borderRadius: 2 }} />
-              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
-                ✈️ Flights
+      {/* Interactive Mode Filter Pills (auto-zooms tightly on ground modes!) */}
+      {hasAnyRoutes && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.modeFilterRow}
+        >
+          <TouchableOpacity
+            onPress={() => handleSelectModeFilter('all')}
+            style={[
+              styles.modePill,
+              effectiveModeFilter === 'all' && styles.modePillActive,
+            ]}
+            activeOpacity={0.82}
+          >
+            <Text
+              style={[
+                styles.modePillText,
+                effectiveModeFilter === 'all' && styles.modePillTextActive,
+              ]}
+            >
+              🌍 All Routes
+            </Text>
+          </TouchableOpacity>
+          {flightCount > 0 && (
+            <TouchableOpacity
+              onPress={() => handleSelectModeFilter('flight')}
+              style={[
+                styles.modePill,
+                effectiveModeFilter === 'flight' && {
+                  backgroundColor: '#F97316',
+                  borderColor: '#EA580C',
+                },
+              ]}
+              activeOpacity={0.82}
+            >
+              <View
+                style={[
+                  styles.modeDot,
+                  { backgroundColor: effectiveModeFilter === 'flight' ? '#FFFFFF' : '#F97316' },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.modePillText,
+                  effectiveModeFilter === 'flight' && styles.modePillTextActive,
+                ]}
+              >
+                ✈️ Flights ({flightCount})
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
-          {groundRoutes.some((r) => r.routeGroup === 'rail_bus') && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <View style={{ width: 12, height: 2.5, backgroundColor: '#0D9488', borderRadius: 2 }} />
-              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
-                🚆 Rail / Bus
+          {railBusCount > 0 && (
+            <TouchableOpacity
+              onPress={() => handleSelectModeFilter('rail_bus')}
+              style={[
+                styles.modePill,
+                effectiveModeFilter === 'rail_bus' && {
+                  backgroundColor: '#0D9488',
+                  borderColor: '#0F766E',
+                },
+              ]}
+              activeOpacity={0.82}
+            >
+              <View
+                style={[
+                  styles.modeDot,
+                  { backgroundColor: effectiveModeFilter === 'rail_bus' ? '#FFFFFF' : '#0D9488' },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.modePillText,
+                  effectiveModeFilter === 'rail_bus' && styles.modePillTextActive,
+                ]}
+              >
+                🚆 Rail / Bus ({railBusCount})
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
-          {groundRoutes.some((r) => r.routeGroup === 'road') && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <View style={{ width: 12, height: 2.5, backgroundColor: '#D97706', borderRadius: 2 }} />
-              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
-                🚗 Road Trips
+          {roadCount > 0 && (
+            <TouchableOpacity
+              onPress={() => handleSelectModeFilter('road')}
+              style={[
+                styles.modePill,
+                effectiveModeFilter === 'road' && {
+                  backgroundColor: '#D97706',
+                  borderColor: '#B45309',
+                },
+              ]}
+              activeOpacity={0.82}
+            >
+              <View
+                style={[
+                  styles.modeDot,
+                  { backgroundColor: effectiveModeFilter === 'road' ? '#FFFFFF' : '#D97706' },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.modePillText,
+                  effectiveModeFilter === 'road' && styles.modePillTextActive,
+                ]}
+              >
+                🚗 Road Trips ({roadCount})
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
-          {groundRoutes.some((r) => r.routeGroup === 'ferry') && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <View style={{ width: 12, height: 2.5, backgroundColor: '#0284C7', borderRadius: 2 }} />
-              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkMuted }}>
-                ⛴️ Ferries
+          {ferryCount > 0 && (
+            <TouchableOpacity
+              onPress={() => handleSelectModeFilter('ferry')}
+              style={[
+                styles.modePill,
+                effectiveModeFilter === 'ferry' && {
+                  backgroundColor: '#0284C7',
+                  borderColor: '#0369A1',
+                },
+              ]}
+              activeOpacity={0.82}
+            >
+              <View
+                style={[
+                  styles.modeDot,
+                  { backgroundColor: effectiveModeFilter === 'ferry' ? '#FFFFFF' : '#0284C7' },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.modePillText,
+                  effectiveModeFilter === 'ferry' && styles.modePillTextActive,
+                ]}
+              >
+                ⛴️ Ferries ({ferryCount})
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
-        </View>
+        </ScrollView>
       )}
 
-      {geography.transitHubs.length > 0 && (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 }}>
-          <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkSoft }}>
-            ◯ Transit hubs (not counted as countries):{' '}
-            {geography.transitHubs.map((h) => `${h.flag} ${h.iata}`).join('  •  ')}
-          </Text>
-        </View>
-      )}
+      {geography.transitHubs.length > 0 &&
+        (effectiveModeFilter === 'all' || effectiveModeFilter === 'flight') && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 }}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkSoft }}>
+              ◯ Transit hubs (not counted as countries):{' '}
+              {geography.transitHubs.map((h) => `${h.flag} ${h.iata}`).join('  •  ')}
+            </Text>
+          </View>
+        )}
 
       {/* Year Filter Strip (auto-shown once trips span 2+ years) */}
       {availableYears.length > 1 && (
@@ -209,7 +530,10 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
           contentContainerStyle={styles.yearRow}
         >
           <TouchableOpacity
-            onPress={() => setSelectedYear(null)}
+            onPress={() => {
+              setSelectedYear(null);
+              setViewport(FULL_WORLD_VIEWPORT);
+            }}
             style={[styles.yearPill, activeYear === null && styles.yearPillActive]}
             activeOpacity={0.8}
           >
@@ -222,7 +546,10 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
             return (
               <TouchableOpacity
                 key={year}
-                onPress={() => setSelectedYear(year)}
+                onPress={() => {
+                  setSelectedYear(year);
+                  setViewport(FULL_WORLD_VIEWPORT);
+                }}
                 style={[styles.yearPill, active && styles.yearPillActive]}
                 activeOpacity={0.8}
               >
@@ -303,13 +630,44 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
               </View>
             </View>
 
-            <TouchableOpacity
-              onPress={() => onOpenTrip(selectedTrip.id)}
-              style={styles.openBtn}
-            >
-              <Text style={styles.openBtnText}>Open →</Text>
-            </TouchableOpacity>
+            <View style={styles.postcardActions}>
+              <TouchableOpacity
+                onPress={handleFocusSelectedTrip}
+                style={styles.focusChipBtn}
+                activeOpacity={0.82}
+              >
+                <Text style={styles.focusChipText}>🔍 Zoom</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => onOpenTrip(selectedTrip.id)}
+                style={styles.openBtn}
+                activeOpacity={0.82}
+              >
+                <Text style={styles.openBtnText}>Open →</Text>
+              </TouchableOpacity>
+            </View>
           </View>
+
+          {/* Compact Route Legs Strip (makes domestic road/rail legs immediately readable!) */}
+          {selectedRouteLegs.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.routeLegsRow}
+            >
+              {selectedRouteLegs.map((leg) => (
+                <View
+                  key={leg.id}
+                  style={[styles.routeLegChip, { borderColor: `${leg.color}55` }]}
+                >
+                  <Text style={styles.routeLegText}>
+                    {leg.emoji} {leg.label}
+                    {leg.distLabel ? ` · ${leg.distLabel}` : ''}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+          )}
 
           {selectedHighlight && (
             <View style={styles.quoteBox}>
@@ -371,7 +729,7 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
 const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolean) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: COLORS.canvas },
-    content: { padding: 16, paddingBottom: 36, gap: 14 },
+    content: { padding: 16, paddingBottom: 36, gap: 12 },
     headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
     title: { fontSize: 20, fontWeight: '900', color: COLORS.ink },
     subtitle: { fontSize: 12, color: COLORS.inkMuted, marginTop: 2 },
@@ -384,6 +742,36 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderColor: COLORS.amberBorder,
     },
     orbitText: { fontSize: 12, fontWeight: '900', color: COLORS.amberText },
+    modeFilterRow: { gap: 7, paddingVertical: 2 },
+    modePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: COLORS.card,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    modePillActive: {
+      backgroundColor: isDark ? COLORS.coral : COLORS.ink,
+      borderColor: isDark ? COLORS.coral : COLORS.ink,
+    },
+    modeDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+    },
+    modePillText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+      includeFontPadding: false,
+    },
+    modePillTextActive: {
+      color: '#FFFFFF',
+    },
     yearRow: { gap: 6, paddingVertical: 2 },
     yearPill: {
       backgroundColor: COLORS.card,
@@ -457,11 +845,12 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderWidth: 1.5,
       borderColor: COLORS.coralBorder,
       padding: 16,
-      gap: 12,
+      gap: 11,
       ...SHADOWS.card,
     },
-    postcardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+    postcardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
     postcardLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+    postcardActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     flagWrap: {
       alignItems: 'center',
       justifyContent: 'center',
@@ -483,13 +872,35 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     },
     cityTitle: { fontSize: 15, fontWeight: '900', color: COLORS.ink },
     dateSub: { fontSize: 11, color: COLORS.coralDark, fontWeight: '700', marginTop: 2 },
+    focusChipBtn: {
+      backgroundColor: COLORS.surfaceMuted,
+      paddingHorizontal: 9,
+      paddingVertical: 7,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    focusChipText: { fontSize: 11.5, fontWeight: '800', color: COLORS.ink },
     openBtn: {
       backgroundColor: COLORS.coralSoft,
-      paddingHorizontal: 12,
+      paddingHorizontal: 11,
       paddingVertical: 7,
       borderRadius: 99,
     },
-    openBtnText: { fontSize: 12, fontWeight: '800', color: COLORS.coralDark },
+    openBtnText: { fontSize: 11.5, fontWeight: '800', color: COLORS.coralDark },
+    routeLegsRow: { gap: 6, paddingVertical: 1 },
+    routeLegChip: {
+      backgroundColor: COLORS.surfaceMuted,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 99,
+      borderWidth: 1,
+    },
+    routeLegText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
     quoteBox: {
       backgroundColor: COLORS.canvas,
       borderRadius: 12,
