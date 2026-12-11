@@ -4,13 +4,13 @@
 
 ---
 
-## 0. Live Website & Privacy Policy URLs (GitHub Pages)
+## 0. Live Website & Privacy Policy URLs (Firebase Hosting)
 
-Your landing page and Privacy Policy are live via GitHub Pages from `main / docs`:
-- **Website URL:** `https://gvrgowtham.github.io/wander-ledger/`
-- **Privacy Policy URL:** `https://gvrgowtham.github.io/wander-ledger/privacy.html`
-- **Account / Backup Deletion URL:** `https://gvrgowtham.github.io/wander-ledger/privacy.html#account-deletion`
-- **Illustrated User Manual (22-Page PDF):** `https://gvrgowtham.github.io/wander-ledger/Wanderers_Ledger_User_Manual_v0.11.0.pdf`
+Your landing page and Privacy Policy auto-deploy from `main / docs` to Firebase Hosting via `.github/workflows/deploy-firebase.yml`:
+- **Website URL:** `https://wanderers-ledger.web.app/`
+- **Privacy Policy URL:** `https://wanderers-ledger.web.app/privacy.html`
+- **Account / Backup Deletion URL:** `https://wanderers-ledger.web.app/privacy.html#account-deletion`
+- **Illustrated User Manual (22-Page PDF):** `https://wanderers-ledger.web.app/Wanderers_Ledger_User_Manual_v0.11.0.pdf`
 
 ---
 
@@ -87,7 +87,7 @@ Stop digging through Gmail or WhatsApp at immigration with no signal:
 | **App category** | `Travel & Local` |
 | **Tags (up to 5)** | `Travel`, `Trip planner`, `Travel journal`, `Expense tracker`, `Flight tracker` |
 | **Email address** | `vg.life.apps@gmail.com` |
-| **Website** | `https://gvrgowtham.github.io/wander-ledger/` |
+| **Website** | `https://wanderers-ledger.web.app/` |
 | **Phone number** | *(Leave blank)* |
 | **Marketing opt-out** | Optional (leave unchecked to allow Play Store featuring) |
 
@@ -122,7 +122,7 @@ What's new in v0.11.0:
 Go to **Policy and programs → App content** and verify every section:
 
 ### 4.1 Privacy Policy
-- **Privacy policy URL:** `https://gvrgowtham.github.io/wander-ledger/privacy.html`
+- **Privacy policy URL:** `https://wanderers-ledger.web.app/privacy.html`
 
 ### 4.2 App Access
 - **All functionality in my app is available without any access restrictions**
@@ -157,7 +157,7 @@ Go to **Policy and programs → App content** and verify every section:
 >
 > Under Google Play's Data Safety definitions, data transferred directly from the device to the user's own personal cloud storage (Google Drive) without passing through a developer server is generally not considered "collected" by the developer — **however**, if you prefer the safest conservative declaration for optional Google Sign-In:
 > - **Data encrypted in transit:** **Yes** (HTTPS / TLS to Google APIs & Frankfurter ECB rates)
-> - **Account / Backup deletion URL:** `https://gvrgowtham.github.io/wander-ledger/privacy.html#account-deletion`
+> - **Account / Backup deletion URL:** `https://wanderers-ledger.web.app/privacy.html#account-deletion`
 > - **Data shared with third parties:** **No**
 > - **Independent security review (MASA):** **No**
 
