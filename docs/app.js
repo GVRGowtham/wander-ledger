@@ -79,7 +79,7 @@ const EARLY_ACCESS_CONFIG = {
 (function initFeatureTabs() {
   const FEATURES = {
     vault: {
-      img: 'assets/screen-bookings.webp',
+      img: 'assets/screen-vault-today.webp',
       alt: "Wanderer's Ledger Offline Travel Vault and Active Trip Today Mode",
       heading: "Visas, passports & today's plan — ready at borders in airplane mode.",
       summary:
@@ -100,7 +100,7 @@ const EARLY_ACCESS_CONFIG = {
       ],
     },
     ask: {
-      img: 'assets/screen-trips-dark.webp',
+      img: 'assets/screen-ask-ai.webp',
       alt: "Wanderer's Ledger Ask My Ledger conversational on-device AI and Quick Add",
       heading: 'Chat privately with your entire travel ledger — 100% on-device.',
       summary:
