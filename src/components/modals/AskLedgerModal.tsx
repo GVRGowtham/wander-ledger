@@ -34,6 +34,7 @@ import {
   PACKING_CATEGORY_META,
   parseDeterministicWriteAction,
   ParsedChatWriteIntent,
+  parseIncompleteWritePrompt,
   PLAN_PLACE_CATEGORY_META,
 } from '../../services/ledgerExtendedService';
 import {
@@ -634,7 +635,7 @@ export const AskLedgerModal: React.FC<Props> = ({
         )
       );
     },
-    [addExpense]
+    [addExpense, fxRates, homeCurrency, trips]
   );
 
   const handleCancelExpenseDraft = useCallback((msgId: string) => {
@@ -736,7 +737,7 @@ export const AskLedgerModal: React.FC<Props> = ({
         timestamp: Date.now(),
       };
 
-      // Option A Fast-Path for clear conversational write commands ("Add ₹450...", "Pin Deer Park...", "Add umbrella to packing list", "Mark passport as packed")
+      // Option A Fast-Path for clear conversational write commands ("Add ₹450...", "I wanna add 1500 for petrol", "Pin Deer Park...", "Add umbrella to packing list", "Mark passport as packed")
       const directWrite = parseDeterministicWriteAction(
         clean,
         dataset,
@@ -776,6 +777,44 @@ export const AskLedgerModal: React.FC<Props> = ({
           ]);
           return;
         }
+      }
+
+      // Guardrail for detail-less write prompts ("Can I add a new expense to Masinagudi Trip?") -> ask cleanly for details instead of letting Nano hallucinate!
+      const incompleteWrite = parseIncompleteWritePrompt(
+        clean,
+        dataset,
+        convContext,
+        effectiveScopedTripId
+      );
+      if (incompleteWrite) {
+        setConvContext((prev) => ({
+          ...prev,
+          activeTripIds: [incompleteWrite.tripId],
+          lastToolSummary: incompleteWrite.reply.slice(0, 140),
+        }));
+        const assistantBubble: ChatMessageItem = {
+          id: assistantMsgId,
+          role: 'assistant',
+          text: incompleteWrite.reply,
+          timestamp: Date.now(),
+          deterministicReply: incompleteWrite.reply,
+          aiReply: null,
+          aiReplyLoading: false,
+          planning: false,
+          revealChars: incompleteWrite.reply.length,
+          revealDone: true,
+          resolvedBy: 'deterministic',
+          followUpChips: incompleteWrite.chips,
+          appliedFilterTags: incompleteWrite.tags,
+        };
+        setMessages((prev) => [
+          ...prev.map((m) =>
+            m.role === 'assistant' ? { ...m, revealDone: true } : m
+          ),
+          userBubble,
+          assistantBubble,
+        ]);
+        return;
       }
 
       const deterministicPlan = parseDeterministicQueryPlan(
@@ -1839,149 +1878,6 @@ export const AskLedgerModal: React.FC<Props> = ({
                         </View>
                       )}
 
-                      {/* OPTION A: INTERACTIVE CHAT WRITE ACTION CARD */}
-                      {msg.action && (
-                        <View style={styles.actionCard}>
-                          {msg.action.type === 'expense_draft' && (
-                            <>
-                              <View style={styles.actionCardTop}>
-                                <View style={{ flex: 1 }}>
-                                  <Text style={styles.actionCardEyebrow}>
-                                    {msg.action.status === 'saved'
-                                      ? '✅ EXPENSE SAVED'
-                                      : msg.action.status === 'cancelled'
-                                        ? 'CANCELLED'
-                                        : '⚡ CONFIRM EXPENSE'}
-                                  </Text>
-                                  <Text style={styles.actionCardTitle} numberOfLines={1}>
-                                    {msg.action.merchant}
-                                  </Text>
-                                  <Text style={styles.actionCardSub}>
-                                    {catMeta[msg.action.category]?.emoji || '🧾'}{' '}
-                                    {catMeta[msg.action.category]?.label || msg.action.category} ·{' '}
-                                    {msg.action.tripTitle}
-                                    {msg.action.paymentMethod ? ` · ${msg.action.paymentMethod}` : ''}
-                                  </Text>
-                                </View>
-                                <Text style={styles.actionCardAmt}>
-                                  {formatMoney(msg.action.amount, msg.action.currency)}
-                                </Text>
-                              </View>
-                              {msg.action.status === 'pending' && (
-                                <View style={styles.actionBtnRow}>
-                                  <TouchableOpacity
-                                    style={styles.actionPrimaryBtn}
-                                    onPress={() =>
-                                      handleConfirmExpenseDraft(
-                                        msg.id,
-                                        msg.action as Extract<ChatActionPayload, { type: 'expense_draft' }>
-                                      )
-                                    }
-                                    activeOpacity={0.85}
-                                  >
-                                    <Text style={styles.actionPrimaryBtnText}>✓ Save Expense</Text>
-                                  </TouchableOpacity>
-                                  <TouchableOpacity
-                                    style={styles.actionGhostBtn}
-                                    onPress={() => handleCancelExpenseDraft(msg.id)}
-                                    activeOpacity={0.82}
-                                  >
-                                    <Text style={styles.actionGhostBtnText}>Cancel</Text>
-                                  </TouchableOpacity>
-                                </View>
-                              )}
-                              {msg.action.status === 'saved' && (
-                                <View style={styles.actionBtnRow}>
-                                  <TouchableOpacity
-                                    style={styles.actionGhostBtn}
-                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
-                                    activeOpacity={0.82}
-                                  >
-                                    <Text style={styles.actionGhostBtnText}>↺ Undo</Text>
-                                  </TouchableOpacity>
-                                </View>
-                              )}
-                            </>
-                          )}
-
-                          {msg.action.type === 'place_added' && (
-                            <View style={styles.actionCardTop}>
-                              <View style={{ flex: 1 }}>
-                                <Text style={styles.actionCardEyebrow}>
-                                  {msg.action.status === 'undone'
-                                    ? 'REMOVED FROM PLAN'
-                                    : '📍 PINNED TO PLAN'}
-                                </Text>
-                                <Text style={styles.actionCardTitle} numberOfLines={1}>
-                                  {msg.action.place.title}
-                                </Text>
-                                <Text style={styles.actionCardSub}>
-                                  {msg.action.place.dayNumber
-                                    ? `Day ${msg.action.place.dayNumber}`
-                                    : 'Anytime'}
-                                  {msg.action.place.timeHint
-                                    ? ` · ${msg.action.place.timeHint}`
-                                    : ''}{' '}
-                                  · {msg.action.tripTitle}
-                                </Text>
-                              </View>
-                              {msg.action.status === 'saved' && (
-                                <View style={{ flexDirection: 'row', gap: 6 }}>
-                                  <TouchableOpacity
-                                    style={styles.miniActionPill}
-                                    onPress={() =>
-                                      Linking.openURL(
-                                        (msg.action as Extract<ChatActionPayload, { type: 'place_added' }>).mapsUrl
-                                      ).catch(() => {})
-                                    }
-                                    activeOpacity={0.82}
-                                  >
-                                    <Text style={styles.miniActionPillText}>🗺️ Maps</Text>
-                                  </TouchableOpacity>
-                                  <TouchableOpacity
-                                    style={styles.actionGhostBtn}
-                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
-                                    activeOpacity={0.82}
-                                  >
-                                    <Text style={styles.actionGhostBtnText}>Undo</Text>
-                                  </TouchableOpacity>
-                                </View>
-                              )}
-                            </View>
-                          )}
-
-                          {msg.action.type === 'packing_updated' && (
-                            <View style={styles.actionCardTop}>
-                              <View style={{ flex: 1 }}>
-                                <Text style={styles.actionCardEyebrow}>
-                                  {msg.action.status === 'undone'
-                                    ? 'PACKING CHANGE UNDONE'
-                                    : '🎒 PACKING UPDATED'}
-                                </Text>
-                                <Text style={styles.actionCardTitle} numberOfLines={2}>
-                                  {msg.action.itemLabels.length > 0
-                                    ? msg.action.itemLabels.join(', ')
-                                    : 'No matching items'}
-                                </Text>
-                                <Text style={styles.actionCardSub}>{msg.action.tripTitle}</Text>
-                              </View>
-                              {msg.action.status === 'saved' &&
-                                ((msg.action.addedIds && msg.action.addedIds.length > 0) ||
-                                  (msg.action.toggledItems &&
-                                    msg.action.toggledItems.length > 0)) && (
-                                  <TouchableOpacity
-                                    style={styles.actionGhostBtn}
-                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
-                                    activeOpacity={0.82}
-                                  >
-                                    <Text style={styles.actionGhostBtnText}>↺ Undo</Text>
-                                  </TouchableOpacity>
-                                )}
-                            </View>
-                          )}
-                        </View>
-                      )}
-
                       {/* MODE 4: COMPACT SPEND / BUDGET / COMPARISON CARD (bills collapsed by default!) */}
                       {answer && mode === 'compact_spend' && (
                         <View style={styles.evidenceWrap}>
@@ -2203,6 +2099,149 @@ export const AskLedgerModal: React.FC<Props> = ({
                       )}
                         </>
                       ) : null}
+
+                      {/* OPTION A: INTERACTIVE CHAT WRITE ACTION CARD (rendered independently of msg.answer!) */}
+                      {isRevealed && msg.action && (
+                        <View style={styles.actionCard}>
+                          {msg.action.type === 'expense_draft' && (
+                            <>
+                              <View style={styles.actionCardTop}>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.actionCardEyebrow}>
+                                    {msg.action.status === 'saved'
+                                      ? '✅ EXPENSE SAVED'
+                                      : msg.action.status === 'cancelled'
+                                        ? 'CANCELLED'
+                                        : '⚡ CONFIRM EXPENSE'}
+                                  </Text>
+                                  <Text style={styles.actionCardTitle} numberOfLines={1}>
+                                    {msg.action.merchant}
+                                  </Text>
+                                  <Text style={styles.actionCardSub}>
+                                    {catMeta[msg.action.category]?.emoji || '🧾'}{' '}
+                                    {catMeta[msg.action.category]?.label || msg.action.category} ·{' '}
+                                    {msg.action.tripTitle}
+                                    {msg.action.paymentMethod ? ` · ${msg.action.paymentMethod}` : ''}
+                                  </Text>
+                                </View>
+                                <Text style={styles.actionCardAmt}>
+                                  {formatMoney(msg.action.amount, msg.action.currency)}
+                                </Text>
+                              </View>
+                              {msg.action.status === 'pending' && (
+                                <View style={styles.actionBtnRow}>
+                                  <TouchableOpacity
+                                    style={styles.actionPrimaryBtn}
+                                    onPress={() =>
+                                      handleConfirmExpenseDraft(
+                                        msg.id,
+                                        msg.action as Extract<ChatActionPayload, { type: 'expense_draft' }>
+                                      )
+                                    }
+                                    activeOpacity={0.85}
+                                  >
+                                    <Text style={styles.actionPrimaryBtnText}>✓ Save Expense</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleCancelExpenseDraft(msg.id)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>Cancel</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+                              {msg.action.status === 'saved' && (
+                                <View style={styles.actionBtnRow}>
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>↺ Undo</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+                            </>
+                          )}
+
+                          {msg.action.type === 'place_added' && (
+                            <View style={styles.actionCardTop}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.actionCardEyebrow}>
+                                  {msg.action.status === 'undone'
+                                    ? 'REMOVED FROM PLAN'
+                                    : '📍 PINNED TO PLAN'}
+                                </Text>
+                                <Text style={styles.actionCardTitle} numberOfLines={1}>
+                                  {msg.action.place.title}
+                                </Text>
+                                <Text style={styles.actionCardSub}>
+                                  {msg.action.place.dayNumber
+                                    ? `Day ${msg.action.place.dayNumber}`
+                                    : 'Anytime'}
+                                  {msg.action.place.timeHint
+                                    ? ` · ${msg.action.place.timeHint}`
+                                    : ''}{' '}
+                                  · {msg.action.tripTitle}
+                                </Text>
+                              </View>
+                              {msg.action.status === 'saved' && (
+                                <View style={{ flexDirection: 'row', gap: 6 }}>
+                                  <TouchableOpacity
+                                    style={styles.miniActionPill}
+                                    onPress={() =>
+                                      Linking.openURL(
+                                        (msg.action as Extract<ChatActionPayload, { type: 'place_added' }>).mapsUrl
+                                      ).catch(() => {})
+                                    }
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.miniActionPillText}>🗺️ Maps</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>Undo</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+                            </View>
+                          )}
+
+                          {msg.action.type === 'packing_updated' && (
+                            <View style={styles.actionCardTop}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.actionCardEyebrow}>
+                                  {msg.action.status === 'undone'
+                                    ? 'PACKING CHANGE UNDONE'
+                                    : '🎒 PACKING UPDATED'}
+                                </Text>
+                                <Text style={styles.actionCardTitle} numberOfLines={2}>
+                                  {msg.action.itemLabels.length > 0
+                                    ? msg.action.itemLabels.join(', ')
+                                    : 'No matching items'}
+                                </Text>
+                                <Text style={styles.actionCardSub}>{msg.action.tripTitle}</Text>
+                              </View>
+                              {msg.action.status === 'saved' &&
+                                ((msg.action.addedIds && msg.action.addedIds.length > 0) ||
+                                  (msg.action.toggledItems &&
+                                    msg.action.toggledItems.length > 0)) && (
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>↺ Undo</Text>
+                                  </TouchableOpacity>
+                                )}
+                            </View>
+                          )}
+                        </View>
+                      )}
                     </View>
 
                     {/* Dynamic Follow-Up Chips below the latest assistant bubble (revealed once reply finishes typing) */}

@@ -5,7 +5,10 @@ import {
   runNativeToolCallingAgentTurn,
 } from '../services/ledgerAgentTools';
 import { EMPTY_CONVERSATION_CONTEXT } from '../services/ledgerChatTypes';
-import { parseDeterministicWriteAction } from '../services/ledgerExtendedService';
+import {
+  parseDeterministicWriteAction,
+  parseIncompleteWritePrompt,
+} from '../services/ledgerExtendedService';
 import {
   executeLedgerQueryPlan,
   LedgerQueryDataset,
@@ -348,5 +351,73 @@ describe('Ask My Ledger 2.0 — Full-Trip Intelligence & Conversational Actions'
     );
     expect(packCheck?.action).toBe('check_packing');
     expect(packCheck?.packingItems).toEqual(['passport', 'charger']);
+  });
+
+  test('asks for details on "Can I add a new expense to Masinagudi Trip?" and blocks hallucinated Nano write args', () => {
+    const dataset = makeDataset();
+
+    // 1) Fast-path incomplete prompt detector catches detail-less expense question cleanly
+    const prompt = parseIncompleteWritePrompt(
+      'Can I add a new expense to Masinagudi Trip?',
+      dataset,
+      EMPTY_CONVERSATION_CONTEXT,
+      'trip_masi'
+    );
+    expect(prompt).not.toBeNull();
+    expect(prompt?.reply).toContain('Masinagudi Trip');
+    expect(prompt?.reply.toLowerCase()).toContain('amount');
+
+    // 2) Even if Gemini Nano 4 eagerly fabricates ₹500 at Local Cafe, performTripAction rejects it!
+    const hallucinatedRes = executeLedgerAgentToolCall(
+      {
+        name: 'performTripAction',
+        args: {
+          action: 'add_expense',
+          tripName: 'Masinagudi Trip',
+          amount: 500,
+          merchant: 'Local Cafe',
+          category: 'dining',
+        },
+      },
+      dataset,
+      EMPTY_CONVERSATION_CONTEXT,
+      'trip_masi',
+      'Can I add a new expense to Masinagudi Trip?'
+    );
+    expect(hallucinatedRes.writeIntent).toBeUndefined();
+    expect(hallucinatedRes.toolResponse.status).toBe('needs_details');
+
+    // 3) Conversational "I wanna add 1500 for petrol" parses cleanly as Petrol (Fuel & Tolls)
+    const petrolWrite = parseDeterministicWriteAction(
+      'I wanna add 1500 for petrol',
+      dataset,
+      EMPTY_CONVERSATION_CONTEXT,
+      'trip_masi'
+    );
+    expect(petrolWrite?.action).toBe('add_expense');
+    expect(petrolWrite?.amount).toBe(1500);
+    expect(petrolWrite?.merchant).toBe('Petrol');
+    expect(petrolWrite?.expenseCategory).toBe('fuel');
+
+    // 4) If Nano passes grounded amount 1500 but hallucinates merchant "Local Cafe", guard replaces it with "Petrol"
+    const groundedRes = executeLedgerAgentToolCall(
+      {
+        name: 'performTripAction',
+        args: {
+          action: 'add_expense',
+          tripName: 'Masinagudi Trip',
+          amount: 1500,
+          merchant: 'Local Cafe',
+          category: 'fuel',
+        },
+      },
+      dataset,
+      EMPTY_CONVERSATION_CONTEXT,
+      'trip_masi',
+      'I wanna add 1500 for petrol'
+    );
+    expect(groundedRes.writeIntent?.amount).toBe(1500);
+    expect(groundedRes.writeIntent?.merchant).toBe('Petrol');
+    expect(groundedRes.writeIntent?.expenseCategory).toBe('fuel');
   });
 });

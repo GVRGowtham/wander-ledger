@@ -23,6 +23,7 @@ import {
   executeTransportTelemetryQuery,
   executeTripCaptionQuery,
   executeVaultInfoQuery,
+  extractGroundedExpenseFields,
   inferPackingCategory,
   inferPlaceCategory,
   ParsedChatWriteIntent,
@@ -401,8 +402,9 @@ export function buildLedgerAgentSystemInstruction(
     (scopedTrip ? `Current active trip scope: "${scopedTrip.title}".\n` : '') +
     `Rules:\n` +
     `1. ALWAYS call the most specific tool to look up real ledger data before answering. NEVER invent, estimate, or guess any spend, date, hotel, flight, or country.\n` +
-    `2. Use compareTrips to compare two trips (omit firstTripName to use the active/previous trip), getTopOrLowestSpend for biggest/cheapest, getTripPlanPackingAndVault for places/packing/vault, convertCurrency for FX math, and performTripAction when asked to log an expense, pin a place, or update packing.\n` +
-    `3. Answer in 1 to 3 concise, friendly sentences using ONLY exact values returned by the tool(s). For story_caption, NEVER mention money or prices.`
+    `2. Use compareTrips to compare two trips (omit firstTripName to use the active/previous trip), getTopOrLowestSpend for biggest/cheapest, getTripPlanPackingAndVault for places/packing/vault, convertCurrency for FX math, and performTripAction ONLY when the user explicitly provides the real amount/place/item to add.\n` +
+    `3. NEVER call performTripAction with guessed or placeholder values (e.g. never invent ₹500 or "Local Cafe"). If the user asks to add an expense, place, or packing item without giving the amount or item name, ask them for those details first.\n` +
+    `4. Answer in 1 to 3 concise, friendly sentences using ONLY exact values returned by the tool(s). For story_caption, NEVER mention money or prices.`
   );
 }
 
@@ -592,53 +594,159 @@ export function executeLedgerAgentToolCall(
       dataset.trips.find((t) => t.id === tripIds[0]) ??
       [...dataset.trips].sort((a, b) => b.startDate.localeCompare(a.startDate))[0];
 
+    const extractUserNumbers = (txt: string): number[] => {
+      const nums: number[] = [];
+      const rx = /(\d[\d,]*(?:\.\d+)?)\s*(k)?\b/gi;
+      let m: RegExpExecArray | null;
+      while ((m = rx.exec(txt)) !== null) {
+        const raw = parseFloat(m[1].replace(/,/g, ''));
+        if (Number.isFinite(raw) && raw > 0) {
+          nums.push(m[2] ? raw * 1000 : raw);
+        }
+      }
+      return nums;
+    };
+
+    const sharesMeaningfulWord = (candidate: string, source: string): boolean => {
+      const srcLow = source.toLowerCase();
+      const words = candidate
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 3);
+      if (words.length === 0) return false;
+      return words.some((w) => srcLow.includes(w));
+    };
+
+    const makeNeedsDetailsResult = (promptText: string, chips: string[], tag: string): ExecutedAgentToolResult => {
+      const execution: LedgerPlanExecutionResult = {
+        answer: {
+          kind: 'open_qa',
+          displayMode: 'text_only',
+          headline: promptText,
+          subline: targetTrip?.title || '',
+          metrics: [],
+          categoryBreakdown: [],
+          matchedExpenses: [],
+          matchedTrips: targetTrip ? [targetTrip] : [],
+          matchedStays: [],
+          matchedFlights: [],
+          matchedMemories: [],
+          factSummaryForAi: promptText,
+          prefersAiSummary: false,
+        },
+        deterministicReply: promptText,
+        nextContext: {
+          ...prevContext,
+          activeTripIds: targetTrip ? [targetTrip.id] : prevContext.activeTripIds,
+          lastToolSummary: promptText,
+        },
+        followUpChips: chips,
+        appliedFilterTags: targetTrip ? [tag, targetTrip.title] : [tag],
+      };
+      return {
+        toolResponse: { status: 'needs_details', details: promptText },
+        execution,
+      };
+    };
+
     if (targetTrip) {
       let writeIntent: ParsedChatWriteIntent | undefined;
+      const hasUserMsg = userMessage.trim().length > 0;
+      const defaultCurr = (targetTrip.homeCurrency || dataset.homeCurrency || 'INR').toUpperCase();
+      const currSym = defaultCurr === 'INR' ? '₹' : `${defaultCurr} `;
+
       if (act === 'add_expense') {
         const amt = asNumber(args.amount);
-        if (amt && amt > 0) {
-          writeIntent = {
-            action: 'add_expense',
-            tripId: targetTrip.id,
-            tripTitle: targetTrip.title,
-            amount: amt,
-            currency: (asString(args.currency) || targetTrip.homeCurrency || dataset.homeCurrency || 'INR').toUpperCase(),
-            merchant: asString(args.merchant) || 'Trip Expense',
-            expenseCategory: cat || 'other',
-            paymentMethod: paymentMethod || undefined,
-            date: getTodayYmd(),
-          };
+        const userNums = hasUserMsg ? extractUserNumbers(userMessage) : [];
+        const amountIsGrounded =
+          amt !== null &&
+          (!hasUserMsg ||
+            userNums.some((u) => Math.abs(u - amt) <= Math.max(0.5, amt * 0.01)));
+
+        if (!amountIsGrounded || !amt) {
+          return makeNeedsDetailsResult(
+            `Sure! Tell me the amount and what it was for in ${targetTrip.title} — for example: "Add ${currSym}1,500 for petrol" or "Add ${currSym}450 coffee at Rasta Cafe on UPI".`,
+            [`Add ${currSym}1500 for petrol`, `Add ${currSym}450 coffee on UPI`],
+            '⚡ Add Expense'
+          );
         }
+
+        const rawArgMerchant = asString(args.merchant);
+        const merchantIsGrounded =
+          Boolean(rawArgMerchant) &&
+          (!hasUserMsg || sharesMeaningfulWord(rawArgMerchant!, userMessage));
+
+        let finalMerchant = merchantIsGrounded ? rawArgMerchant! : '';
+        let parsedFallbackCat: ExpenseCategory | undefined;
+        let parsedFallbackPay: string | undefined;
+        if (hasUserMsg) {
+          const extracted = extractGroundedExpenseFields(userMessage, defaultCurr);
+          if (extracted) {
+            parsedFallbackCat = extracted.category;
+            parsedFallbackPay = extracted.paymentMethod;
+            if (!finalMerchant) {
+              finalMerchant = extracted.merchant;
+            }
+          }
+        }
+
+        writeIntent = {
+          action: 'add_expense',
+          tripId: targetTrip.id,
+          tripTitle: targetTrip.title,
+          amount: amt,
+          currency: (asString(args.currency) || defaultCurr).toUpperCase(),
+          merchant: finalMerchant || 'Trip Expense',
+          expenseCategory: cat || parsedFallbackCat || 'other',
+          paymentMethod: paymentMethod || parsedFallbackPay || undefined,
+          date: getTodayYmd(),
+        };
       } else if (act === 'add_place') {
         const placeTitle = asString(args.placeTitle);
-        if (placeTitle) {
-          writeIntent = {
-            action: 'add_place',
-            tripId: targetTrip.id,
-            tripTitle: targetTrip.title,
-            placeTitle,
-            dayNumber: asNumber(args.dayNumber) ?? undefined,
-            timeHint: asString(args.timeHint) ?? undefined,
-            placeCategory: inferPlaceCategory(`${placeTitle} ${userMessage}`) as PlanPlaceCategory,
-          };
+        const placeGrounded =
+          Boolean(placeTitle) &&
+          (!hasUserMsg || sharesMeaningfulWord(placeTitle!, userMessage));
+        if (!placeGrounded || !placeTitle) {
+          return makeNeedsDetailsResult(
+            `Sure! Tell me the place name and optional day for ${targetTrip.title} — for example: "Add Abbey Falls to Day 2 morning".`,
+            [`What places are planned in ${targetTrip.title}?`],
+            '📍 Add Place'
+          );
         }
+        writeIntent = {
+          action: 'add_place',
+          tripId: targetTrip.id,
+          tripTitle: targetTrip.title,
+          placeTitle,
+          dayNumber: asNumber(args.dayNumber) ?? undefined,
+          timeHint: asString(args.timeHint) ?? undefined,
+          placeCategory: inferPlaceCategory(`${placeTitle} ${userMessage}`) as PlanPlaceCategory,
+        };
       } else if (act === 'add_packing' || act === 'check_packing' || act === 'uncheck_packing') {
-        const items = splitItemList(asString(args.itemsCsv) || '');
-        if (items.length > 0) {
-          writeIntent = {
-            action: act,
-            tripId: targetTrip.id,
-            tripTitle: targetTrip.title,
-            packingItems: items,
-            packingCategory: inferPackingCategory(items[0]) as PackingCategory,
-          };
+        const rawItems = splitItemList(asString(args.itemsCsv) || '');
+        const items = hasUserMsg
+          ? rawItems.filter((it) => sharesMeaningfulWord(it, userMessage))
+          : rawItems;
+        if (items.length === 0) {
+          return makeNeedsDetailsResult(
+            `Sure! Tell me which items to update on ${targetTrip.title}'s packing list — for example: "Add raincoat and power bank to my packing list".`,
+            [`What's left to pack for ${targetTrip.title}?`],
+            '🎒 Packing'
+          );
         }
+        writeIntent = {
+          action: act,
+          tripId: targetTrip.id,
+          tripTitle: targetTrip.title,
+          packingItems: items,
+          packingCategory: inferPackingCategory(items[0]) as PackingCategory,
+        };
       }
 
       if (writeIntent) {
         const summary =
           writeIntent.action === 'add_expense'
-            ? `Prepared expense draft (${writeIntent.currency} ${writeIntent.amount} at ${writeIntent.merchant}) for ${targetTrip.title} — tap Save to confirm.`
+            ? `Prepared expense draft (${writeIntent.currency} ${writeIntent.amount} for ${writeIntent.merchant}) for ${targetTrip.title} — tap Save to confirm.`
             : writeIntent.action === 'add_place'
               ? `Pinned "${writeIntent.placeTitle}" to ${targetTrip.title}.`
               : `Updated packing list for ${targetTrip.title}: ${writeIntent.packingItems?.join(', ')}.`;

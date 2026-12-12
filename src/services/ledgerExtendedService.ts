@@ -853,6 +853,152 @@ export function executeTripCaptionQuery(
   };
 }
 
+const LEADING_POLITE_PREFIX_RX =
+  /^(?:(?:hey|hi|please|pls|can\s+you|could\s+you|would\s+you|i\s+want\s+to|i\s+wanna|i'd\s+like\s+to|i\s+would\s+like\s+to|i\s+need\s+to|let's|lets)\s+)+/i;
+
+function cleanExpenseMerchantFallback(rawText: string, amount: number): string {
+  const withoutPrefix = rawText
+    .replace(LEADING_POLITE_PREFIX_RX, '')
+    .replace(/^(?:add|log|record|save|spent|paid|bought|new\s+expense|an?\s+expense|expense)\s+/i, '')
+    .replace(/[₹$€£¥]\s*\d[\d,]*(?:\.\d+)?\s*k?/gi, ' ')
+    .replace(/\b\d[\d,]*(?:\.\d+)?\s*k?\s*(?:rs\.?|inr|usd|eur|gbp|chf|jpy|aed|sgd|thb|rupees?|dollars?|euros?|francs?|pounds?)?\b/gi, ' ')
+    .replace(/\b(?:upi|gpay|phonepe|paytm|cash|card|credit|debit|forex|yesterday|today)\b/gi, ' ')
+    .replace(/\b(?:in|to|into|for|on|at|my|the|a|an|new|expense|bill|spend|trip)\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s&'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (withoutPrefix.length >= 2) {
+    return withoutPrefix
+      .split(' ')
+      .slice(0, 4)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(' ');
+  }
+  return amount > 0 ? 'Trip Expense' : 'Expense';
+}
+
+export function extractGroundedExpenseFields(
+  rawText: string,
+  defaultCurrency: string
+): {
+  amount: number;
+  currency: string;
+  merchant: string;
+  category: ExpenseCategory;
+  paymentMethod?: string;
+  date: string;
+} | null {
+  const core = rawText.trim().replace(LEADING_POLITE_PREFIX_RX, '').replace(/\?+$/, '').trim();
+  const stripped = core
+    .replace(/^(?:add|log|record|save|spent|paid|bought|expense)\s+/i, '')
+    .replace(/^(?:an?\s+|new\s+)?(?:expense\s+(?:of\s+)?)?/i, '')
+    .trim();
+  const parsed = parseNaturalExpenseDeterministic(stripped, {
+    defaultCurrency,
+    defaultDate: getTodayYmd(),
+  });
+  if (!parsed || parsed.amount <= 0) return null;
+
+  const trimmedMerchant = (parsed.merchant || '')
+    .replace(/^(?:for|on|at|to|in|my|the|a|an)\s+/i, '')
+    .trim();
+  const genericMerchant =
+    !trimmedMerchant ||
+    /^(?:expense|trip expense|quick expense|new expense)$/i.test(trimmedMerchant);
+  const merchant = genericMerchant
+    ? cleanExpenseMerchantFallback(core, parsed.amount)
+    : trimmedMerchant;
+
+  return {
+    amount: parsed.amount,
+    currency: parsed.currency,
+    merchant,
+    category: parsed.category,
+    paymentMethod: parsed.paymentMethod,
+    date: parsed.date || getTodayYmd(),
+  };
+}
+
+export interface IncompleteWritePromptResult {
+  reply: string;
+  chips: string[];
+  tags: string[];
+  tripId: string;
+}
+
+/**
+ * Catches detail-less write prompts like "Can I add a new expense to Masinagudi Trip?"
+ * or "I want to add a place" so Ask asks for details instead of letting an LLM hallucinate values!
+ */
+export function parseIncompleteWritePrompt(
+  rawText: string,
+  dataset: LedgerQueryDataset,
+  prevContext: LedgerConversationContext,
+  scopedTripId?: string
+): IncompleteWritePromptResult | null {
+  const clean = rawText.trim();
+  const low = clean.toLowerCase();
+  if (!clean) return null;
+
+  const targetTrip = resolveTargetTrip(dataset, prevContext.activeTripIds, clean, scopedTripId);
+  const tripTitle = targetTrip?.title || 'your trip';
+  const currSym =
+    (targetTrip?.homeCurrency || dataset.homeCurrency || 'INR').toUpperCase() === 'INR'
+      ? '₹'
+      : `${(targetTrip?.homeCurrency || dataset.homeCurrency || 'USD').toUpperCase()} `;
+
+  const hasNumber = /\d/.test(clean);
+
+  // 1) Asking to add/log an expense without providing an amount
+  const wantsExpenseAdd =
+    /\b(?:add|log|record|create|enter|put|new)\b/.test(low) &&
+    /\b(?:expense|spend|bill|receipt|cost|purchase)\b/.test(low) &&
+    !hasNumber &&
+    !/\b(?:how\s+much|total|show|list|compare|biggest|highest|cheapest|most|summary|breakdown)\b/.test(low);
+  if (wantsExpenseAdd && targetTrip) {
+    return {
+      reply: `Sure! Tell me the amount and what it was for in ${tripTitle} — for example: "Add ${currSym}1,500 for petrol" or "Add ${currSym}450 coffee at Rasta Cafe on UPI".`,
+      chips: [
+        `Add ${currSym}1500 for petrol`,
+        `Add ${currSym}450 coffee on UPI`,
+      ],
+      tags: [`⚡ Add Expense`, tripTitle],
+      tripId: targetTrip.id,
+    };
+  }
+
+  // 2) Asking to add a place without naming one
+  const wantsPlaceAdd =
+    /^(?:can\s+i|could\s+i|i\s+(?:want\s+to|wanna|'d\s+like\s+to)|how\s+do\s+i|please)?\s*(?:add|pin)\s+(?:a\s+)?(?:new\s+)?(?:place|spot|stop|attraction|sight)(?:\s+(?:to|in|for)\s+.+)?\??$/i.test(
+      clean
+    );
+  if (wantsPlaceAdd && targetTrip) {
+    return {
+      reply: `Sure! Tell me the place name and optional day for ${tripTitle} — for example: "Add Abbey Falls to Day 2 morning".`,
+      chips: [`What places are planned in ${tripTitle}?`],
+      tags: [`📍 Add Place`, tripTitle],
+      tripId: targetTrip.id,
+    };
+  }
+
+  // 3) Asking to add to packing list without naming items
+  const wantsPackingAdd =
+    /^(?:can\s+i|could\s+i|i\s+(?:want\s+to|wanna|'d\s+like\s+to)|how\s+do\s+i|please)?\s*(?:add|put)\s+(?:something|an?\s+item|items?|things?)?\s*(?:to|in|into|on)\s+(?:my\s+|the\s+)?packing(?:\s+list)?(?:\s+(?:for|in)\s+.+)?\??$/i.test(
+      clean
+    );
+  if (wantsPackingAdd && targetTrip) {
+    return {
+      reply: `Sure! Tell me what items to add to ${tripTitle}'s packing list — for example: "Add raincoat, torch and power bank to my packing list".`,
+      chips: [`What's left to pack for ${tripTitle}?`],
+      tags: [`🎒 Packing`, tripTitle],
+      tripId: targetTrip.id,
+    };
+  }
+
+  return null;
+}
+
 /**
  * 7. Deterministic Natural-Language Write Action Detector
  * Cleanly parses write commands so Ask works both with Gemini Nano 4 AND offline fallback!
@@ -864,18 +1010,26 @@ export function parseDeterministicWriteAction(
   scopedTripId?: string
 ): ParsedChatWriteIntent | null {
   const clean = rawText.trim();
-  const low = clean.toLowerCase();
-  if (!clean || clean.endsWith('?')) return null;
+  if (!clean) return null;
+
+  // Strip polite / conversational openers ("I wanna add...", "Can you log...", "Please pin...")
+  const core = clean.replace(LEADING_POLITE_PREFIX_RX, '').replace(/\?+$/, '').trim();
+  const coreLow = core.toLowerCase();
+
+  // Only allow trailing '?' if it was a polite command like "Can you add 1500 for petrol?"
+  const isQuestionWithoutPoliteVerb =
+    clean.endsWith('?') && !/^(?:can\s+you|could\s+you|would\s+you)\b/i.test(clean);
+  if (isQuestionWithoutPoliteVerb) return null;
 
   const targetTrip = resolveTargetTrip(dataset, prevContext.activeTripIds, clean, scopedTripId);
   if (!targetTrip) return null;
 
   // A) Check / Uncheck packing items: "mark passport and charger as packed" / "uncheck umbrella"
   const checkMatch =
-    clean.match(
+    core.match(
       /^(?:mark|check(?:\s+off)?|set)\s+(.+?)\s+(?:as\s+)?(packed|done|unpacked)\b/i
     ) ||
-    clean.match(/^(?:i\s+)?packed\s+(?:my\s+|the\s+)?(.+)$/i);
+    core.match(/^(?:i\s+)?packed\s+(?:my\s+|the\s+)?(.+)$/i);
   if (checkMatch) {
     const rawItems = checkMatch[1]
       .replace(/\s+(?:for|in|on)\s+.+$/i, '')
@@ -894,10 +1048,10 @@ export function parseDeterministicWriteAction(
 
   // B) Add packing items: "add raincoat, torch and power bank to my packing list" / "pack sunglasses"
   const addPackMatch =
-    clean.match(
+    core.match(
       /^(?:add|put)\s+(.+?)\s+(?:to|in|into|on)\s+(?:my\s+|the\s+)?packing(?:\s+list)?(?:\s+(?:for|in)\s+.+)?$/i
     ) ||
-    clean.match(/^pack\s+(.+)$/i);
+    core.match(/^pack\s+(.+)$/i);
   if (addPackMatch) {
     const rawItems = addPackMatch[1].replace(/\s+(?:for|in)\s+.+$/i, '').trim();
     const items = splitItemList(rawItems);
@@ -914,13 +1068,13 @@ export function parseDeterministicWriteAction(
 
   // C) Pin a place to Plan: "add Deer Park to Day 2 morning" / "pin Rasta Cafe as a food stop"
   const placeMatch =
-    clean.match(
+    core.match(
       /^(?:pin|add|plan|visit)\s+(.+?)\s+(?:to|for|on)\s+day\s*(\d{1,2})(?:\s+(morning|afternoon|evening|night|lunch|dinner|sunset|sunrise|\d{1,2}:\d{2}))?(?:\s+(?:of|in|for)\s+.+)?$/i
     ) ||
-    clean.match(
+    core.match(
       /^(?:pin|add)\s+(.+?)\s+(?:to\s+(?:my\s+|the\s+)?(?:plan|places|itinerary)|as\s+a\s+(?:sight|food|cafe|restaurant|activity|shop|place)(?:\s+stop)?)(?:\s+(?:for|in|on)\s+.+)?$/i
     );
-  if (placeMatch && !/[₹$€£¥]\s*\d|\b\d+(?:\.\d+)?\s*(?:rs|inr|usd|eur|gbp|chf|rupees?|dollars?|euros?)\b/i.test(clean)) {
+  if (placeMatch && !/[₹$€£¥]\s*\d|\b\d+(?:\.\d+)?\s*(?:rs|inr|usd|eur|gbp|chf|rupees?|dollars?|euros?)\b/i.test(core)) {
     const rawTitle = placeMatch[1]
       .replace(/^(?:a\s+|the\s+)?(?:place\s+)?/i, '')
       .trim();
@@ -934,32 +1088,33 @@ export function parseDeterministicWriteAction(
         placeTitle: rawTitle,
         dayNumber: dayNum,
         timeHint,
-        placeCategory: inferPlaceCategory(clean),
+        placeCategory: inferPlaceCategory(core),
       };
     }
   }
 
-  // D) Log / Add an expense: "add ₹450 lunch at Rasta Cafe on UPI", "spent 25 EUR on train tickets", "log 1200 fuel"
+  // D) Log / Add an expense: "add ₹450 lunch at Rasta Cafe on UPI", "I wanna add 1500 for petrol", "spent 25 EUR on train tickets"
   const looksLikeExpenseWrite =
-    /^(?:add|log|record|spent|paid|bought|expense)\b/i.test(low) &&
-    /(?:[₹$€£¥]\s*\d|\b\d+(?:\.\d+)?\s*(?:rs\.?|inr|usd|eur|gbp|chf|jpy|aed|sgd|thb|rupees?|dollars?|euros?|francs?|pounds?)\b|\b(?:add|log|spent|paid)\s+\d+)/i.test(clean);
+    /^(?:add|log|record|spent|paid|bought|expense)\b/i.test(coreLow) &&
+    /(?:[₹$€£¥]\s*\d|\b\d+(?:\.\d+)?\s*k?\s*(?:rs\.?|inr|usd|eur|gbp|chf|jpy|aed|sgd|thb|rupees?|dollars?|euros?|francs?|pounds?)\b|\b(?:add|log|record|spent|paid|bought|expense)\s+(?:an?\s+|new\s+)?(?:expense\s+(?:of\s+)?)?\d+)/i.test(
+      core
+    );
   if (looksLikeExpenseWrite) {
-    const stripped = clean.replace(/^(?:please\s+)?(?:add|log|record|save|expense)\s+/i, '').trim();
-    const parsed = parseNaturalExpenseDeterministic(stripped, {
-      defaultCurrency: targetTrip.homeCurrency || dataset.homeCurrency || 'INR',
-      defaultDate: getTodayYmd(),
-    });
-    if (parsed && parsed.amount > 0) {
+    const extracted = extractGroundedExpenseFields(
+      core,
+      targetTrip.homeCurrency || dataset.homeCurrency || 'INR'
+    );
+    if (extracted && extracted.amount > 0) {
       return {
         action: 'add_expense',
         tripId: targetTrip.id,
         tripTitle: targetTrip.title,
-        amount: parsed.amount,
-        currency: parsed.currency,
-        merchant: parsed.merchant || 'Trip Expense',
-        expenseCategory: parsed.category,
-        paymentMethod: parsed.paymentMethod,
-        date: parsed.date || getTodayYmd(),
+        amount: extracted.amount,
+        currency: extracted.currency,
+        merchant: extracted.merchant,
+        expenseCategory: extracted.category,
+        paymentMethod: extracted.paymentMethod,
+        date: extracted.date,
       };
     }
   }
