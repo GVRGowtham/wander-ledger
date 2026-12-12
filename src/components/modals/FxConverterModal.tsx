@@ -12,6 +12,11 @@ import * as Haptics from 'expo-haptics';
 import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { CURRENCY_BY_CODE, CURRENCY_DIRECTORY } from '../../services/currencyDirectory';
+import {
+  formatCompactQuickChip,
+  getDefaultFxAmountForCurrency,
+  getQuickAmountsForCurrency,
+} from '../../services/flightTimingUtils';
 import { convertCurrency, isLiveEcbCurrency } from '../../services/fxService';
 import { formatMoney, ThemeColors } from '../../theme/tokens';
 import { BottomSheetModal } from '../layout/BottomSheetModal';
@@ -24,8 +29,6 @@ interface FxConverterModalProps {
   tripCurrencies?: string[];
   onLogExpense?: (payload: { amount: number; currency: string }) => void;
 }
-
-const QUICK_AMOUNTS = [10, 25, 50, 100, 500];
 
 function formatFxDateLabel(ymd: string | null): string {
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd.slice(0, 10))) return '';
@@ -54,7 +57,9 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
 
   const [fromCurrency, setFromCurrency] = useState(initialFromCurrency.toUpperCase());
   const [toCurrency, setToCurrency] = useState(initialToCurrency.toUpperCase());
-  const [amountText, setAmountText] = useState('50');
+  const [amountText, setAmountText] = useState(() =>
+    getDefaultFxAmountForCurrency(initialFromCurrency)
+  );
   const [pickingSlot, setPickingSlot] = useState<'from' | 'to' | null>(null);
   const [searchText, setSearchText] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -66,7 +71,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
     const to = (initialToCurrency || 'INR').toUpperCase();
     setFromCurrency(from);
     setToCurrency(to === from ? (from === 'USD' ? 'EUR' : 'USD') : to);
-    setAmountText('50');
+    setAmountText(getDefaultFxAmountForCurrency(from));
     setPickingSlot(null);
     setSearchText('');
     setRefreshStatus(null);
@@ -282,7 +287,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.quickAmtRow}
             >
-              {QUICK_AMOUNTS.map((amt) => (
+              {getQuickAmountsForCurrency(fromCurrency).map((amt) => (
                 <TouchableOpacity
                   key={amt}
                   onPress={() => {
@@ -302,7 +307,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
                     ]}
                   >
                     {fromMeta?.symbol || ''}
-                    {amt}
+                    {formatCompactQuickChip(amt)}
                   </Text>
                 </TouchableOpacity>
               ))}

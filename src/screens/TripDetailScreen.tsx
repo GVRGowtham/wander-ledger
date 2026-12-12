@@ -30,6 +30,8 @@ import {
   ManualFlightFields,
 } from '../components/forms/ManualFlightFields';
 import {
+  combineTransportDateTime,
+  splitTransportDateTime,
   TransportDraft,
   TransportFormFields,
 } from '../components/forms/TransportFormFields';
@@ -66,7 +68,13 @@ import {
   lookupCountryByCode,
   resolveTripFallbackCountries,
 } from '../db/airportsData';
-import { generateId } from '../db/database';
+import { generateId, getTripStatus } from '../db/database';
+import {
+  computeLayoverInfo,
+  computeSmartDefaultTripTab,
+  computeSplitShare,
+  resolveQuickAddDefaultDate,
+} from '../services/flightTimingUtils';
 import {
   buildJourneyRouteTrail,
   buildJourneyTimeline,
@@ -90,7 +98,11 @@ import {
   buildReturnFlight,
 } from '../services/manualFlightBuilder';
 import { pickAndOptimizeMemoryPhoto } from '../services/mediaService';
-import { computeRoadTripStats } from '../services/multimodalService';
+import {
+  computeRoadTripStats,
+  gallonsToLiters,
+  litersToGallons,
+} from '../services/multimodalService';
 import {
   buildPlanPlaceMapsUrl,
   PLAN_PLACE_CATEGORY_META,
@@ -168,6 +180,7 @@ interface Props {
   tripId: string;
   backLabel?: string;
   initialTab?: InnerTab;
+  autoOpenModal?: 'add_memory';
   onBack: () => void;
   onOpenScanner: () => void;
   onOpenIgStudio: (tripId: string) => void;
@@ -196,6 +209,7 @@ export const TripDetailScreen: React.FC<Props> = ({
   tripId,
   backLabel = 'Trips',
   initialTab,
+  autoOpenModal,
   onBack,
   onOpenScanner,
   onOpenIgStudio,
@@ -252,13 +266,44 @@ export const TripDetailScreen: React.FC<Props> = ({
 
   const trip = trips.find((t) => t.id === tripId);
   const distanceUnit: DistanceUnit = profile?.distanceUnit ?? 'km';
-  const [tab, setTab] = useState<InnerTab>(initialTab ?? 'memories');
+  const [tab, setTab] = useState<InnerTab>(() =>
+    initialTab ?? (trip ? computeSmartDefaultTripTab(getTripStatus(trip)) : 'memories')
+  );
+  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const vaultSectionYRef = useRef<number>(0);
+  const autoOpenConsumedRef = useRef<string | null>(null);
 
   React.useEffect(() => {
     if (initialTab) {
       setTab(initialTab);
+    } else if (trip) {
+      setTab(computeSmartDefaultTripTab(getTripStatus(trip)));
     }
   }, [initialTab, tripId]);
+
+  React.useEffect(() => {
+    const key = `${tripId}:${autoOpenModal ?? ''}`;
+    if (autoOpenModal === 'add_memory' && trip && autoOpenConsumedRef.current !== key) {
+      autoOpenConsumedRef.current = key;
+      const defaultDate = new Date().toISOString().slice(0, 10);
+      setTab('memories');
+      setEditingMemoryId(null);
+      setMemStopId(undefined);
+      setMemStopAutoMatched(null);
+      setMemTitle('');
+      setMemNote('');
+      setMemPlace('');
+      setMemDate(defaultDate);
+      setMemCapturedTime(undefined);
+      setMemDateAutoDetected(false);
+      setMemLat(undefined);
+      setMemLng(undefined);
+      setMemMood(MOOD_STICKERS[0]);
+      setMemPhotoUri(undefined);
+      setMemThumbUri(undefined);
+      setMemoryModal(true);
+    }
+  }, [autoOpenModal, tripId, trip]);
   const [selectedStopFilterId, setSelectedStopFilterId] = useState<string | null>(null);
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
   const [fxModalOpen, setFxModalOpen] = useState(false);
@@ -363,6 +408,9 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [expMerchant, setExpMerchant] = useState('');
   const [expAmount, setExpAmount] = useState('');
+  const [expSplitWays, setExpSplitWays] = useState<number>(1);
+  const [expCustomSplitMode, setExpCustomSplitMode] = useState(false);
+  const [expCustomSplitText, setExpCustomSplitText] = useState('');
   const [expCurrency, setExpCurrency] = useState(trip?.homeCurrency || 'USD');
   const [expDate, setExpDate] = useState(new Date().toISOString().slice(0, 10));
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('dining');
@@ -954,11 +1002,14 @@ export const TripDetailScreen: React.FC<Props> = ({
     setExpMerchant('');
     setExpAmount('');
     setExpCurrency(defaultManualCurrency);
-    setExpDate(new Date().toISOString().slice(0, 10));
+    setExpDate(resolveQuickAddDefaultDate(trip, new Date().toISOString().slice(0, 10)));
     setExpCategory(presetCategory);
     setExpPaymentMethod(undefined);
     setExpNotes('');
     setExpIsShared(false);
+    setExpSplitWays(1);
+    setExpCustomSplitMode(false);
+    setExpCustomSplitText('');
     setExpQuickText('');
     setExpQuickPreview(null);
     setExpShowFullForm(false);
@@ -968,18 +1019,41 @@ export const TripDetailScreen: React.FC<Props> = ({
   const openEditExpenseModal = (expense: Expense) => {
     setEditingExpense(expense);
     setExpMerchant(expense.merchant);
-    setExpAmount(String(expense.localAmount));
+    const hasSplit = Boolean(expense.splitWays && expense.splitWays > 1 && expense.billTotalLocal);
+    setExpAmount(String(hasSplit ? expense.billTotalLocal : expense.localAmount));
     setExpCurrency((expense.localCurrency || preferredCurrency).toUpperCase());
     setExpDate(expense.expenseDate || new Date().toISOString().slice(0, 10));
     setExpCategory(expense.category);
     setExpPaymentMethod(expense.paymentMethod);
     setExpNotes(expense.notes || '');
     setExpIsShared(Boolean(expense.isShared));
+    if (hasSplit && expense.splitWays) {
+      if (expense.splitWays <= 4) {
+        setExpSplitWays(expense.splitWays);
+        setExpCustomSplitMode(false);
+        setExpCustomSplitText('');
+      } else {
+        setExpSplitWays(1);
+        setExpCustomSplitMode(true);
+        setExpCustomSplitText(String(expense.splitWays));
+      }
+    } else {
+      setExpSplitWays(1);
+      setExpCustomSplitMode(false);
+      setExpCustomSplitText('');
+    }
     setExpQuickText('');
     setExpQuickPreview(null);
     setExpShowFullForm(true);
     setExpenseModal(true);
   };
+
+  const effectiveExpSplitWays = expCustomSplitMode
+    ? (() => {
+        const n = parseInt(expCustomSplitText, 10);
+        return Number.isFinite(n) && n >= 2 ? Math.min(50, n) : 1;
+      })()
+    : expSplitWays;
 
   const handleQuickParseExpense = async (overrideText?: string) => {
     const query = (overrideText ?? expQuickText).trim();
@@ -994,7 +1068,7 @@ export const TripDetailScreen: React.FC<Props> = ({
         defaultCurrency: defaultManualCurrency || preferredCurrency,
         tripCurrencies,
         customPaymentMethods,
-        defaultDate: today,
+        defaultDate: resolveQuickAddDefaultDate(trip, today),
         todayYmd: today,
       });
       setExpQuickPreview(parsed);
@@ -1027,8 +1101,15 @@ export const TripDetailScreen: React.FC<Props> = ({
       Alert.alert('Pick a Currency', 'Tap a currency chip or enter a 3-letter code (e.g. INR, EUR, PLN).');
       return;
     }
-    const cleanExpDate = expDate.trim() || new Date().toISOString().slice(0, 10);
-    const { converted, rate } = convertCurrency(amt, cleanCurr, preferredCurrency, fxRates);
+    const cleanExpDate =
+      expDate.trim() || resolveQuickAddDefaultDate(trip, new Date().toISOString().slice(0, 10));
+    const split = computeSplitShare(amt, effectiveExpSplitWays);
+    const { converted, rate } = convertCurrency(
+      split.myShareLocal,
+      cleanCurr,
+      preferredCurrency,
+      fxRates
+    );
     const existing = editingExpense;
     const nextFxDate =
       existing && cleanExpDate === existing.expenseDate && existing.fxDate
@@ -1040,7 +1121,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       tripId: existing ? existing.tripId : trip.id,
       merchant: expMerchant.trim(),
       category: expCategory,
-      localAmount: amt,
+      localAmount: split.myShareLocal,
       localCurrency: cleanCurr,
       homeAmount: converted,
       homeCurrency: preferredCurrency,
@@ -1053,6 +1134,8 @@ export const TripDetailScreen: React.FC<Props> = ({
       receiptUri: existing?.receiptUri,
       receiptRawText: existing?.receiptRawText,
       notes: expNotes.trim() || undefined,
+      splitWays: split.splitWays,
+      billTotalLocal: split.billTotalLocal,
       isShared: isCollab ? expIsShared : Boolean(existing?.isShared),
       authorId: existing ? existing.authorId : profile?.id,
       authorName: existing ? existing.authorName : profile?.displayName,
@@ -1062,6 +1145,9 @@ export const TripDetailScreen: React.FC<Props> = ({
     setEditingExpense(null);
     setExpMerchant('');
     setExpAmount('');
+    setExpSplitWays(1);
+    setExpCustomSplitMode(false);
+    setExpCustomSplitText('');
     setExpPaymentMethod(undefined);
     setExpNotes('');
     setExpQuickText('');
@@ -1153,6 +1239,8 @@ export const TripDetailScreen: React.FC<Props> = ({
       destination: trip.destinationCity,
       startDate: trip.startDate,
       endDate: trip.endDate,
+      startTimeHm: '',
+      endTimeHm: '',
       referenceCode: '',
       seatOrVehicle: '',
       platformOrGate: '',
@@ -1177,14 +1265,22 @@ export const TripDetailScreen: React.FC<Props> = ({
       t.distanceKm && t.distanceKm > 0
         ? String(formatDistanceValue(t.distanceKm, distanceUnit))
         : '';
+    const startParts = splitTransportDateTime(t.startDate || trip.startDate);
+    const endParts = splitTransportDateTime(t.endDate);
+    const fuelDisplay =
+      t.fuelLiters !== undefined && t.fuelLiters > 0
+        ? String(distanceUnit === 'mi' ? litersToGallons(t.fuelLiters) : t.fuelLiters)
+        : '';
     setTransportDraft({
       mode: t.mode,
       title: t.title || '',
       operatorName: t.operatorName || '',
       origin: t.origin || '',
       destination: t.destination || '',
-      startDate: t.startDate || trip.startDate,
-      endDate: t.endDate || '',
+      startDate: startParts.date || trip.startDate,
+      endDate: endParts.date || '',
+      startTimeHm: startParts.timeHm,
+      endTimeHm: endParts.timeHm,
       referenceCode: t.referenceCode || '',
       seatOrVehicle: t.seatOrVehicle || '',
       platformOrGate: t.platformOrGate || '',
@@ -1192,7 +1288,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       dropPoint: t.dropPoint || '',
       odometerStart: t.odometerStart !== undefined ? String(t.odometerStart) : '',
       odometerEnd: t.odometerEnd !== undefined ? String(t.odometerEnd) : '',
-      fuelLiters: t.fuelLiters !== undefined ? String(t.fuelLiters) : '',
+      fuelLiters: fuelDisplay,
       distanceInput: distInUnit,
       costAmount: t.costAmount && t.costAmount > 0 ? String(t.costAmount) : '',
       currency: t.currency || preferredCurrency,
@@ -1224,7 +1320,13 @@ export const TripDetailScreen: React.FC<Props> = ({
         : { converted: 0 };
     const odoStartNum = parseFloat(transportDraft.odometerStart || '');
     const odoEndNum = parseFloat(transportDraft.odometerEnd || '');
-    const fuelLitersNum = parseFloat(transportDraft.fuelLiters || '');
+    const rawFuelNum = parseFloat(transportDraft.fuelLiters || '');
+    const fuelLitersNum =
+      Number.isFinite(rawFuelNum) && rawFuelNum > 0
+        ? distanceUnit === 'mi'
+          ? gallonsToLiters(rawFuelNum)
+          : rawFuelNum
+        : NaN;
     const hasValidOdo =
       Number.isFinite(odoStartNum) &&
       Number.isFinite(odoEndNum) &&
@@ -1235,10 +1337,17 @@ export const TripDetailScreen: React.FC<Props> = ({
       : !Number.isNaN(distVal) && distVal > 0
         ? convertToKm(distVal, distanceUnit)
         : undefined;
-    const trnStartDate = transportDraft.startDate.trim() || trip.startDate;
+    const trnStartBase = transportDraft.startDate.trim().slice(0, 10) || trip.startDate;
+    const trnStartDate = combineTransportDateTime(trnStartBase, transportDraft.startTimeHm);
+    const trnEndBase = transportDraft.endDate.trim().slice(0, 10);
+    const trnEndDate = trnEndBase
+      ? combineTransportDateTime(trnEndBase, transportDraft.endTimeHm)
+      : transportDraft.endTimeHm?.trim()
+        ? combineTransportDateTime(trnStartBase, transportDraft.endTimeHm)
+        : undefined;
     const preservedFxDate =
       costNum > 0 && !transportDraft.payLater
-        ? editingTransport?.fxDate || resolveDefaultFxDate(trnStartDate)
+        ? editingTransport?.fxDate || resolveDefaultFxDate(trnStartBase)
         : undefined;
 
     const payload: TransportLeg = {
@@ -1253,7 +1362,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       origin: transportDraft.origin.trim() || 'Start',
       destination: transportDraft.destination.trim() || trip.destinationCity,
       startDate: trnStartDate,
-      endDate: transportDraft.endDate.trim() || undefined,
+      endDate: trnEndDate,
       seatOrVehicle: transportDraft.seatOrVehicle.trim() || undefined,
       platformOrGate: transportDraft.platformOrGate?.trim() || undefined,
       boardingPoint: transportDraft.boardingPoint?.trim() || undefined,
@@ -1306,6 +1415,7 @@ export const TripDetailScreen: React.FC<Props> = ({
       flightDate: flightDraft.flightDate || trip.startDate,
       departureTimeHm: flightDraft.departureTimeHm,
       arrivalTimeHm: flightDraft.arrivalTimeHm,
+      arrivalDayOffset: flightDraft.arrivalDayOffset,
       cabinClass: flightDraft.cabinClass,
       seat: flightDraft.seat,
       pnr: flightDraft.pnr,
@@ -1896,11 +2006,11 @@ export const TripDetailScreen: React.FC<Props> = ({
             )}
             <TouchableOpacity
               onPress={() => setAskModalOpen(true)}
-              style={styles.iconGlassBtn}
+              style={styles.glassBtn}
               activeOpacity={0.85}
               accessibilityLabel="Ask about this trip"
             >
-              <Text style={styles.glassBtnText}>✨</Text>
+              <Text style={styles.glassBtnText}>✨ Ask</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleSharePostcard}
@@ -1915,13 +2025,13 @@ export const TripDetailScreen: React.FC<Props> = ({
               )}
             </TouchableOpacity>
             {!isViewer && (
-              <TouchableOpacity onPress={openEditTripModal} style={styles.iconGlassBtn} activeOpacity={0.85}>
+              <TouchableOpacity
+                onPress={openEditTripModal}
+                style={styles.iconGlassBtn}
+                activeOpacity={0.85}
+                accessibilityLabel="Edit trip details"
+              >
                 <Text style={styles.glassBtnText}>✏️</Text>
-              </TouchableOpacity>
-            )}
-            {isOwner && (
-              <TouchableOpacity onPress={handleDeleteTrip} style={styles.iconGlassBtn} activeOpacity={0.85}>
-                <Text style={styles.glassBtnText}>🗑️</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -1942,282 +2052,6 @@ export const TripDetailScreen: React.FC<Props> = ({
           </Text>
         </View>
       </View>
-
-      {/* ACTIVE TRIP "TODAY / UP NEXT" MODE (auto-shown while active or departing within 48h) */}
-      {todaySummary.shouldShow && (
-        <View style={styles.todayCard}>
-          <TouchableOpacity
-            onPress={() => setTodayCollapsed((v) => !v)}
-            style={styles.todayHeaderRow}
-            activeOpacity={0.85}
-          >
-            <View style={styles.todayBadgeRow}>
-              <View style={styles.todayLiveDot} />
-              <Text style={styles.todayBadgeText}>{todaySummary.badgeLabel}</Text>
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              {todaySummary.isInternational && (
-                <TouchableOpacity
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    setFxModalOpen(true);
-                  }}
-                  style={[styles.todayQuickAddBtn, { backgroundColor: colors.emeraldSoft, borderColor: colors.emeraldBorder }]}
-                  activeOpacity={0.85}
-                >
-                  <Text style={[styles.todayQuickAddText, { color: colors.emeraldText }]}>
-                    💱 FX
-                  </Text>
-                </TouchableOpacity>
-              )}
-              {!isViewer && (
-                <TouchableOpacity
-                  onPress={() => {
-                    setEditingVaultDoc(null);
-                    setVaultModalOpen(true);
-                  }}
-                  style={styles.todayQuickAddBtn}
-                  activeOpacity={0.85}
-                >
-                  <Text style={styles.todayQuickAddText}>+ Vault Doc</Text>
-                </TouchableOpacity>
-              )}
-              <Text style={styles.todayChevron}>{todayCollapsed ? '▸' : '▾'}</Text>
-            </View>
-          </TouchableOpacity>
-
-          {!todayCollapsed && (
-            <View style={styles.todayBody}>
-              {todaySummary.nextFlight && (
-                <TouchableOpacity
-                  onPress={() => setTab('bookings')}
-                  style={styles.todayItemRow}
-                  activeOpacity={0.82}
-                >
-                  <Text style={styles.todayItemEmoji}>✈️</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.todayItemTitle} numberOfLines={1}>
-                      {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
-                      {todaySummary.nextFlight.destIata}
-                      {todaySummary.nextFlight.departureTime.length >= 16 &&
-                      todaySummary.nextFlight.departureTime.slice(11, 16) !== '00:00'
-                        ? ` · ${todaySummary.nextFlight.departureTime.slice(11, 16)}`
-                        : ''}
-                    </Text>
-                    <Text style={styles.todayItemSub} numberOfLines={1}>
-                      {[
-                        todaySummary.nextFlight.pnr ? `PNR ${todaySummary.nextFlight.pnr}` : null,
-                        todaySummary.nextFlight.seat ? `Seat ${todaySummary.nextFlight.seat}` : null,
-                        todaySummary.nextFlight.gate ? `Gate ${todaySummary.nextFlight.gate}` : null,
-                        todaySummary.nextFlight.terminal ? `T${todaySummary.nextFlight.terminal}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || todaySummary.nextFlight.airlineName}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              )}
-
-              {todaySummary.nextTransport && (
-                <View style={styles.todayItemRow}>
-                  <Text style={styles.todayItemEmoji}>
-                    {transportMeta[todaySummary.nextTransport.mode]?.emoji || '🚆'}
-                  </Text>
-                  <TouchableOpacity
-                    onPress={() => setTab('bookings')}
-                    style={{ flex: 1 }}
-                    activeOpacity={0.82}
-                  >
-                    <Text style={styles.todayItemTitle} numberOfLines={1}>
-                      {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
-                      {todaySummary.nextTransport.destination}
-                    </Text>
-                    <Text style={styles.todayItemSub} numberOfLines={2}>
-                      {[
-                        todaySummary.nextTransport.platformOrGate || null,
-                        todaySummary.nextTransport.seatOrVehicle || null,
-                        todaySummary.nextTransport.referenceCode
-                          ? `Ref ${todaySummary.nextTransport.referenceCode}`
-                          : null,
-                        todaySummary.nextTransport.boardingPoint
-                          ? `Board: ${todaySummary.nextTransport.boardingPoint}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || todaySummary.nextTransport.startDate}
-                    </Text>
-                  </TouchableOpacity>
-                  {todaySummary.nextTransport.boardingPoint ? (
-                    <TouchableOpacity
-                      onPress={() => {
-                        Haptics.selectionAsync().catch(() => {});
-                        openPropertyInGoogleMaps(
-                          todaySummary.nextTransport!.boardingPoint!,
-                          undefined,
-                          todaySummary.nextTransport!.origin
-                        );
-                      }}
-                      style={styles.todayMapsBtn}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-              )}
-
-              {todaySummary.todayStay && (
-                <View style={styles.todayItemRow}>
-                  <Text style={styles.todayItemEmoji}>🏨</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.todayItemTitle} numberOfLines={1}>
-                      {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
-                    </Text>
-                    <Text style={styles.todayItemSub} numberOfLines={1}>
-                      {[
-                        todaySummary.todayStay.confirmationCode
-                          ? `#${todaySummary.todayStay.confirmationCode}`
-                          : null,
-                        `${todaySummary.todayStay.checkIn} → ${todaySummary.todayStay.checkOut}`,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      openPropertyInGoogleMaps(
-                        todaySummary.todayStay!.name,
-                        todaySummary.todayStay!.address,
-                        trip.destinationCity
-                      );
-                    }}
-                    style={styles.todayMapsBtn}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {todaySummary.todayPlaces.length > 0 && (
-                <View style={{ gap: 6, paddingTop: 2 }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={[styles.todayItemSub, { fontWeight: '900', textTransform: 'uppercase', letterSpacing: 0.4 }]}>
-                      {todaySummary.isFallbackAnytimePlaces
-                        ? '📍 Pinned Spots (Anytime)'
-                        : `📍 Today’s Plan (Day ${todaySummary.dayNumber || 1})`}
-                    </Text>
-                    <TouchableOpacity onPress={() => setTab('plan')}>
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: colors.coral }}>
-                        Open Plan →
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                  {todaySummary.todayPlaces.slice(0, 3).map((place) => {
-                    const pMeta = PLAN_PLACE_CATEGORY_META[place.category] ?? PLAN_PLACE_CATEGORY_META.other;
-                    return (
-                      <View key={place.id} style={styles.todayItemRow}>
-                        <TouchableOpacity
-                          onPress={() => {
-                            if (isViewer) return;
-                            Haptics.selectionAsync().catch(() => {});
-                            editPlanPlace({ ...place, visited: !place.visited });
-                          }}
-                          style={{
-                            width: 22,
-                            height: 22,
-                            borderRadius: 11,
-                            borderWidth: 1.8,
-                            borderColor: place.visited ? colors.emerald : colors.coral,
-                            backgroundColor: place.visited ? colors.emerald : 'transparent',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}>
-                            {place.visited ? '✓' : ''}
-                          </Text>
-                        </TouchableOpacity>
-                        <View style={{ flex: 1 }}>
-                          <Text
-                            style={[
-                              styles.todayItemTitle,
-                              place.visited && { textDecorationLine: 'line-through', opacity: 0.6 },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {pMeta.emoji} {place.title}
-                          </Text>
-                          {place.timeHint || place.address ? (
-                            <Text style={styles.todayItemSub} numberOfLines={1}>
-                              {[place.timeHint, place.address].filter(Boolean).join(' · ')}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <TouchableOpacity
-                          onPress={() => {
-                            Haptics.selectionAsync().catch(() => {});
-                            const { cityHint, countryHint } = resolvePlanPlaceLocationHint(
-                              place,
-                              trip,
-                              stays,
-                              stops
-                            );
-                            Linking.openURL(
-                              buildPlanPlaceMapsUrl(place, cityHint, countryHint)
-                            ).catch(() => {});
-                          }}
-                          style={styles.todayMapsBtn}
-                          activeOpacity={0.85}
-                        >
-                          <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
-                        </TouchableOpacity>
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
-
-              {todaySummary.pinnedDocs.length > 0 && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.todayPinnedRow}
-                >
-                  {todaySummary.pinnedDocs.map((doc) => {
-                    const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
-                    return (
-                      <TouchableOpacity
-                        key={doc.id}
-                        onPress={() => handleOpenVaultDoc(doc)}
-                        style={styles.todayDocChip}
-                        activeOpacity={0.82}
-                      >
-                        <Text style={styles.todayDocChipText} numberOfLines={1}>
-                          {meta.emoji} {doc.title}
-                          {doc.isProtected ? ' 🔒' : ''}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              )}
-
-              {!todaySummary.nextFlight &&
-                !todaySummary.nextTransport &&
-                !todaySummary.todayStay &&
-                todaySummary.todayPlaces.length === 0 &&
-                todaySummary.pinnedDocs.length === 0 && (
-                  <Text style={styles.todayEmptyHint}>
-                    Pin your Visa, Hotel Voucher, or QR tickets to the Travel Vault — or schedule today’s spots in the Plan tab!
-                  </Text>
-                )}
-            </View>
-          )}
-        </View>
-      )}
 
       {/* Focused Tabs: 📸 Memories | 🧭 Bookings | 📋 Plan | 🧾 Spend (Spend hidden for Viewers) */}
       <View style={styles.tabsWrap}>
@@ -2246,10 +2080,286 @@ export const TripDetailScreen: React.FC<Props> = ({
       </View>
 
       <ScrollView
+        ref={mainScrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {/* ACTIVE TRIP "TODAY / UP NEXT" MODE (scrollable inside content so it never eats half the viewport!) */}
+        {todaySummary.shouldShow && (
+          <View style={styles.todayCard}>
+            <TouchableOpacity
+              onPress={() => setTodayCollapsed((v) => !v)}
+              style={styles.todayHeaderRow}
+              activeOpacity={0.85}
+            >
+              <View style={styles.todayBadgeRow}>
+                <View style={styles.todayLiveDot} />
+                <Text style={styles.todayBadgeText}>{todaySummary.badgeLabel}</Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {todaySummary.isInternational && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setFxModalOpen(true);
+                    }}
+                    style={[styles.todayQuickAddBtn, { backgroundColor: colors.emeraldSoft, borderColor: colors.emeraldBorder }]}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={[styles.todayQuickAddText, { color: colors.emeraldText }]}>
+                      💱 FX
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {!isViewer && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setEditingVaultDoc(null);
+                      setVaultModalOpen(true);
+                    }}
+                    style={styles.todayQuickAddBtn}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.todayQuickAddText}>+ Vault Doc</Text>
+                  </TouchableOpacity>
+                )}
+                <Text style={styles.todayChevron}>{todayCollapsed ? '▸' : '▾'}</Text>
+              </View>
+            </TouchableOpacity>
+
+            {!todayCollapsed && (
+              <View style={styles.todayBody}>
+                {todaySummary.nextFlight && (
+                  <TouchableOpacity
+                    onPress={() => setTab('bookings')}
+                    style={styles.todayItemRow}
+                    activeOpacity={0.82}
+                  >
+                    <Text style={styles.todayItemEmoji}>✈️</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.todayItemTitle} numberOfLines={1}>
+                        {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
+                        {todaySummary.nextFlight.destIata}
+                        {todaySummary.nextFlight.departureTime.length >= 16 &&
+                        todaySummary.nextFlight.departureTime.slice(11, 16) !== '00:00'
+                          ? ` · ${todaySummary.nextFlight.departureTime.slice(11, 16)}`
+                          : ''}
+                      </Text>
+                      <Text style={styles.todayItemSub} numberOfLines={1}>
+                        {[
+                          todaySummary.nextFlight.pnr ? `PNR ${todaySummary.nextFlight.pnr}` : null,
+                          todaySummary.nextFlight.seat ? `Seat ${todaySummary.nextFlight.seat}` : null,
+                          todaySummary.nextFlight.gate ? `Gate ${todaySummary.nextFlight.gate}` : null,
+                          todaySummary.nextFlight.terminal ? `T${todaySummary.nextFlight.terminal}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || todaySummary.nextFlight.airlineName}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                )}
+
+                {todaySummary.nextTransport && (
+                  <View style={styles.todayItemRow}>
+                    <Text style={styles.todayItemEmoji}>
+                      {transportMeta[todaySummary.nextTransport.mode]?.emoji || '🚆'}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => setTab('bookings')}
+                      style={{ flex: 1 }}
+                      activeOpacity={0.82}
+                    >
+                      <Text style={styles.todayItemTitle} numberOfLines={1}>
+                        {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
+                        {todaySummary.nextTransport.destination}
+                      </Text>
+                      <Text style={styles.todayItemSub} numberOfLines={2}>
+                        {[
+                          todaySummary.nextTransport.platformOrGate || null,
+                          todaySummary.nextTransport.seatOrVehicle || null,
+                          todaySummary.nextTransport.referenceCode
+                            ? `Ref ${todaySummary.nextTransport.referenceCode}`
+                            : null,
+                          todaySummary.nextTransport.boardingPoint
+                            ? `Board: ${todaySummary.nextTransport.boardingPoint}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || todaySummary.nextTransport.startDate}
+                      </Text>
+                    </TouchableOpacity>
+                    {todaySummary.nextTransport.boardingPoint ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          openPropertyInGoogleMaps(
+                            todaySummary.nextTransport!.boardingPoint!,
+                            undefined,
+                            todaySummary.nextTransport!.origin
+                          );
+                        }}
+                        style={styles.todayMapsBtn}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                )}
+
+                {todaySummary.todayStay && (
+                  <View style={styles.todayItemRow}>
+                    <Text style={styles.todayItemEmoji}>🏨</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.todayItemTitle} numberOfLines={1}>
+                        {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
+                      </Text>
+                      <Text style={styles.todayItemSub} numberOfLines={1}>
+                        {[
+                          todaySummary.todayStay.confirmationCode
+                            ? `#${todaySummary.todayStay.confirmationCode}`
+                            : null,
+                          `${todaySummary.todayStay.checkIn} → ${todaySummary.todayStay.checkOut}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        openPropertyInGoogleMaps(
+                          todaySummary.todayStay!.name,
+                          todaySummary.todayStay!.address,
+                          trip.destinationCity
+                        );
+                      }}
+                      style={styles.todayMapsBtn}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {todaySummary.todayPlaces.length > 0 && (
+                  <View style={{ gap: 6, paddingTop: 2 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={[styles.todayItemSub, { fontWeight: '900', textTransform: 'uppercase', letterSpacing: 0.4 }]}>
+                        {todaySummary.isFallbackAnytimePlaces
+                          ? '📍 Pinned Spots (Anytime)'
+                          : `📍 Today’s Plan (Day ${todaySummary.dayNumber || 1})`}
+                      </Text>
+                      <TouchableOpacity onPress={() => setTab('plan')}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: colors.coral }}>
+                          Open Plan →
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    {todaySummary.todayPlaces.slice(0, 3).map((place) => {
+                      const pMeta = PLAN_PLACE_CATEGORY_META[place.category] ?? PLAN_PLACE_CATEGORY_META.other;
+                      return (
+                        <View key={place.id} style={styles.todayItemRow}>
+                          <TouchableOpacity
+                            onPress={() => {
+                              if (isViewer) return;
+                              Haptics.selectionAsync().catch(() => {});
+                              editPlanPlace({ ...place, visited: !place.visited });
+                            }}
+                            style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: 11,
+                              borderWidth: 1.8,
+                              borderColor: place.visited ? colors.emerald : colors.coral,
+                              backgroundColor: place.visited ? colors.emerald : 'transparent',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}>
+                              {place.visited ? '✓' : ''}
+                            </Text>
+                          </TouchableOpacity>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.todayItemTitle,
+                                place.visited && { textDecorationLine: 'line-through', opacity: 0.6 },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {pMeta.emoji} {place.title}
+                            </Text>
+                            {place.timeHint || place.address ? (
+                              <Text style={styles.todayItemSub} numberOfLines={1}>
+                                {[place.timeHint, place.address].filter(Boolean).join(' · ')}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <TouchableOpacity
+                            onPress={() => {
+                              Haptics.selectionAsync().catch(() => {});
+                              const { cityHint, countryHint } = resolvePlanPlaceLocationHint(
+                                place,
+                                trip,
+                                stays,
+                                stops
+                              );
+                              Linking.openURL(
+                                buildPlanPlaceMapsUrl(place, cityHint, countryHint)
+                              ).catch(() => {});
+                            }}
+                            style={styles.todayMapsBtn}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {todaySummary.pinnedDocs.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.todayPinnedRow}
+                  >
+                    {todaySummary.pinnedDocs.map((doc) => {
+                      const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+                      return (
+                        <TouchableOpacity
+                          key={doc.id}
+                          onPress={() => handleOpenVaultDoc(doc)}
+                          style={styles.todayDocChip}
+                          activeOpacity={0.82}
+                        >
+                          <Text style={styles.todayDocChipText} numberOfLines={1}>
+                            {meta.emoji} {doc.title}
+                            {doc.isProtected ? ' 🔒' : ''}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+
+                {!todaySummary.nextFlight &&
+                  !todaySummary.nextTransport &&
+                  !todaySummary.todayStay &&
+                  todaySummary.todayPlaces.length === 0 &&
+                  todaySummary.pinnedDocs.length === 0 && (
+                    <Text style={styles.todayEmptyHint}>
+                      Pin your Visa, Hotel Voucher, or QR tickets to the Travel Vault — or schedule today’s spots in the Plan tab!
+                    </Text>
+                  )}
+              </View>
+            )}
+          </View>
+        )}
         {/* TAB 1: CLEAN POLAROID MEMORIES TIMELINE (ZERO RECEIPT CLUTTER) */}
         {tab === 'memories' && (
           <View style={styles.sectionGap}>
@@ -2610,6 +2720,24 @@ export const TripDetailScreen: React.FC<Props> = ({
               </View>
             </View>
 
+            {/* Quick-Jump Pill straight to Trip Travel Vault */}
+            <TouchableOpacity
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                mainScrollRef.current?.scrollTo({
+                  y: Math.max(0, vaultSectionYRef.current - 12),
+                  animated: true,
+                });
+              }}
+              style={styles.vaultJumpBar}
+              activeOpacity={0.82}
+            >
+              <Text style={styles.vaultJumpText}>
+                🔐 Travel Vault ({vaultDocs.length}) · Visas, vouchers &amp; QR tickets
+              </Text>
+              <Text style={styles.vaultJumpArrow}>Jump ↓</Text>
+            </TouchableOpacity>
+
             {timelineItems.length === 0 ? (
               <View style={styles.emptyBox}>
                 <Text style={{ fontSize: 30 }}>✈️🚆🚗🏨</Text>
@@ -2630,7 +2758,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                     style={styles.emptyBtn}
                     activeOpacity={0.88}
                   >
-                    <Text style={styles.emptyBtnText}>🚆 Train / 🚗 Car</Text>
+                    <Text style={styles.emptyBtnText}>🚆 Rail / Bus / Car</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     onPress={openManualStayModal}
@@ -2642,9 +2770,14 @@ export const TripDetailScreen: React.FC<Props> = ({
                 </View>
               </View>
             ) : (
-              timelineItems.map((item) => {
+              timelineItems.map((item, tlIdx) => {
                 if (item.kind === 'flight') {
                   const f = item.flight;
+                  const nextTimelineItem = timelineItems[tlIdx + 1];
+                  const layover =
+                    nextTimelineItem && nextTimelineItem.kind === 'flight'
+                      ? computeLayoverInfo(f, nextTimelineItem.flight)
+                      : null;
                   return (
                     <View key={`tl_f_${f.id}`} style={{ gap: 6 }}>
                       <View style={styles.timelineDateHeader}>
@@ -2685,6 +2818,23 @@ export const TripDetailScreen: React.FC<Props> = ({
                           >
                             <Text style={styles.subtleRemoveText}>🗑️ Remove</Text>
                           </TouchableOpacity>
+                        </View>
+                      )}
+                      {layover && (
+                        <View
+                          style={[
+                            styles.layoverPill,
+                            layover.severity === 'tight' && styles.layoverPillTight,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.layoverPillText,
+                              layover.severity === 'tight' && styles.layoverPillTextTight,
+                            ]}
+                          >
+                            {layover.label}
+                          </Text>
                         </View>
                       )}
                     </View>
@@ -2830,7 +2980,12 @@ export const TripDetailScreen: React.FC<Props> = ({
             )}
 
             {/* OFFLINE TRAVEL VAULT (TRIP VISAS, HOTEL VOUCHERS, QR TICKETS, RENTALS) */}
-            <View style={styles.vaultSectionWrap}>
+            <View
+              style={styles.vaultSectionWrap}
+              onLayout={(e) => {
+                vaultSectionYRef.current = e.nativeEvent.layout.y;
+              }}
+            >
               <View style={styles.sectionHeaderRow}>
                 <View style={styles.sectionHeaderLeft}>
                   <Text style={styles.subHeading}>🔐 Travel Vault ({vaultDocs.length})</Text>
@@ -3208,7 +3363,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                       </Text>
                     </View>
                   )}
-                  {roadTripStats.kmPerLiter !== null && (
+                  {roadTripStats.efficiencyDisplay !== null && (
                     <View
                       style={{
                         flex: 1,
@@ -3224,7 +3379,27 @@ export const TripDetailScreen: React.FC<Props> = ({
                         EFFICIENCY
                       </Text>
                       <Text style={{ fontSize: 14, fontWeight: '900', color: colors.emeraldText, marginTop: 2 }}>
-                        {roadTripStats.kmPerLiter} km/L
+                        {roadTripStats.efficiencyDisplay}
+                      </Text>
+                    </View>
+                  )}
+                  {roadTripStats.totalFuelDisplay > 0 && (
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 95,
+                        backgroundColor: colors.card,
+                        borderRadius: 12,
+                        padding: 10,
+                        borderWidth: 1,
+                        borderColor: colors.amberBorder,
+                      }}
+                    >
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: colors.inkMuted }}>
+                        FUEL LOGGED
+                      </Text>
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: colors.ink, marginTop: 2 }}>
+                        {roadTripStats.totalFuelDisplay} {roadTripStats.fuelUnitLabel}
                       </Text>
                     </View>
                   )}
@@ -3317,6 +3492,15 @@ export const TripDetailScreen: React.FC<Props> = ({
                 const meta = categoryMeta[item.category] ?? categoryMeta.other;
                 const hasReceipt = Boolean(item.receiptUri || item.receiptRawText);
                 const drawerKey = `${item.source}_${item.id}`;
+                const matchedExpense =
+                  item.source === 'expense'
+                    ? expenses.find((ex) => ex.id === item.id)
+                    : undefined;
+                const hasSplitBadge = Boolean(
+                  matchedExpense?.splitWays &&
+                    matchedExpense.splitWays > 1 &&
+                    matchedExpense.billTotalLocal
+                );
                 const isOpen = expandedReceiptId === drawerKey;
                 const isFxConverted = item.originalCurrency !== preferredCurrency;
                 return (
@@ -3345,8 +3529,23 @@ export const TripDetailScreen: React.FC<Props> = ({
                             {item.subtitle ? ` • ${item.subtitle}` : ''}
                             {hasReceipt ? ' • 🧾' : ''}
                           </Text>
-                          {(showExpenseFilter || item.source !== 'expense' || isFxConverted || Boolean(item.paymentMethod)) && (
+                          {(showExpenseFilter ||
+                            item.source !== 'expense' ||
+                            isFxConverted ||
+                            hasSplitBadge ||
+                            Boolean(item.paymentMethod)) && (
                             <View style={styles.expBadgeRow}>
+                              {hasSplitBadge && matchedExpense ? (
+                                <View style={styles.expSplitBadge}>
+                                  <Text style={styles.expSplitBadgeText}>
+                                    👥 Split ÷ {matchedExpense.splitWays} · Bill{' '}
+                                    {formatMoney(
+                                      matchedExpense.billTotalLocal!,
+                                      matchedExpense.localCurrency
+                                    )}
+                                  </Text>
+                                </View>
+                              ) : null}
                               {item.paymentMethod ? (
                                 <View style={styles.expPmBadge}>
                                   <Text style={styles.expPmBadgeText}>
@@ -3552,9 +3751,23 @@ export const TripDetailScreen: React.FC<Props> = ({
         title="✏️ Edit Trip Details"
         onClose={() => setEditModal(false)}
         footer={
-          <TouchableOpacity onPress={handleSaveTripEdit} style={styles.modalPrimaryBtn} activeOpacity={0.9}>
-            <Text style={styles.modalPrimaryText}>Save Trip Changes ✨</Text>
-          </TouchableOpacity>
+          <View style={{ gap: 8 }}>
+            <TouchableOpacity onPress={handleSaveTripEdit} style={styles.modalPrimaryBtn} activeOpacity={0.9}>
+              <Text style={styles.modalPrimaryText}>Save Trip Changes ✨</Text>
+            </TouchableOpacity>
+            {isOwner && (
+              <TouchableOpacity
+                onPress={() => {
+                  setEditModal(false);
+                  handleDeleteTrip();
+                }}
+                style={styles.deleteTripFooterBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.deleteTripFooterText}>🗑️ Delete This Trip</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         }
       >
         <Text style={styles.fieldLabel}>Trip Name</Text>
@@ -3861,12 +4074,19 @@ export const TripDetailScreen: React.FC<Props> = ({
             </TouchableOpacity>
           ) : (
             <TouchableOpacity onPress={handleSaveExpense} style={styles.modalPrimaryBtn} activeOpacity={0.9}>
-              <Text style={styles.modalPrimaryText}>
-                {editingExpense
-                  ? 'Save Changes'
-                  : expAmount && !Number.isNaN(parseFloat(expAmount))
-                    ? `Save ${formatMoney(parseFloat(expAmount), (expCurrency || defaultManualCurrency || preferredCurrency).toUpperCase())} ✨`
-                    : 'Save to Spend Ledger'}
+              <Text style={styles.modalPrimaryText} numberOfLines={2}>
+                {(() => {
+                  const numAmt = parseFloat(expAmount);
+                  const curr = (expCurrency || defaultManualCurrency || preferredCurrency).toUpperCase();
+                  if (!Number.isNaN(numAmt) && numAmt > 0 && effectiveExpSplitWays > 1) {
+                    const sp = computeSplitShare(numAmt, effectiveExpSplitWays);
+                    return `Save your share ${formatMoney(sp.myShareLocal, curr)} (of ${formatMoney(numAmt, curr)} ÷ ${effectiveExpSplitWays}) ✨`;
+                  }
+                  if (editingExpense) return 'Save Changes';
+                  return !Number.isNaN(numAmt) && numAmt > 0
+                    ? `Save ${formatMoney(numAmt, curr)} ✨`
+                    : 'Save to Spend Ledger';
+                })()}
               </Text>
             </TouchableOpacity>
           )
@@ -3963,6 +4183,73 @@ export const TripDetailScreen: React.FC<Props> = ({
                 {expShowFullForm ? '▲ Hide Details' : '✏️ Edit Details'}
               </Text>
             </TouchableOpacity>
+          </View>
+        )}
+
+        {(editingExpense || expQuickPreview || expShowFullForm) && (
+          <View style={styles.splitBox}>
+            <View style={styles.splitHeadRow}>
+              <Text style={styles.splitLabel}>👥 Split Bill (My Share)</Text>
+              {(() => {
+                const n = parseFloat(expAmount);
+                const c = (expCurrency || defaultManualCurrency || preferredCurrency).toUpperCase();
+                if (effectiveExpSplitWays > 1 && Number.isFinite(n) && n > 0) {
+                  const sp = computeSplitShare(n, effectiveExpSplitWays);
+                  return (
+                    <Text style={styles.splitSummaryText}>
+                      You pay {formatMoney(sp.myShareLocal, c)} of {formatMoney(n, c)}
+                    </Text>
+                  );
+                }
+                return <Text style={styles.splitHintText}>Solo (full bill)</Text>;
+              })()}
+            </View>
+            <View style={styles.splitChipsRow}>
+              {[1, 2, 3, 4].map((ways) => {
+                const active = !expCustomSplitMode && expSplitWays === ways;
+                return (
+                  <TouchableOpacity
+                    key={ways}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setExpCustomSplitMode(false);
+                      setExpSplitWays(ways);
+                    }}
+                    style={[styles.splitChip, active && styles.splitChipActive]}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.splitChipText, active && styles.splitChipTextActive]}>
+                      {ways === 1 ? 'Solo' : `÷ ${ways}`}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setExpCustomSplitMode(true);
+                  if (!expCustomSplitText) setExpCustomSplitText('5');
+                }}
+                style={[styles.splitChip, expCustomSplitMode && styles.splitChipActive]}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[styles.splitChipText, expCustomSplitMode && styles.splitChipTextActive]}
+                >
+                  Custom
+                </Text>
+              </TouchableOpacity>
+              {expCustomSplitMode && (
+                <TextInput
+                  value={expCustomSplitText}
+                  onChangeText={(v) => setExpCustomSplitText(v.replace(/[^0-9]/g, '').slice(0, 2))}
+                  placeholder="N"
+                  placeholderTextColor={colors.inkSoft}
+                  keyboardType="number-pad"
+                  style={styles.splitCustomInput}
+                />
+              )}
+            </View>
           </View>
         )}
 
@@ -4319,6 +4606,7 @@ export const TripDetailScreen: React.FC<Props> = ({
           <ManualFlightFields
             draft={flightDraft}
             onChange={setFlightDraft}
+            distanceUnit={distanceUnit}
             tripCurrencies={tripCurrencies}
             homeCurrency={preferredCurrency}
           />
@@ -4910,7 +5198,7 @@ const TabPill = ({
         style={[styles.tabPillText, active && styles.tabPillTextActive]}
         numberOfLines={1}
         adjustsFontSizeToFit
-        minimumFontScale={0.8}
+        minimumFontScale={0.72}
       >
         {label}
       </Text>
@@ -4975,25 +5263,31 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
 
     tabsWrap: {
       flexDirection: 'row',
-      marginHorizontal: 16,
-      marginTop: 12,
+      marginHorizontal: 12,
+      marginTop: 10,
       backgroundColor: COLORS.card,
-      borderRadius: 16,
-      padding: 4,
-      gap: 4,
+      borderRadius: 15,
+      padding: 3,
+      gap: 3,
       borderWidth: 1,
       borderColor: COLORS.border,
     },
     tabPill: {
       flex: 1,
-      paddingVertical: 10,
-      paddingHorizontal: 6,
-      borderRadius: 12,
+      paddingVertical: 9,
+      paddingHorizontal: 4,
+      borderRadius: 11,
       alignItems: 'center',
       justifyContent: 'center',
     },
     tabPillActive: { backgroundColor: COLORS.coral },
-    tabPillText: { fontSize: 11, fontWeight: '800', color: COLORS.inkMuted, textAlign: 'center' },
+    tabPillText: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+      textAlign: 'center',
+      includeFontPadding: false,
+    },
     tabPillTextActive: { color: '#FFFFFF' },
 
     scrollContent: { padding: 16, paddingBottom: 48 },
@@ -6033,10 +6327,9 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       marginTop: 2,
     },
 
-    // Active Trip "Today / Up Next" Card
+    // Active Trip "Today / Up Next" Card (inside main ScrollView so it scrolls away cleanly)
     todayCard: {
-      marginHorizontal: 16,
-      marginTop: 10,
+      marginBottom: 14,
       backgroundColor: isDark ? '#162033' : '#FFF9F2',
       borderRadius: 16,
       borderWidth: 1.2,
@@ -6044,6 +6337,146 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       paddingHorizontal: 13,
       paddingVertical: 10,
       ...SHADOWS.card,
+    },
+    vaultJumpBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      backgroundColor: isDark ? '#152338' : '#EFF6FF',
+      borderWidth: 1,
+      borderColor: isDark ? '#2A4365' : '#BFDBFE',
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+    },
+    vaultJumpText: {
+      flex: 1,
+      fontSize: 12,
+      fontWeight: '800',
+      color: isDark ? '#93C5FD' : '#1D4ED8',
+    },
+    vaultJumpArrow: {
+      fontSize: 11.5,
+      fontWeight: '900',
+      color: COLORS.coralDark,
+    },
+    layoverPill: {
+      alignSelf: 'center',
+      backgroundColor: COLORS.skySoft,
+      borderWidth: 1,
+      borderColor: COLORS.skyBorder,
+      borderRadius: 99,
+      paddingHorizontal: 12,
+      paddingVertical: 5,
+      marginTop: 2,
+    },
+    layoverPillTight: {
+      backgroundColor: COLORS.amberSoft,
+      borderColor: COLORS.amberBorder,
+    },
+    layoverPillText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: isDark ? '#7DD3FC' : '#0369A1',
+    },
+    layoverPillTextTight: {
+      color: COLORS.amberText,
+    },
+    expSplitBadge: {
+      backgroundColor: isDark ? '#2B1B46' : '#F3E8FF',
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 6,
+    },
+    expSplitBadgeText: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: isDark ? '#D8B4FE' : '#7E22CE',
+    },
+    deleteTripFooterBtn: {
+      backgroundColor: isDark ? 'rgba(225,29,72,0.14)' : '#FFF1F2',
+      borderWidth: 1,
+      borderColor: isDark ? '#9F1239' : '#FECDD3',
+      borderRadius: 14,
+      paddingVertical: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    deleteTripFooterText: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: COLORS.rose,
+    },
+    splitBox: {
+      marginTop: 8,
+      marginBottom: 4,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 14,
+      padding: 11,
+      gap: 8,
+    },
+    splitHeadRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    splitLabel: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    splitHintText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: COLORS.inkSoft,
+    },
+    splitSummaryText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
+    splitChipsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 7,
+    },
+    splitChip: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 99,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+    },
+    splitChipActive: {
+      backgroundColor: COLORS.coral,
+      borderColor: COLORS.coral,
+    },
+    splitChipText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    splitChipTextActive: {
+      color: '#FFFFFF',
+    },
+    splitCustomInput: {
+      width: 50,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.coral,
+      borderRadius: 10,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+      textAlign: 'center',
     },
     todayHeaderRow: {
       flexDirection: 'row',

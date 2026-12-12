@@ -13,14 +13,19 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
+import {
+  detectLocaleDefaultPreferences,
+  HomeCurrencyPickerModal,
+} from '../components/modals/HomeCurrencyPickerModal';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { CURRENCY_BY_CODE } from '../services/currencyDirectory';
 import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers';
 import { ThemeColors, ThemeShadows } from '../theme/tokens';
 import { DistanceUnit, UserProfile } from '../types/models';
 
-const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'SGD'];
+const QUICK_CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'SGD'];
 
 const HOW_IT_WORKS = [
   {
@@ -97,16 +102,24 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
     signInWithGoogleAccount,
     commitGoogleProfile,
     restoreFromGoogleDrive,
+    loadDemoTrips,
   } = useApp();
   const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
   const keyboardHeight = useKeyboardHeight();
-  const [homeCurrency, setHomeCurrency] = useState(profile?.homeCurrency || 'USD');
-  const [distanceUnit, setDistanceUnit] = useState<DistanceUnit>(profile?.distanceUnit || 'km');
+  const localeDefaults = React.useMemo(() => detectLocaleDefaultPreferences(), []);
+  const [homeCurrency, setHomeCurrency] = useState(
+    profile?.homeCurrency || localeDefaults.homeCurrency
+  );
+  const [distanceUnit, setDistanceUnit] = useState<DistanceUnit>(
+    profile?.distanceUnit || localeDefaults.distanceUnit
+  );
   const [firstName, setFirstName] = useState(
     profile && profile.displayName !== 'Wanderer' ? profile.displayName : ''
   );
+  const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
   const [loadingOffline, setLoadingOffline] = useState(false);
+  const [loadingDemo, setLoadingDemo] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<PendingGoogleRestore | null>(null);
 
   const isGoogleBusy =
@@ -133,6 +146,17 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
       }
     } finally {
       setLoadingOffline(false);
+    }
+  };
+
+  const handleExploreWithDemo = async () => {
+    setLoadingDemo(true);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    try {
+      await startLocalTravelogue(homeCurrency, firstName, distanceUnit);
+      loadDemoTrips();
+    } finally {
+      setLoadingDemo(false);
     }
   };
 
@@ -293,7 +317,13 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
     );
   }
 
+  const quickCurrencyList = QUICK_CURRENCIES.includes(homeCurrency)
+    ? QUICK_CURRENCIES
+    : [homeCurrency, ...QUICK_CURRENCIES];
+  const selectedCurrencyMeta = CURRENCY_BY_CODE[homeCurrency];
+
   return (
+    <>
     <ScrollView
       style={styles.root}
       contentContainerStyle={[
@@ -322,12 +352,83 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
         </View>
       </View>
 
-      {/* Primary Onboarding Choice (Google Drive Backup OR 100% Offline) */}
+      {/* Step 1: Quick Setup (placed ABOVE sign-in / offline CTAs so preferences are set before entering!) */}
+      <View style={styles.setupCard}>
+        <Text style={styles.setupTitle}>Quick Setup (Optional)</Text>
+
+        <Text style={styles.fieldLabel}>Your First Name (Optional)</Text>
+        <TextInput
+          value={firstName}
+          onChangeText={setFirstName}
+          placeholder="Skip to go by Wanderer ✨"
+          placeholderTextColor={colors.inkSoft}
+          autoCapitalize="words"
+          style={styles.input}
+        />
+
+        <View style={styles.fieldLabelRow}>
+          <Text style={styles.fieldLabel}>
+            Home Currency 💱 ({selectedCurrencyMeta?.flag ?? '🌐'} {homeCurrency})
+          </Text>
+          <TouchableOpacity
+            onPress={() => setCurrencyPickerOpen(true)}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.allCurrenciesLink}>All 44 currencies ▾</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.currencyWrap}>
+          {quickCurrencyList.map((c) => {
+            const active = c === homeCurrency;
+            return (
+              <TouchableOpacity
+                key={c}
+                onPress={() => setHomeCurrency(c)}
+                style={[styles.currChip, active && styles.currChipActive]}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.currText, active && styles.currTextActive]}>{c}</Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            onPress={() => setCurrencyPickerOpen(true)}
+            style={styles.currChipMore}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.currTextMore}>+ More ▾</Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={styles.fieldLabel}>Distance Unit 📏</Text>
+        <View style={styles.currencyWrap}>
+          {(
+            [
+              { id: 'km', label: 'Kilometers (km)' },
+              { id: 'mi', label: 'Miles (mi)' },
+            ] as const
+          ).map((u) => {
+            const active = distanceUnit === u.id;
+            return (
+              <TouchableOpacity
+                key={u.id}
+                onPress={() => setDistanceUnit(u.id)}
+                style={[styles.currChip, active && styles.currChipActive]}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.currText, active && styles.currTextActive]}>{u.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Step 2: Primary Onboarding Choice (Google Drive Backup OR 100% Offline OR Sample Trips) */}
       {!isRevisit && (
         <View style={styles.authChoiceCard}>
           <TouchableOpacity
             onPress={handleContinueWithGoogle}
-            disabled={isGoogleBusy || loadingOffline}
+            disabled={isGoogleBusy || loadingOffline || loadingDemo}
             style={styles.googleBtn}
             activeOpacity={0.88}
           >
@@ -361,7 +462,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
 
           <TouchableOpacity
             onPress={handleStartOffline}
-            disabled={loadingOffline || isGoogleBusy}
+            disabled={loadingOffline || isGoogleBusy || loadingDemo}
             activeOpacity={0.9}
             style={styles.fullWidthBtn}
           >
@@ -385,62 +486,23 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
               )}
             </LinearGradient>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={handleExploreWithDemo}
+            disabled={loadingDemo || loadingOffline || isGoogleBusy}
+            style={styles.secondaryGhostBtn}
+            activeOpacity={0.85}
+          >
+            {loadingDemo ? (
+              <ActivityIndicator color={colors.coral} size="small" />
+            ) : (
+              <Text style={styles.secondaryGhostBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.84}>
+                🌍 Explore with 2 Sample Trips (No Account)
+              </Text>
+            )}
+          </TouchableOpacity>
         </View>
       )}
-
-      {/* Optional First Name + Home Currency + Distance Unit */}
-      <View style={styles.setupCard}>
-        <Text style={styles.setupTitle}>Quick Setup (Optional)</Text>
-
-        <Text style={styles.fieldLabel}>Your First Name (Optional)</Text>
-        <TextInput
-          value={firstName}
-          onChangeText={setFirstName}
-          placeholder="Skip to go by Wanderer ✨"
-          placeholderTextColor={colors.inkSoft}
-          autoCapitalize="words"
-          style={styles.input}
-        />
-
-        <Text style={styles.fieldLabel}>Home Currency 💱</Text>
-        <View style={styles.currencyWrap}>
-          {CURRENCIES.map((c) => {
-            const active = c === homeCurrency;
-            return (
-              <TouchableOpacity
-                key={c}
-                onPress={() => setHomeCurrency(c)}
-                style={[styles.currChip, active && styles.currChipActive]}
-                activeOpacity={0.8}
-              >
-                <Text style={[styles.currText, active && styles.currTextActive]}>{c}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        <Text style={styles.fieldLabel}>Distance Unit 📏</Text>
-        <View style={styles.currencyWrap}>
-          {(
-            [
-              { id: 'km', label: 'Kilometers (km)' },
-              { id: 'mi', label: 'Miles (mi)' },
-            ] as const
-          ).map((u) => {
-            const active = distanceUnit === u.id;
-            return (
-              <TouchableOpacity
-                key={u.id}
-                onPress={() => setDistanceUnit(u.id)}
-                style={[styles.currChip, active && styles.currChipActive]}
-                activeOpacity={0.8}
-              >
-                <Text style={[styles.currText, active && styles.currTextActive]}>{u.label}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      </View>
 
       {/* Quick Visual Overview: How to Use */}
       <View style={styles.guideSection}>
@@ -500,6 +562,13 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
         Works 100% offline in airplane mode • Optional backups go strictly to your own hidden Google Drive app folder ✨
       </Text>
     </ScrollView>
+    <HomeCurrencyPickerModal
+      visible={currencyPickerOpen}
+      selectedCurrency={homeCurrency}
+      onSelect={setHomeCurrency}
+      onClose={() => setCurrencyPickerOpen(false)}
+    />
+    </>
   );
 };
 
@@ -766,6 +835,30 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontWeight: '800',
       color: COLORS.inkMuted,
       marginTop: 2,
+    },
+    fieldLabelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 2,
+    },
+    allCurrenciesLink: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
+    currChipMore: {
+      paddingHorizontal: 13,
+      paddingVertical: 8,
+      borderRadius: 99,
+      backgroundColor: COLORS.coralSoft,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+    },
+    currTextMore: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.coralDark,
     },
     input: {
       backgroundColor: COLORS.canvas,

@@ -46,15 +46,19 @@ import { DistanceUnit, Trip, VaultDocument } from '../types/models';
 interface Props {
   onOpenTrip: (tripId: string) => void;
   onNewTrip: () => void;
-  onOpenScanner: () => void;
+  onOpenScanner: (tripId?: string) => void;
+  onOpenTripAddMemory?: (tripId: string) => void;
   onOpenPassport: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const TripsHubScreen: React.FC<Props> = ({
   onOpenTrip,
   onNewTrip,
   onOpenScanner,
+  onOpenTripAddMemory,
   onOpenPassport,
+  onOpenSettings,
 }) => {
   const {
     profile,
@@ -82,6 +86,7 @@ export const TripsHubScreen: React.FC<Props> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [activeHeroIdx, setActiveHeroIdx] = useState(0);
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [askInitialQuery, setAskInitialQuery] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
@@ -174,7 +179,9 @@ export const TripsHubScreen: React.FC<Props> = ({
     allTransports.reduce((s, t) => s + (t.distanceKm ?? 0), 0);
 
   const firstName = profile?.displayName.split(' ')[0] || 'Wanderer';
-  const heroTrip = activeTrips[0];
+  const clampedActiveIdx =
+    activeTrips.length > 0 ? Math.min(activeHeroIdx, activeTrips.length - 1) : 0;
+  const heroTrip = activeTrips[clampedActiveIdx];
   const nextUpcoming = upcomingTrips[0];
 
   const heroTodaySummary = heroTrip
@@ -192,14 +199,15 @@ export const TripsHubScreen: React.FC<Props> = ({
     : null;
 
   const heroTripCurrencies = useMemo(() => {
-    if (!heroTrip) return [];
+    const refTrip = heroTrip || nextUpcoming || trips[0];
+    if (!refTrip) return [];
     return resolveTripCurrencies(
-      heroTrip,
-      allFlights.filter((f) => f.tripId === heroTrip.id),
-      allTransports.filter((t) => t.tripId === heroTrip.id),
-      allStops.filter((s) => s.tripId === heroTrip.id)
+      refTrip,
+      allFlights.filter((f) => f.tripId === refTrip.id),
+      allTransports.filter((t) => t.tripId === refTrip.id),
+      allStops.filter((s) => s.tripId === refTrip.id)
     );
-  }, [heroTrip, allFlights, allTransports, allStops]);
+  }, [heroTrip, nextUpcoming, trips, allFlights, allTransports, allStops]);
 
   return (
     <>
@@ -226,6 +234,24 @@ export const TripsHubScreen: React.FC<Props> = ({
         </TouchableOpacity>
 
         <View style={styles.headerActions}>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => setFxModalOpen(true)}
+            activeOpacity={0.82}
+            accessibilityLabel="Pocket FX Converter"
+          >
+            <Text style={styles.headerIconText}>💱</Text>
+          </TouchableOpacity>
+          {onOpenSettings && (
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={onOpenSettings}
+              activeOpacity={0.82}
+              accessibilityLabel="Settings & Backup"
+            >
+              <Text style={styles.headerIconText}>⚙️</Text>
+            </TouchableOpacity>
+          )}
           {trips.length > 0 && (
             <TouchableOpacity
               style={styles.quickAddPill}
@@ -236,7 +262,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               activeOpacity={0.82}
               accessibilityLabel="Quick Add Expense"
             >
-              <Text style={styles.quickAddPillText}>⚡ Quick</Text>
+              <Text style={styles.quickAddPillText}>⚡ Spend</Text>
             </TouchableOpacity>
           )}
           <TouchableOpacity style={styles.newTripPill} onPress={onNewTrip} activeOpacity={0.8}>
@@ -449,40 +475,104 @@ export const TripsHubScreen: React.FC<Props> = ({
         </View>
       ) : (
         <>
-          {/* HERO SECTION: Active Trip OR Countdown OR Brand-New Welcome */}
+          {/* HERO SECTION: Active Trip(s) OR Countdown OR Next Adventure / Brand-New Welcome */}
           {heroTrip ? (
-            <ActiveHeroCard
-              trip={heroTrip}
-              flagsLabel={geography.byTripId[heroTrip.id]?.flagsLabel || heroTrip.flagEmoji}
-              countriesLabel={geography.byTripId[heroTrip.id]?.countriesLabel || ''}
-              summary={getSummaryForTrip(heroTrip.id)}
-              todaySummary={heroTodaySummary}
-              preferredCurrency={preferredCurrency}
-              convertedBudget={
-                heroTrip.budget > 0
-                  ? convertAmountToPreferred(
-                      heroTrip.budget,
-                      heroTrip.homeCurrency,
-                      preferredCurrency,
-                      fxRates
-                    ).amount
-                  : 0
-              }
-              distanceUnit={distanceUnit}
-              onOpen={() => onOpenTrip(heroTrip.id)}
-              onScan={onOpenScanner}
-              onOpenFx={() => setFxModalOpen(true)}
-              onOpenVaultDoc={handleOpenVaultDoc}
-            />
+            <View style={{ gap: 10 }}>
+              {activeTrips.length > 1 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.activeSwitcherRow}
+                >
+                  {activeTrips.map((t, idx) => {
+                    const selected = idx === clampedActiveIdx;
+                    return (
+                      <TouchableOpacity
+                        key={t.id}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setActiveHeroIdx(idx);
+                        }}
+                        style={[
+                          styles.activeSwitcherPill,
+                          selected && styles.activeSwitcherPillActive,
+                        ]}
+                        activeOpacity={0.82}
+                      >
+                        <Text
+                          style={[
+                            styles.activeSwitcherText,
+                            selected && styles.activeSwitcherTextActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          ☀️ {t.flagEmoji} {t.title}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
+              <ActiveHeroCard
+                trip={heroTrip}
+                flagsLabel={geography.byTripId[heroTrip.id]?.flagsLabel || heroTrip.flagEmoji}
+                countriesLabel={geography.byTripId[heroTrip.id]?.countriesLabel || ''}
+                summary={getSummaryForTrip(heroTrip.id)}
+                todaySummary={heroTodaySummary}
+                preferredCurrency={preferredCurrency}
+                convertedBudget={
+                  heroTrip.budget > 0
+                    ? convertAmountToPreferred(
+                        heroTrip.budget,
+                        heroTrip.homeCurrency,
+                        preferredCurrency,
+                        fxRates
+                      ).amount
+                    : 0
+                }
+                distanceUnit={distanceUnit}
+                onOpen={() => onOpenTrip(heroTrip.id)}
+                onScan={() => onOpenScanner(heroTrip.id)}
+                onAddMemory={() =>
+                  onOpenTripAddMemory
+                    ? onOpenTripAddMemory(heroTrip.id)
+                    : onOpenTrip(heroTrip.id)
+                }
+                onOpenFx={() => setFxModalOpen(true)}
+                onOpenVaultDoc={handleOpenVaultDoc}
+              />
+            </View>
           ) : nextUpcoming ? (
             <CountdownHeroCard
               trip={nextUpcoming}
               visitedCountries={geography.byTripId[nextUpcoming.id]?.visitedCountries}
               countriesLabel={geography.byTripId[nextUpcoming.id]?.countriesLabel || ''}
               onOpen={() => onOpenTrip(nextUpcoming.id)}
-              onScan={onOpenScanner}
+              onScan={() => onOpenScanner(nextUpcoming.id)}
               onNewTrip={onNewTrip}
             />
+          ) : pastTrips.length > 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyEmoji}>🧭✈️🚆🚗</Text>
+              <Text style={styles.emptyTitle}>Ready for your next adventure, {firstName}?</Text>
+              <Text style={styles.emptySub}>
+                Your past memories are safe below — scan an upcoming ticket or plan your next getaway!
+              </Text>
+              <TouchableOpacity
+                onPress={() => onOpenScanner()}
+                style={styles.emptyPrimaryBtn}
+                activeOpacity={0.88}
+              >
+                <Text style={styles.emptyPrimaryText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+                  📷 Smart Scan a Ticket or PDF
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={onNewTrip} style={styles.emptySecondaryBtn} activeOpacity={0.85}>
+                <Text style={styles.emptySecondaryText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+                  ✨ Plan Your Next Trip
+                </Text>
+              </TouchableOpacity>
+            </View>
           ) : (
             <View style={styles.emptyCard}>
               <Text style={styles.emptyEmoji}>🌴✈️🚆🚗</Text>
@@ -490,7 +580,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               <Text style={styles.emptySub}>
                 Scan a flight, train ticket, hotel PDF or receipt — or plan a road trip manually!
               </Text>
-              <TouchableOpacity onPress={onOpenScanner} style={styles.emptyPrimaryBtn} activeOpacity={0.88}>
+              <TouchableOpacity onPress={() => onOpenScanner()} style={styles.emptyPrimaryBtn} activeOpacity={0.88}>
                 <Text style={styles.emptyPrimaryText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
                   📷 Smart Scan a Ticket or PDF
                 </Text>
@@ -720,6 +810,7 @@ const ActiveHeroCard: React.FC<{
   distanceUnit: DistanceUnit;
   onOpen: () => void;
   onScan: () => void;
+  onAddMemory: () => void;
   onOpenFx: () => void;
   onOpenVaultDoc: (doc: VaultDocument) => void;
 }> = ({
@@ -733,6 +824,7 @@ const ActiveHeroCard: React.FC<{
   distanceUnit,
   onOpen,
   onScan,
+  onAddMemory,
   onOpenFx,
   onOpenVaultDoc,
 }) => {
@@ -939,7 +1031,7 @@ const ActiveHeroCard: React.FC<{
             </LinearGradient>
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={onOpen} style={styles.heroActionSecondary} activeOpacity={0.85}>
+          <TouchableOpacity onPress={onAddMemory} style={styles.heroActionSecondary} activeOpacity={0.85}>
             <Text
               style={styles.heroActionSecondaryText}
               numberOfLines={1}
@@ -1043,26 +1135,66 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     headerActions: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 7,
+      gap: 6,
+    },
+    headerIconBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    headerIconText: {
+      fontSize: 15,
+      includeFontPadding: false,
     },
     quickAddPill: {
       backgroundColor: COLORS.surfaceMuted,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
       borderRadius: 99,
       borderWidth: 1,
       borderColor: COLORS.indigo,
     },
-    quickAddPillText: { color: COLORS.indigo, fontWeight: '800', fontSize: 13 },
+    quickAddPillText: { color: COLORS.indigo, fontWeight: '800', fontSize: 12 },
     newTripPill: {
       backgroundColor: COLORS.coralSoft,
-      paddingHorizontal: 15,
-      paddingVertical: 9,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
       borderRadius: 99,
       borderWidth: 1,
       borderColor: COLORS.coralBorder,
     },
-    newTripPillText: { color: COLORS.coralDark, fontWeight: '800', fontSize: 13 },
+    newTripPillText: { color: COLORS.coralDark, fontWeight: '800', fontSize: 12 },
+    activeSwitcherRow: {
+      gap: 8,
+      paddingHorizontal: 2,
+    },
+    activeSwitcherPill: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 99,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      maxWidth: 210,
+    },
+    activeSwitcherPillActive: {
+      backgroundColor: COLORS.coralSoft,
+      borderColor: COLORS.coral,
+    },
+    activeSwitcherText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: COLORS.inkMuted,
+    },
+    activeSwitcherTextActive: {
+      color: COLORS.coralDark,
+      fontWeight: '900',
+    },
 
     // Active Hero
     heroCard: {

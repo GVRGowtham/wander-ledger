@@ -29,11 +29,17 @@ import { formatMoney, ThemeColors, ThemeShadows } from '../theme/tokens';
 
 interface Props {
   onOpenTrip: (tripId: string) => void;
+  onNewTrip?: () => void;
+  onOpenScanner?: () => void;
 }
 
 type MapModeFilter = 'all' | 'flight' | 'rail_bus' | 'road' | 'ferry';
 
-export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
+export const WorldMapScreen: React.FC<Props> = ({
+  onOpenTrip,
+  onNewTrip,
+  onOpenScanner,
+}) => {
   const {
     profile,
     trips,
@@ -42,6 +48,7 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
     allStops,
     getSummaryForTrip,
     getMemoriesForTrip,
+    loadDemoTrips,
   } = useApp();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -694,8 +701,40 @@ export const WorldMapScreen: React.FC<Props> = ({ onOpenTrip }) => {
         <View style={styles.postcard}>
           <Text style={styles.cityTitle}>🧭 Your map is waiting for its first pin!</Text>
           <Text style={styles.subtitle}>
-            Add a trip or log a flight, train, or road trip to light up your world map.
+            Add a trip or scan a flight, train, or road trip to light up your world map.
           </Text>
+          <View style={styles.emptyCtaRow}>
+            {onNewTrip && (
+              <TouchableOpacity
+                onPress={onNewTrip}
+                style={styles.emptyPrimaryBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.emptyPrimaryText}>+ Create Trip</Text>
+              </TouchableOpacity>
+            )}
+            {onOpenScanner && (
+              <TouchableOpacity
+                onPress={onOpenScanner}
+                style={styles.emptySecondaryBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.emptySecondaryText}>📷 Smart Scan</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          {trips.length === 0 && (
+            <TouchableOpacity
+              onPress={() => {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                loadDemoTrips();
+              }}
+              style={styles.emptyDemoBtn}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.emptyDemoText}>🌍 Try 2 Demo Trips</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
 
@@ -931,4 +970,52 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     },
     statNum: { fontSize: 18, fontWeight: '900' },
     statLabel: { fontSize: 11, color: COLORS.inkMuted, fontWeight: '700', marginTop: 3 },
+    emptyCtaRow: {
+      flexDirection: 'row',
+      gap: 8,
+      marginTop: 6,
+    },
+    emptyPrimaryBtn: {
+      flex: 1,
+      backgroundColor: COLORS.coral,
+      borderRadius: 12,
+      paddingVertical: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptyPrimaryText: {
+      color: '#FFFFFF',
+      fontSize: 13,
+      fontWeight: '800',
+    },
+    emptySecondaryBtn: {
+      flex: 1,
+      backgroundColor: COLORS.coralSoft,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+      borderRadius: 12,
+      paddingVertical: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptySecondaryText: {
+      color: COLORS.coralDark,
+      fontSize: 13,
+      fontWeight: '800',
+    },
+    emptyDemoBtn: {
+      marginTop: 2,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 12,
+      paddingVertical: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptyDemoText: {
+      color: COLORS.inkMuted,
+      fontSize: 12.5,
+      fontWeight: '800',
+    },
   });

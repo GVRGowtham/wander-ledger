@@ -134,7 +134,7 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
 
   const { totalDays } = getTripDayProgress(trip);
   const dayNumbers = useMemo(
-    () => Array.from({ length: Math.min(30, Math.max(1, totalDays)) }, (_, i) => i + 1),
+    () => Array.from({ length: Math.min(180, Math.max(1, totalDays)) }, (_, i) => i + 1),
     [totalDays]
   );
 

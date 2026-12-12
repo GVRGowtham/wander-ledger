@@ -75,6 +75,8 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       dest_city TEXT NOT NULL,
       departure_time TEXT NOT NULL,
       arrival_time TEXT NOT NULL,
+      origin_tz TEXT,
+      dest_tz TEXT,
       duration_minutes INTEGER NOT NULL DEFAULT 120,
       seat TEXT,
       cabin_class TEXT,
@@ -172,6 +174,8 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       receipt_uri TEXT,
       receipt_raw_text TEXT,
       notes TEXT,
+      split_ways INTEGER,
+      bill_total_local REAL,
       is_shared INTEGER NOT NULL DEFAULT 0,
       author_id TEXT,
       author_name TEXT,
@@ -202,6 +206,7 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
       program_name TEXT NOT NULL,
       category TEXT NOT NULL DEFAULT 'airline',
       member_number TEXT,
+      tier TEXT,
       balance INTEGER NOT NULL DEFAULT 0,
       unit_label TEXT NOT NULL DEFAULT 'mi',
       updated_at TEXT NOT NULL
@@ -319,6 +324,31 @@ function initSchema(db: SQLite.SQLiteDatabase): void {
     }
     if (!expCols.some((c) => c.name === 'pay_later')) {
       db.execSync('ALTER TABLE expenses ADD COLUMN pay_later INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!expCols.some((c) => c.name === 'split_ways')) {
+      db.execSync('ALTER TABLE expenses ADD COLUMN split_ways INTEGER');
+    }
+    if (!expCols.some((c) => c.name === 'bill_total_local')) {
+      db.execSync('ALTER TABLE expenses ADD COLUMN bill_total_local REAL');
+    }
+  } catch {
+    // Ignore if already migrated
+  }
+  try {
+    const fltCols = db.getAllSync<{ name: string }>('PRAGMA table_info(flights)');
+    if (!fltCols.some((c) => c.name === 'origin_tz')) {
+      db.execSync('ALTER TABLE flights ADD COLUMN origin_tz TEXT');
+    }
+    if (!fltCols.some((c) => c.name === 'dest_tz')) {
+      db.execSync('ALTER TABLE flights ADD COLUMN dest_tz TEXT');
+    }
+  } catch {
+    // Ignore if already migrated
+  }
+  try {
+    const loyCols = db.getAllSync<{ name: string }>('PRAGMA table_info(loyalty_accounts)');
+    if (!loyCols.some((c) => c.name === 'tier')) {
+      db.execSync('ALTER TABLE loyalty_accounts ADD COLUMN tier TEXT');
     }
   } catch {
     // Ignore if already migrated
@@ -709,6 +739,8 @@ export function listFlights(tripId?: string): Flight[] {
     destCity: String(r.dest_city),
     departureTime: String(r.departure_time),
     arrivalTime: String(r.arrival_time),
+    originTz: (r.origin_tz as string) || undefined,
+    destTz: (r.dest_tz as string) || undefined,
     durationMinutes: Number(r.duration_minutes ?? 120),
     seat: (r.seat as string) || undefined,
     cabinClass: (r.cabin_class as string) || undefined,
@@ -732,10 +764,11 @@ export function insertFlight(f: Flight, options?: DbWriteOptions): void {
     `INSERT OR REPLACE INTO flights (
       id, trip_id, airline_code, airline_name, flight_number, pnr,
       origin_iata, origin_city, dest_iata, dest_city, departure_time, arrival_time,
+      origin_tz, dest_tz,
       duration_minutes, seat, cabin_class, terminal, gate, aircraft,
       status, distance_miles, miles_earned, loyalty_program, frequent_flyer_number,
       enriched_online, raw_barcode, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       f.id,
       f.tripId,
@@ -749,6 +782,8 @@ export function insertFlight(f: Flight, options?: DbWriteOptions): void {
       f.destCity,
       f.departureTime,
       f.arrivalTime,
+      f.originTz ?? null,
+      f.destTz ?? null,
       f.durationMinutes,
       f.seat ?? null,
       f.cabinClass ?? null,
@@ -786,6 +821,8 @@ export interface FlightEditablePatch {
   destCity: string;
   departureTime: string;
   arrivalTime: string;
+  originTz?: string;
+  destTz?: string;
   durationMinutes: number;
   distanceMiles: number;
   milesEarned: number;
@@ -813,6 +850,8 @@ export function updateFlight(flightId: string, patch: FlightEditablePatch): void
          dest_city = ?,
          departure_time = ?,
          arrival_time = ?,
+         origin_tz = COALESCE(?, origin_tz),
+         dest_tz = COALESCE(?, dest_tz),
          duration_minutes = ?,
          distance_miles = ?,
          miles_earned = ?,
@@ -836,6 +875,8 @@ export function updateFlight(flightId: string, patch: FlightEditablePatch): void
       patch.destCity,
       patch.departureTime,
       patch.arrivalTime,
+      patch.originTz ?? null,
+      patch.destTz ?? null,
       patch.durationMinutes,
       patch.distanceMiles,
       patch.milesEarned,
@@ -1114,6 +1155,14 @@ export function listExpenses(tripId?: string): Expense[] {
     receiptUri: (r.receipt_uri as string) || undefined,
     receiptRawText: (r.receipt_raw_text as string) || undefined,
     notes: (r.notes as string) || undefined,
+    splitWays:
+      r.split_ways !== null && r.split_ways !== undefined && Number(r.split_ways) > 1
+        ? Math.round(Number(r.split_ways))
+        : undefined,
+    billTotalLocal:
+      r.bill_total_local !== null && r.bill_total_local !== undefined && Number(r.bill_total_local) > 0
+        ? Number(r.bill_total_local)
+        : undefined,
     isShared: Number(r.is_shared ?? 0) === 1,
     authorId: (r.author_id as string) || undefined,
     authorName: (r.author_name as string) || undefined,
@@ -1128,8 +1177,9 @@ export function insertExpense(e: Expense, options?: DbWriteOptions): void {
       id, trip_id, merchant, category, local_amount, local_currency,
       home_amount, home_currency, fx_rate_used, expense_date, fx_date, pay_later,
       payment_method, points_earned, receipt_uri, receipt_raw_text, notes,
+      split_ways, bill_total_local,
       is_shared, author_id, author_name, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       e.id,
       e.tripId,
@@ -1148,6 +1198,8 @@ export function insertExpense(e: Expense, options?: DbWriteOptions): void {
       e.receiptUri ?? null,
       e.receiptRawText ?? null,
       e.notes ?? null,
+      e.splitWays && e.splitWays > 1 ? Math.round(e.splitWays) : null,
+      e.billTotalLocal && e.billTotalLocal > 0 ? e.billTotalLocal : null,
       e.isShared ? 1 : 0,
       e.authorId ?? null,
       e.authorName ?? null,
@@ -1405,13 +1457,14 @@ export function deleteExpense(expenseId: string): { receiptUri?: string } {
 export function listLoyaltyAccounts(): LoyaltyAccount[] {
   const db = getDb();
   const rows = db.getAllSync<Record<string, unknown>>(
-    'SELECT * FROM loyalty_accounts ORDER BY balance DESC'
+    'SELECT * FROM loyalty_accounts ORDER BY balance DESC, program_name ASC'
   );
   return rows.map((r) => ({
     id: String(r.id),
     programName: String(r.program_name),
     category: (r.category as LoyaltyAccount['category']) || 'airline',
     memberNumber: (r.member_number as string) || undefined,
+    tier: (r.tier as string) || undefined,
     balance: Number(r.balance ?? 0),
     unitLabel: (r.unit_label as 'mi' | 'pts') || 'mi',
     updatedAt: String(r.updated_at),
@@ -1440,8 +1493,8 @@ export function creditLoyaltyProgram(
   } else {
     const newId = generateId('loy');
     db.runSync(
-      'INSERT INTO loyalty_accounts (id, program_name, category, member_number, balance, unit_label, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [newId, programName, category, memberNumber ?? null, delta, unitLabel, now]
+      'INSERT INTO loyalty_accounts (id, program_name, category, member_number, tier, balance, unit_label, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [newId, programName, category, memberNumber ?? null, null, delta, unitLabel, now]
     );
     enqueueSyncMutation('loyalty_accounts', newId, 'upsert', { id: newId });
   }
@@ -1453,12 +1506,13 @@ export function upsertLoyaltyAccount(
 ): void {
   const db = getDb();
   db.runSync(
-    'INSERT OR REPLACE INTO loyalty_accounts (id, program_name, category, member_number, balance, unit_label, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO loyalty_accounts (id, program_name, category, member_number, tier, balance, unit_label, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     [
       acc.id,
       acc.programName,
       acc.category,
       acc.memberNumber ?? null,
+      acc.tier ?? null,
       acc.balance,
       acc.unitLabel,
       acc.updatedAt,
@@ -1467,6 +1521,12 @@ export function upsertLoyaltyAccount(
   if (!options?.skipSyncQueue) {
     enqueueSyncMutation('loyalty_accounts', acc.id, 'upsert', { id: acc.id });
   }
+}
+
+export function deleteLoyaltyAccount(accountId: string): void {
+  const db = getDb();
+  db.runSync('DELETE FROM loyalty_accounts WHERE id = ?', [accountId]);
+  enqueueSyncMutation('loyalty_accounts', accountId, 'delete', { id: accountId });
 }
 
 // --- FX CACHE ---

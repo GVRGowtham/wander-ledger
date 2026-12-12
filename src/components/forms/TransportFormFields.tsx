@@ -2,10 +2,31 @@ import React from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
+import { formatTimeHmInput } from '../../services/timeInputUtils';
 import { ThemeColors, TRANSPORT_MODE_META } from '../../theme/tokens';
 import { DistanceUnit, TransportMode } from '../../types/models';
 import { CurrencySuggestionsBar } from './CurrencyField';
+import { DatePickerField } from './DatePickerField';
 import { PaymentMethodPicker } from './PaymentMethodPicker';
+
+export function splitTransportDateTime(iso?: string): { date: string; timeHm: string } {
+  const clean = (iso || '').trim();
+  if (!clean) return { date: '', timeHm: '' };
+  const date = clean.slice(0, 10);
+  const rawHm = clean.length >= 16 && clean[10] === 'T' ? clean.slice(11, 16) : '';
+  const timeHm = /^\d{2}:\d{2}$/.test(rawHm) && rawHm !== '00:00' ? rawHm : '';
+  return { date, timeHm };
+}
+
+export function combineTransportDateTime(dateYmd?: string, timeHm?: string): string {
+  const d = (dateYmd || '').trim().slice(0, 10);
+  if (!d) return '';
+  const hm = (timeHm || '').trim();
+  if (/^\d{2}:\d{2}$/.test(hm)) {
+    return `${d}T${hm}`;
+  }
+  return d;
+}
 
 export interface TransportDraft {
   mode: TransportMode;
@@ -15,6 +36,8 @@ export interface TransportDraft {
   destination: string;
   startDate: string;
   endDate: string;
+  startTimeHm?: string;
+  endTimeHm?: string;
   referenceCode: string;
   seatOrVehicle: string;
   platformOrGate?: string;
@@ -138,26 +161,57 @@ export const TransportFormFields: React.FC<Props> = ({
 
       <View style={styles.row}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.label}>START DATE</Text>
-          <TextInput
+          <DatePickerField
+            label="Start Date"
             value={draft.startDate}
-            onChangeText={(v) => onChange({ startDate: v })}
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor={colors.inkSoft}
-            style={styles.input}
+            onChange={(v) => onChange({ startDate: v })}
+            placeholder="Pick date"
+            compact
           />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.label}>{isCar ? 'RETURN / END DATE' : 'ARRIVAL DATE (OPT.)'}</Text>
-          <TextInput
+          <DatePickerField
+            label={isCar ? 'Return / End Date' : 'Arrival Date (Opt.)'}
             value={draft.endDate}
-            onChangeText={(v) => onChange({ endDate: v })}
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor={colors.inkSoft}
-            style={styles.input}
+            onChange={(v) => onChange({ endDate: v })}
+            placeholder="Pick date"
+            compact
           />
         </View>
       </View>
+
+      {isPublicTransit && (
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.label}>DEP TIME (OPT.)</Text>
+            <TextInput
+              value={draft.startTimeHm || ''}
+              onChangeText={(v) =>
+                onChange({ startTimeHm: formatTimeHmInput(v, draft.startTimeHm || '') })
+              }
+              placeholder="08:30"
+              placeholderTextColor={colors.inkSoft}
+              keyboardType="number-pad"
+              maxLength={5}
+              style={styles.input}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.label}>ARR TIME (OPT.)</Text>
+            <TextInput
+              value={draft.endTimeHm || ''}
+              onChangeText={(v) =>
+                onChange({ endTimeHm: formatTimeHmInput(v, draft.endTimeHm || '') })
+              }
+              placeholder="11:15"
+              placeholderTextColor={colors.inkSoft}
+              keyboardType="number-pad"
+              maxLength={5}
+              style={styles.input}
+            />
+          </View>
+        </View>
+      )}
 
       <View style={styles.row}>
         <View style={{ flex: 1 }}>
@@ -249,11 +303,13 @@ export const TransportFormFields: React.FC<Props> = ({
             />
           </View>
           <View style={{ flex: 0.85 }}>
-            <Text style={styles.label}>FUEL (L, OPT.)</Text>
+            <Text style={styles.label}>
+              {distanceUnit === 'mi' ? 'FUEL (GAL, OPT.)' : 'FUEL (L, OPT.)'}
+            </Text>
             <TextInput
               value={draft.fuelLiters || ''}
               onChangeText={(v) => onChange({ fuelLiters: v })}
-              placeholder="e.g. 28"
+              placeholder={distanceUnit === 'mi' ? 'e.g. 7.5' : 'e.g. 28'}
               keyboardType="decimal-pad"
               placeholderTextColor={colors.inkSoft}
               style={styles.input}

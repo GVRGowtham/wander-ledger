@@ -3,7 +3,10 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { formatDistance } from '../../services/distanceUtils';
-import { computeTransportLegDistanceKm } from '../../services/multimodalService';
+import {
+  computeTransportLegDistanceKm,
+  KMPL_TO_MPG,
+} from '../../services/multimodalService';
 import { openPropertyInGoogleMaps } from '../../services/placeLookupService';
 import {
   formatMoney,
@@ -61,10 +64,29 @@ export const TransportCard: React.FC<Props> = ({
   const borderColor = (isDark ? DARK_MODE_BORDERS : LIGHT_MODE_BORDERS)[transport.mode];
   const isCar = transport.mode === 'rental_car' || transport.mode === 'own_car';
   const effectiveKm = computeTransportLegDistanceKm(transport);
-  const kmPerLiter =
+  const efficiencyDisplay =
     isCar && effectiveKm > 0 && transport.fuelLiters && transport.fuelLiters > 0
-      ? (effectiveKm / transport.fuelLiters).toFixed(1)
+      ? distanceUnit === 'mi'
+        ? `${((effectiveKm / transport.fuelLiters) * KMPL_TO_MPG).toFixed(1)} MPG`
+        : `${(effectiveKm / transport.fuelLiters).toFixed(1)} km/L`
       : null;
+
+  const startHm =
+    transport.startDate.length >= 16 && transport.startDate[10] === 'T'
+      ? transport.startDate.slice(11, 16)
+      : '';
+  const endHm =
+    transport.endDate && transport.endDate.length >= 16 && transport.endDate[10] === 'T'
+      ? transport.endDate.slice(11, 16)
+      : '';
+  const timeRange =
+    startHm && startHm !== '00:00'
+      ? endHm && endHm !== '00:00'
+        ? `${startHm} → ${endHm}`
+        : startHm
+      : endHm && endHm !== '00:00'
+        ? `Arr ${endHm}`
+        : null;
 
   const dateRange =
     transport.endDate && transport.endDate.slice(0, 10) !== transport.startDate.slice(0, 10)
@@ -122,6 +144,7 @@ export const TransportCard: React.FC<Props> = ({
         {/* Meta Grid */}
         <View style={styles.metaRow}>
           <MetaItem label="DATE" value={dateRange} styles={styles} />
+          {timeRange ? <MetaItem label="TIME" value={timeRange} styles={styles} /> : null}
           {transport.operatorName ? (
             <MetaItem label={isCar ? 'COMPANY' : 'OPERATOR'} value={transport.operatorName} styles={styles} />
           ) : null}
@@ -141,8 +164,8 @@ export const TransportCard: React.FC<Props> = ({
               styles={styles}
             />
           ) : null}
-          {kmPerLiter ? (
-            <MetaItem label="EFFICIENCY" value={`${kmPerLiter} km/L`} styles={styles} />
+          {efficiencyDisplay ? (
+            <MetaItem label="EFFICIENCY" value={efficiencyDisplay} styles={styles} />
           ) : null}
         </View>
 

@@ -14,6 +14,10 @@ import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { generateId, getTripStatus } from '../../db/database';
 import { resolveTripCurrencies } from '../../services/currencyDirectory';
+import {
+  computeSplitShare,
+  resolveQuickAddDefaultDate,
+} from '../../services/flightTimingUtils';
 import { convertCurrency } from '../../services/fxService';
 import { formatPaymentMethodBadge } from '../../services/paymentMethods';
 import {
@@ -55,7 +59,7 @@ const EXAMPLE_CHIPS = [
 ];
 
 /**
- * Fast Natural-Language Quick Add modal (launched from Trips Hub ⚡ Quick Add).
+ * Fast Natural-Language Quick Add modal (launched from Trips Hub ⚡ Spend).
  * Parses free-form typed or voice-dictated sentences via on-device Gemini Nano (with instant
  * offline rules fallback) into a compact 1-tap confirmation card + expandable full editor.
  */
@@ -93,6 +97,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
   }, [trips]);
 
   const [selectedTripId, setSelectedTripId] = useState<string>('');
+  const [tripSearch, setTripSearch] = useState('');
   const [naturalText, setNaturalText] = useState('');
   const [parsing, setParsing] = useState(false);
   const [parsedPreview, setParsedPreview] = useState<ParsedQuickExpense | null>(null);
@@ -106,11 +111,29 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
   const [date, setDate] = useState(getTodayYmd());
   const [paymentMethod, setPaymentMethod] = useState<string | undefined>(undefined);
   const [notes, setNotes] = useState('');
+  const [splitWays, setSplitWays] = useState<number>(1);
+  const [customSplitMode, setCustomSplitMode] = useState(false);
+  const [customSplitText, setCustomSplitText] = useState('');
 
   const activeTrip = useMemo(
     () => sortedTrips.find((t) => t.id === selectedTripId) ?? sortedTrips[0] ?? null,
     [sortedTrips, selectedTripId]
   );
+
+  const visibleTrips = useMemo(() => {
+    const q = tripSearch.trim().toLowerCase();
+    if (!q) return sortedTrips;
+    const filtered = sortedTrips.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.destinationCity.toLowerCase().includes(q) ||
+        t.destinationCountry.toLowerCase().includes(q)
+    );
+    if (activeTrip && !filtered.some((t) => t.id === activeTrip.id)) {
+      return [activeTrip, ...filtered];
+    }
+    return filtered;
+  }, [sortedTrips, tripSearch, activeTrip]);
 
   const preferredCurrency = (
     profile?.homeCurrency ||
@@ -133,13 +156,14 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
 
   useEffect(() => {
     if (!visible) return;
-    const target =
-      (initialTripId && sortedTrips.find((t) => t.id === initialTripId)?.id) ||
-      sortedTrips[0]?.id ||
-      '';
+    const targetTrip =
+      (initialTripId && sortedTrips.find((t) => t.id === initialTripId)) ||
+      sortedTrips[0] ||
+      null;
     const hasPrefill = typeof initialAmount === 'number' && initialAmount > 0;
     const prefillCurr = (initialCurrency || '').trim().toUpperCase();
-    setSelectedTripId(target);
+    setSelectedTripId(targetTrip?.id || '');
+    setTripSearch('');
     setNaturalText(
       hasPrefill ? `${initialAmount}${prefillCurr ? ` ${prefillCurr}` : ''} ` : ''
     );
@@ -149,10 +173,21 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
     setAmount(hasPrefill ? String(initialAmount) : '');
     setCurrency(prefillCurr);
     setCategory('dining');
-    setDate(getTodayYmd());
+    setDate(resolveQuickAddDefaultDate(targetTrip, getTodayYmd()));
     setPaymentMethod(undefined);
     setNotes('');
+    setSplitWays(1);
+    setCustomSplitMode(false);
+    setCustomSplitText('');
   }, [visible, initialTripId, initialAmount, initialCurrency, sortedTrips]);
+
+  const handleSelectTrip = (tripId: string) => {
+    setSelectedTripId(tripId);
+    const chosen = sortedTrips.find((t) => t.id === tripId) || null;
+    if (chosen && !parsedPreview) {
+      setDate(resolveQuickAddDefaultDate(chosen, getTodayYmd()));
+    }
+  };
 
   const applyParsedToFields = (p: ParsedQuickExpense) => {
     setParsedPreview(p);
@@ -174,10 +209,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
     setParsing(true);
     try {
       const today = getTodayYmd();
-      const defaultDate =
-        activeTrip && today >= activeTrip.startDate && today <= activeTrip.endDate
-          ? today
-          : today;
+      const defaultDate = resolveQuickAddDefaultDate(activeTrip, today);
       const result = await parseNaturalExpenseWithAi(query, {
         defaultCurrency,
         tripCurrencies,
@@ -196,6 +228,20 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
     }
   };
 
+  const effectiveSplitWays = useMemo(() => {
+    if (customSplitMode) {
+      const n = parseInt(customSplitText, 10);
+      return Number.isFinite(n) && n >= 2 ? Math.min(50, n) : 1;
+    }
+    return splitWays;
+  }, [customSplitMode, customSplitText, splitWays]);
+
+  const parsedNumAmount = parseFloat(amount);
+  const splitPreview = useMemo(() => {
+    if (!Number.isFinite(parsedNumAmount) || parsedNumAmount <= 0) return null;
+    return computeSplitShare(parsedNumAmount, effectiveSplitWays);
+  }, [parsedNumAmount, effectiveSplitWays]);
+
   const handleSave = () => {
     if (!activeTrip) {
       Alert.alert('No trip yet', 'Create a trip first to log an expense.');
@@ -209,19 +255,20 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
       return;
     }
     const cleanCurr = (currency.trim() || defaultCurrency || preferredCurrency).toUpperCase();
+    const split = computeSplitShare(cleanAmount, effectiveSplitWays);
     const { converted, rate } = convertCurrency(
-      cleanAmount,
+      split.myShareLocal,
       cleanCurr,
       preferredCurrency,
       fxRates
     );
-    const cleanDate = date.trim() || getTodayYmd();
+    const cleanDate = date.trim() || resolveQuickAddDefaultDate(activeTrip, getTodayYmd());
     addExpense({
       id: generateId('exp'),
       tripId: activeTrip.id,
       merchant: cleanMerchant,
       category,
-      localAmount: cleanAmount,
+      localAmount: split.myShareLocal,
       localCurrency: cleanCurr,
       homeAmount: converted,
       homeCurrency: preferredCurrency,
@@ -230,6 +277,8 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
       fxDate: resolveDefaultFxDate(cleanDate),
       paymentMethod: paymentMethod?.trim() || undefined,
       notes: notes.trim() || undefined,
+      splitWays: split.splitWays,
+      billTotalLocal: split.billTotalLocal,
       isShared: false,
       authorId: profile?.id || 'local_user',
       authorName: profile?.displayName || 'You',
@@ -243,10 +292,11 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
   const canSave =
     Boolean(activeTrip) &&
     merchant.trim().length > 0 &&
-    !Number.isNaN(parseFloat(amount)) &&
-    parseFloat(amount) > 0;
+    !Number.isNaN(parsedNumAmount) &&
+    parsedNumAmount > 0;
 
   const meta = categoryMeta[category];
+  const displayCurr = (currency || defaultCurrency).toUpperCase();
 
   return (
     <BottomSheetModal
@@ -260,9 +310,10 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
             style={styles.primaryBtn}
             activeOpacity={0.9}
           >
-            <Text style={styles.primaryBtnText}>
-              Save {formatMoney(parseFloat(amount), (currency || defaultCurrency).toUpperCase())} to{' '}
-              {activeTrip?.title} ✨
+            <Text style={styles.primaryBtnText} numberOfLines={2}>
+              {splitPreview?.splitWays
+                ? `Save your share ${formatMoney(splitPreview.myShareLocal, displayCurr)} (of ${formatMoney(splitPreview.billTotalLocal ?? parsedNumAmount, displayCurr)} ÷ ${splitPreview.splitWays}) ✨`
+                : `Save ${formatMoney(parsedNumAmount, displayCurr)} to ${activeTrip?.title} ✨`}
             </Text>
           </TouchableOpacity>
         ) : (
@@ -282,22 +333,33 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
         )
       }
     >
-      {/* Target Trip Picker */}
+      {/* Target Trip Picker (all trips reachable, with search when > 8 trips) */}
       {sortedTrips.length > 0 && (
         <View style={styles.section}>
-          <Text style={styles.fieldLabel}>Trip</Text>
+          <Text style={styles.fieldLabel}>
+            Trip {sortedTrips.length > 8 ? `(${sortedTrips.length})` : ''}
+          </Text>
+          {sortedTrips.length > 8 && (
+            <TextInput
+              value={tripSearch}
+              onChangeText={setTripSearch}
+              placeholder="Filter trips by name or destination…"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.tripSearchInput}
+            />
+          )}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.tripChipsRow}
           >
-            {sortedTrips.slice(0, 8).map((t) => {
+            {visibleTrips.map((t) => {
               const active = activeTrip?.id === t.id;
               return (
                 <TouchableOpacity
                   key={t.id}
-                  onPress={() => setSelectedTripId(t.id)}
+                  onPress={() => handleSelectTrip(t.id)}
                   style={[styles.tripChip, active && styles.tripChipActive]}
                   activeOpacity={0.82}
                 >
@@ -424,6 +486,69 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
         </TouchableOpacity>
       )}
 
+      {/* Split Bill (Record My Share Only — keeps personal totals accurate offline) */}
+      {(parsedPreview || showFullEditor) && (
+        <View style={styles.splitBox}>
+          <View style={styles.splitHeadRow}>
+            <Text style={styles.splitLabel}>👥 Split Bill (My Share)</Text>
+            {splitPreview?.splitWays ? (
+              <Text style={styles.splitSummaryText}>
+                You pay {formatMoney(splitPreview.myShareLocal, displayCurr)} of{' '}
+                {formatMoney(splitPreview.billTotalLocal ?? parsedNumAmount, displayCurr)}
+              </Text>
+            ) : (
+              <Text style={styles.splitHintText}>Solo (full bill)</Text>
+            )}
+          </View>
+          <View style={styles.splitChipsRow}>
+            {[1, 2, 3, 4].map((ways) => {
+              const active = !customSplitMode && splitWays === ways;
+              return (
+                <TouchableOpacity
+                  key={ways}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setCustomSplitMode(false);
+                    setSplitWays(ways);
+                  }}
+                  style={[styles.splitChip, active && styles.splitChipActive]}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.splitChipText, active && styles.splitChipTextActive]}>
+                    {ways === 1 ? 'Solo' : `÷ ${ways}`}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+            <TouchableOpacity
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setCustomSplitMode(true);
+                if (!customSplitText) setCustomSplitText('5');
+              }}
+              style={[styles.splitChip, customSplitMode && styles.splitChipActive]}
+              activeOpacity={0.8}
+            >
+              <Text
+                style={[styles.splitChipText, customSplitMode && styles.splitChipTextActive]}
+              >
+                Custom
+              </Text>
+            </TouchableOpacity>
+            {customSplitMode && (
+              <TextInput
+                value={customSplitText}
+                onChangeText={(v) => setCustomSplitText(v.replace(/[^0-9]/g, '').slice(0, 2))}
+                placeholder="N"
+                placeholderTextColor={colors.inkSoft}
+                keyboardType="number-pad"
+                style={styles.splitCustomInput}
+              />
+            )}
+          </View>
+        </View>
+      )}
+
       {/* Expandable Full Editor */}
       {showFullEditor && (
         <View style={styles.editorBox}>
@@ -529,6 +654,86 @@ const createStyles = (COLORS: ThemeColors) =>
       fontWeight: '700',
       color: COLORS.inkMuted,
       marginBottom: 5,
+    },
+    tripSearchInput: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 10,
+      paddingHorizontal: 11,
+      paddingVertical: 8,
+      fontSize: 12.5,
+      color: COLORS.ink,
+      marginBottom: 7,
+    },
+    splitBox: {
+      marginTop: 10,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 14,
+      padding: 11,
+      gap: 8,
+    },
+    splitHeadRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    splitLabel: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.ink,
+    },
+    splitHintText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: COLORS.inkSoft,
+    },
+    splitSummaryText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
+    splitChipsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 7,
+    },
+    splitChip: {
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 99,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+    },
+    splitChipActive: {
+      backgroundColor: COLORS.coral,
+      borderColor: COLORS.coral,
+    },
+    splitChipText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    splitChipTextActive: {
+      color: '#FFFFFF',
+    },
+    splitCustomInput: {
+      width: 50,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.coral,
+      borderRadius: 10,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: COLORS.ink,
+      textAlign: 'center',
     },
     tripChipsRow: {
       gap: 8,

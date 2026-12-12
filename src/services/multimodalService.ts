@@ -17,6 +17,17 @@ import { DEFAULT_USD_RATES, FxRatesMap, FxRateSnapshotsMap } from './fxService';
 import { convertAmountToPreferred } from './spendCurrencyUtils';
 import { GeoPlace, resolvePlaceLocation } from './travelGeography';
 
+export const LITERS_PER_GALLON = 3.785411784;
+export const KMPL_TO_MPG = 2.35214583;
+
+export function litersToGallons(liters: number): number {
+  return Math.round((liters / LITERS_PER_GALLON) * 100) / 100;
+}
+
+export function gallonsToLiters(gallons: number): number {
+  return Math.round(gallons * LITERS_PER_GALLON * 100) / 100;
+}
+
 export interface RoadTripStats {
   hasRoadTrip: boolean;
   carLegsCount: number;
@@ -26,7 +37,11 @@ export interface RoadTripStats {
   fuelAndTollsHome: number;
   costPerUnit: number | null; // Home currency per km or per mi
   totalFuelLiters: number;
+  totalFuelDisplay: number; // Liters (km) or US Gallons (mi)
+  fuelUnitLabel: 'L' | 'gal';
   kmPerLiter: number | null;
+  mpg: number | null;
+  efficiencyDisplay: string | null; // e.g., "15 km/L" or "35.3 MPG"
 }
 
 export interface GroundMapRoute {
@@ -60,7 +75,7 @@ export function computeTransportLegDistanceKm(leg: TransportLeg): number {
  * Computes Road Trip telemetry for a trip:
  * - Total road distance from own_car / rental_car legs (odometer delta or distanceKm)
  * - Total Fuel & Tolls spend (all `category === 'fuel'` expenses converted to preferred currency)
- * - Cost per km/mi and fuel efficiency (km/L) when liters are logged
+ * - Cost per km/mi and fuel efficiency (km/L or MPG) when fuel volume is logged
  */
 export function computeRoadTripStats(input: {
   transports: TransportLeg[];
@@ -117,6 +132,24 @@ export function computeRoadTripStats(input: {
       ? Math.round((totalRoadKm / totalFuelLiters) * 10) / 10
       : null;
 
+  const mpg =
+    kmPerLiter !== null ? Math.round(kmPerLiter * KMPL_TO_MPG * 10) / 10 : null;
+
+  const fuelUnitLabel: 'L' | 'gal' = unit === 'mi' ? 'gal' : 'L';
+  const totalFuelDisplay =
+    unit === 'mi'
+      ? Math.round(litersToGallons(totalFuelLiters) * 10) / 10
+      : Math.round(totalFuelLiters * 10) / 10;
+
+  const efficiencyDisplay =
+    unit === 'mi'
+      ? mpg !== null
+        ? `${mpg} MPG`
+        : null
+      : kmPerLiter !== null
+        ? `${kmPerLiter} km/L`
+        : null;
+
   return {
     hasRoadTrip,
     carLegsCount: carLegs.length,
@@ -126,7 +159,11 @@ export function computeRoadTripStats(input: {
     fuelAndTollsHome: Math.round(fuelAndTollsHome * 100) / 100,
     costPerUnit,
     totalFuelLiters: Math.round(totalFuelLiters * 10) / 10,
+    totalFuelDisplay,
+    fuelUnitLabel,
     kmPerLiter,
+    mpg,
+    efficiencyDisplay,
   };
 }
 

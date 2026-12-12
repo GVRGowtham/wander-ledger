@@ -1172,7 +1172,7 @@ export const AskLedgerModal: React.FC<Props> = ({
                     autoNarrate && styles.headerPillTextActive,
                   ]}
                 >
-                  {autoNarrate ? '✨ Auto' : '✨ Manual'}
+                  {autoNarrate ? '✨ AI Reply' : '⚡ Instant'}
                 </Text>
               </TouchableOpacity>
             )}
@@ -1255,20 +1255,25 @@ export const AskLedgerModal: React.FC<Props> = ({
               <View style={styles.welcomeCard}>
                 <Text style={styles.welcomeEmoji}>🧭</Text>
                 <Text style={styles.welcomeTitle}>
-                  Chat With Your Travel Ledger
+                  Ask or Update Your Travel Ledger
                 </Text>
                 <Text style={styles.welcomeBody}>
-                  Ask anything naturally — countries visited, trip spends with hotels,
-                  budget checks, exclusions (&ldquo;without stay&rdquo;), peak days,
-                  flights, dishes on receipts, or follow-up questions — 100% offline.
+                  Query spends, hotels, flights, road trips &amp; receipt items — or type actions like
+                  &ldquo;Add ₹450 coffee on UPI&rdquo;, &ldquo;Add passport to packing&rdquo;, or
+                  &ldquo;Add sunset point to Day 2&rdquo; — 100% offline.
                 </Text>
               </View>
 
               {suggestions.length > 0 && (
                 <View style={styles.suggestionsWrap}>
-                  <Text style={styles.sectionMicro}>TRY ASKING</Text>
+                  <Text style={styles.sectionMicro}>TRY ASKING OR ADDING</Text>
                   <View style={styles.chipsWrap}>
-                    {suggestions.map((q) => (
+                    {[
+                      ...suggestions.slice(0, 4),
+                      scopedTrip
+                        ? `Add power bank to ${scopedTrip.title} packing list`
+                        : 'Add 450 coffee on UPI',
+                    ].map((q) => (
                       <TouchableOpacity
                         key={q}
                         onPress={() => sendMessage(q, { fromChip: true })}
@@ -2291,8 +2296,8 @@ export const AskLedgerModal: React.FC<Props> = ({
               onChangeText={setInputText}
               placeholder={
                 messages.length > 0
-                  ? 'Ask a follow-up (e.g. "exclude hotel", "per day?")…'
-                  : 'Ask anything about your trips or bills…'
+                  ? 'Ask a follow-up, or add an expense / place / item…'
+                  : 'Ask a question, or type "Add ₹450 coffee on UPI"…'
               }
               placeholderTextColor={colors.inkSoft}
               style={styles.input}

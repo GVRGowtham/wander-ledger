@@ -2,8 +2,13 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useThemedStyles } from '../../context/ThemeContext';
-import { formatDuration } from '../../db/airportsData';
+import { formatDuration, lookupAirport } from '../../db/airportsData';
 import { formatFlightDistance } from '../../services/distanceUtils';
+import {
+  computeArrivalDayOffset,
+  estimateUtcOffsetLabelFromLng,
+  formatDayOffsetBadge,
+} from '../../services/flightTimingUtils';
 import { ThemeColors, ThemeShadows } from '../../theme/tokens';
 import { DistanceUnit, Flight } from '../../types/models';
 
@@ -15,8 +20,19 @@ interface Props {
 export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' }) => {
   const styles = useThemedStyles(createStyles);
   const depDateLabel = flight.departureTime.slice(0, 10);
-  const rawTime = flight.departureTime.length >= 16 ? flight.departureTime.slice(11, 16) : '';
-  const hasRealTime = Boolean(rawTime && rawTime !== '00:00');
+  const rawDepTime = flight.departureTime.length >= 16 ? flight.departureTime.slice(11, 16) : '';
+  const hasRealDepTime = Boolean(rawDepTime && rawDepTime !== '00:00');
+  const rawArrTime = flight.arrivalTime.length >= 16 ? flight.arrivalTime.slice(11, 16) : '';
+  const hasRealArrTime = Boolean(rawArrTime && rawArrTime !== '00:00');
+  const arrivalDayOffset = computeArrivalDayOffset(flight.departureTime, flight.arrivalTime);
+  const dayOffsetBadge = formatDayOffsetBadge(arrivalDayOffset);
+
+  const originTz =
+    flight.originTz || estimateUtcOffsetLabelFromLng(lookupAirport(flight.originIata)?.lng);
+  const destTz =
+    flight.destTz || estimateUtcOffsetLabelFromLng(lookupAirport(flight.destIata)?.lng);
+  const showTzBadges = Boolean(originTz && destTz && originTz !== destTz);
+
   const badgeLabel = flight.enrichedOnline
     ? 'LIVE ENRICHED'
     : flight.rawBarcode
@@ -50,6 +66,13 @@ export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' 
             <Text style={styles.city} numberOfLines={1}>
               {flight.originCity}
             </Text>
+            {(hasRealDepTime || showTzBadges) && (
+              <Text style={styles.timeTzText} numberOfLines={1}>
+                {[hasRealDepTime ? rawDepTime : null, showTzBadges ? originTz : null]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            )}
           </View>
 
           <View style={styles.midCol}>
@@ -68,15 +91,29 @@ export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' 
           </View>
 
           <View style={[styles.endpoint, { alignItems: 'flex-end' }]}>
-            <Text style={styles.iata}>{flight.destIata}</Text>
+            <View style={styles.destIataRow}>
+              <Text style={styles.iata}>{flight.destIata}</Text>
+              {dayOffsetBadge ? (
+                <View style={styles.dayOffsetPill}>
+                  <Text style={styles.dayOffsetText}>{dayOffsetBadge}</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={styles.city} numberOfLines={1}>
               {flight.destCity}
             </Text>
+            {(hasRealArrTime || showTzBadges) && (
+              <Text style={styles.timeTzText} numberOfLines={1}>
+                {[hasRealArrTime ? rawArrTime : null, showTzBadges ? destTz : null]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            )}
           </View>
         </View>
 
         <View style={styles.metaRow}>
-          <MetaItem label="DATE" value={hasRealTime ? `${depDateLabel} ${rawTime}` : depDateLabel} styles={styles} />
+          <MetaItem label="DATE" value={hasRealDepTime ? `${depDateLabel} ${rawDepTime}` : depDateLabel} styles={styles} />
           <MetaItem label="SEAT" value={flight.seat || '—'} styles={styles} />
           <MetaItem label="CABIN" value={flight.cabinClass || '—'} styles={styles} />
           <MetaItem label="PNR" value={flight.pnr || '—'} styles={styles} />
@@ -174,8 +211,26 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       justifyContent: 'space-between',
     },
     endpoint: {
-      minWidth: 74,
-      maxWidth: 96,
+      minWidth: 78,
+      maxWidth: 108,
+    },
+    destIataRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    dayOffsetPill: {
+      backgroundColor: COLORS.amberSoft,
+      borderWidth: 1,
+      borderColor: COLORS.amberBorder,
+      borderRadius: 6,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+    },
+    dayOffsetText: {
+      fontSize: 9.5,
+      fontWeight: '900',
+      color: COLORS.amberText,
     },
     iata: {
       fontSize: 23,
@@ -187,6 +242,12 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 12,
       color: COLORS.inkMuted,
       marginTop: 1,
+    },
+    timeTzText: {
+      fontSize: 10.5,
+      fontWeight: '700',
+      color: COLORS.sky,
+      marginTop: 2,
     },
     midCol: {
       flex: 1,

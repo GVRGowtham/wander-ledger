@@ -37,7 +37,7 @@ type MainTab = 'trips' | 'map' | 'shared' | 'studio' | 'passport';
 type TripInnerTab = 'memories' | 'bookings' | 'plan' | 'spend';
 type OverlayRoute =
   | { name: 'none' }
-  | { name: 'trip'; tripId: string; initialTab?: TripInnerTab }
+  | { name: 'trip'; tripId: string; initialTab?: TripInnerTab; autoOpenModal?: 'add_memory' }
   | { name: 'ig_studio'; tripId: string; returnTo?: 'trip' | 'studio' }
   | { name: 'wrapped' }
   | { name: 'new_trip' }
@@ -49,6 +49,8 @@ const MainShell: React.FC = () => {
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [activeTab, setActiveTab] = useState<MainTab>('trips');
+  const [passportSection, setPassportSection] = useState<'passport' | 'settings'>('passport');
+  const [passportSectionNonce, setPassportSectionNonce] = useState(0);
   const [overlay, setOverlay] = useState<OverlayRoute>({ name: 'none' });
   const [widgetQuickAdd, setWidgetQuickAdd] = useState<{
     open: boolean;
@@ -343,6 +345,7 @@ const MainShell: React.FC = () => {
           tripId={overlay.tripId}
           backLabel={backLabel}
           initialTab={overlay.initialTab}
+          autoOpenModal={overlay.autoOpenModal}
           onBack={() => setOverlay({ name: 'none' })}
           onOpenScanner={() => openScanner(overlay.tripId)}
           onOpenIgStudio={openIgStudio}
@@ -352,7 +355,13 @@ const MainShell: React.FC = () => {
 
     switch (activeTab) {
       case 'map':
-        return <WorldMapScreen onOpenTrip={openTrip} />;
+        return (
+          <WorldMapScreen
+            onOpenTrip={openTrip}
+            onNewTrip={openNewTrip}
+            onOpenScanner={() => openScanner()}
+          />
+        );
       case 'shared':
         return FEATURE_FLAGS.CLOUD_COLLAB_ENABLED ? (
           <SharedTripsScreen onOpenTrip={openTrip} />
@@ -374,15 +383,40 @@ const MainShell: React.FC = () => {
           />
         );
       case 'passport':
-        return <PassportScreen onOpenWelcome={openWelcome} />;
+        return (
+          <PassportScreen
+            onOpenWelcome={openWelcome}
+            initialSection={passportSection}
+            sectionNonce={passportSectionNonce}
+          />
+        );
       case 'trips':
       default:
         return (
           <TripsHubScreen
             onOpenTrip={openTrip}
             onNewTrip={openNewTrip}
-            onOpenScanner={() => openScanner()}
-            onOpenPassport={() => setActiveTab('passport')}
+            onOpenScanner={(tripId?: string) => openScanner(tripId)}
+            onOpenTripAddMemory={(tripId: string) =>
+              setOverlay({
+                name: 'trip',
+                tripId,
+                initialTab: 'memories',
+                autoOpenModal: 'add_memory',
+              })
+            }
+            onOpenPassport={() => {
+              setPassportSection('passport');
+              setPassportSectionNonce((n) => n + 1);
+              setOverlay({ name: 'none' });
+              setActiveTab('passport');
+            }}
+            onOpenSettings={() => {
+              setPassportSection('settings');
+              setPassportSectionNonce((n) => n + 1);
+              setOverlay({ name: 'none' });
+              setActiveTab('passport');
+            }}
           />
         );
     }
@@ -477,6 +511,8 @@ const MainShell: React.FC = () => {
             active={isTabHighlighted('passport')}
             styles={styles}
             onPress={() => {
+              setPassportSection('passport');
+              setPassportSectionNonce((n) => n + 1);
               setOverlay({ name: 'none' });
               setActiveTab('passport');
             }}

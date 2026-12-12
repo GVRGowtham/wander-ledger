@@ -10,15 +10,19 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as FileSystem from 'expo-file-system/legacy';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
 import { AddVaultDocModal } from '../components/modals/AddVaultDocModal';
+import { HomeCurrencyPickerModal } from '../components/modals/HomeCurrencyPickerModal';
 import { VaultDocumentViewerModal } from '../components/modals/VaultDocumentViewerModal';
 import { APP_BUILD, APP_VERSION } from '../config/appVersion';
 import { useApp } from '../context/AppContext';
 import { ThemePreference, useTheme, useThemedStyles } from '../context/ThemeContext';
+import { generateId } from '../db/database';
+import { CURRENCY_BY_CODE } from '../services/currencyDirectory';
 import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers';
 import { formatDistanceValue, milesToKm } from '../services/distanceUtils';
 import {
@@ -40,7 +44,7 @@ import {
   VAULT_CATEGORY_META,
 } from '../services/vaultService';
 import { ThemeColors, ThemeShadows } from '../theme/tokens';
-import { DistanceUnit, VaultDocument } from '../types/models';
+import { DistanceUnit, LoyaltyAccount, VaultDocument } from '../types/models';
 
 const LIGHT_STAMP_STYLES = [
   { border: '#E11D48', bg: '#FFF1F2', text: '#BE123C', tilt: '-5deg' },
@@ -62,13 +66,38 @@ const APPEARANCE_OPTIONS: ReadonlyArray<{ id: ThemePreference; icon: string; lab
   { id: 'dark', icon: '🌙', label: 'Dark' },
 ];
 
-const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD'];
+const QUICK_CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'SGD'];
+
+const LOYALTY_CATEGORIES: ReadonlyArray<{
+  id: LoyaltyAccount['category'];
+  emoji: string;
+  label: string;
+  defaultUnit: 'mi' | 'pts';
+}> = [
+  { id: 'airline', emoji: '✈️', label: 'Airline', defaultUnit: 'mi' },
+  { id: 'hotel', emoji: '🏨', label: 'Hotel', defaultUnit: 'pts' },
+  { id: 'rail', emoji: '🚆', label: 'Rail', defaultUnit: 'pts' },
+  { id: 'card', emoji: '💳', label: 'Card', defaultUnit: 'pts' },
+];
+
+function getLoyaltyCategoryEmoji(cat: LoyaltyAccount['category']): string {
+  if (cat === 'airline') return '✈️';
+  if (cat === 'hotel') return '🏨';
+  if (cat === 'rail') return '🚆';
+  return '💳';
+}
 
 interface Props {
   onOpenWelcome: () => void;
+  initialSection?: 'passport' | 'settings';
+  sectionNonce?: number;
 }
 
-export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
+export const PassportScreen: React.FC<Props> = ({
+  onOpenWelcome,
+  initialSection = 'passport',
+  sectionNonce = 0,
+}) => {
   const {
     profile,
     driveBusyMode,
@@ -95,6 +124,8 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
     allExpenses,
     allMemories,
     loyaltyAccounts,
+    saveLoyaltyAccount,
+    removeLoyaltyAccount,
     fxRates,
     fxSnapshots,
     fxSource,
@@ -118,6 +149,8 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
   const styles = useThemedStyles(createStyles);
   const stampStyles = isDark ? DARK_STAMP_STYLES : LIGHT_STAMP_STYLES;
 
+  const [activeSection, setActiveSection] = useState<'passport' | 'settings'>(initialSection);
+  const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
   const [renameModal, setRenameModal] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [togglingReminders, setTogglingReminders] = useState(false);
@@ -126,7 +159,100 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
   const [editingVaultDoc, setEditingVaultDoc] = useState<VaultDocument | null>(null);
   const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
 
+  // Manual Loyalty Program CRUD modal state
+  const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false);
+  const [editingLoyalty, setEditingLoyalty] = useState<LoyaltyAccount | null>(null);
+  const [loyName, setLoyName] = useState('');
+  const [loyCat, setLoyCat] = useState<LoyaltyAccount['category']>('airline');
+  const [loyNumber, setLoyNumber] = useState('');
+  const [loyTier, setLoyTier] = useState('');
+  const [loyBalance, setLoyBalance] = useState('');
+  const [loyUnit, setLoyUnit] = useState<'mi' | 'pts'>('mi');
+  const [copiedLoyaltyId, setCopiedLoyaltyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection, sectionNonce]);
+
   const personalVaultDocs = getPersonalVaultDocs();
+
+  const openAddLoyaltyModal = () => {
+    setEditingLoyalty(null);
+    setLoyName('');
+    setLoyCat('airline');
+    setLoyNumber('');
+    setLoyTier('');
+    setLoyBalance('');
+    setLoyUnit('mi');
+    setLoyaltyModalOpen(true);
+  };
+
+  const openEditLoyaltyModal = (acc: LoyaltyAccount) => {
+    setEditingLoyalty(acc);
+    setLoyName(acc.programName);
+    setLoyCat(acc.category);
+    setLoyNumber(acc.memberNumber || '');
+    setLoyTier(acc.tier || '');
+    setLoyBalance(acc.balance > 0 ? String(acc.balance) : '');
+    setLoyUnit(acc.unitLabel);
+    setLoyaltyModalOpen(true);
+  };
+
+  const handleSaveLoyalty = () => {
+    const cleanName = loyName.trim();
+    if (!cleanName) {
+      Alert.alert('Program Name Required', 'Enter a loyalty program name (e.g. Marriott Bonvoy, KrisFlyer, Eurostar Club).');
+      return;
+    }
+    const cleanBal = parseInt(loyBalance.replace(/[^0-9]/g, ''), 10);
+    const payload: LoyaltyAccount = {
+      id: editingLoyalty ? editingLoyalty.id : generateId('loy'),
+      programName: cleanName,
+      category: loyCat,
+      memberNumber: loyNumber.trim() || undefined,
+      tier: loyTier.trim() || undefined,
+      balance: Number.isFinite(cleanBal) && cleanBal >= 0 ? cleanBal : 0,
+      unitLabel: loyUnit,
+      updatedAt: new Date().toISOString(),
+    };
+    saveLoyaltyAccount(payload);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setLoyaltyModalOpen(false);
+    setEditingLoyalty(null);
+  };
+
+  const handleDeleteLoyalty = (acc: LoyaltyAccount) => {
+    Alert.alert(
+      `Remove "${acc.programName}"?`,
+      'Deletes this loyalty program from your Passport.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => {
+            removeLoyaltyAccount(acc.id);
+            setLoyaltyModalOpen(false);
+            setEditingLoyalty(null);
+          },
+        },
+      ]
+    );
+  };
+
+  const handleCopyMemberNumber = async (acc: LoyaltyAccount) => {
+    if (!acc.memberNumber) return;
+    try {
+      await Clipboard.setStringAsync(acc.memberNumber);
+      Haptics.selectionAsync().catch(() => {});
+      setCopiedLoyaltyId(acc.id);
+      setTimeout(() => {
+        setCopiedLoyaltyId((curr) => (curr === acc.id ? null : curr));
+      }, 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const handleOpenPersonalDoc = async (doc: VaultDocument) => {
     const auth = await authenticateForVaultDocument(doc);
@@ -582,219 +708,321 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
         </LinearGradient>
       </TouchableOpacity>
 
-      {/* Cumulative Lifetime Strip */}
-      <View style={styles.statsRow}>
-        <View style={styles.statBox}>
-          <Text style={[styles.statVal, { color: colors.coral }]} numberOfLines={1} adjustsFontSizeToFit>
-            {countryStamps.length}
+      {/* 2-Tab Segmented Switch: Passport & Vault vs Settings & Backup */}
+      <View style={styles.sectionTabsWrap}>
+        <TouchableOpacity
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setActiveSection('passport');
+          }}
+          style={[
+            styles.sectionTabPill,
+            activeSection === 'passport' && styles.sectionTabPillActive,
+          ]}
+          activeOpacity={0.85}
+        >
+          <Text
+            style={[
+              styles.sectionTabText,
+              activeSection === 'passport' && styles.sectionTabTextActive,
+            ]}
+            numberOfLines={1}
+          >
+            🛂 Passport &amp; Vault
           </Text>
-          <Text style={styles.statLbl} numberOfLines={1}>Countries</Text>
-        </View>
-        <View style={styles.statBox}>
-          <Text style={[styles.statVal, { color: colors.sky }]} numberOfLines={1} adjustsFontSizeToFit>
-            {totalDistanceDisplay.toLocaleString()}
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setActiveSection('settings');
+          }}
+          style={[
+            styles.sectionTabPill,
+            activeSection === 'settings' && styles.sectionTabPillActive,
+          ]}
+          activeOpacity={0.85}
+        >
+          <Text
+            style={[
+              styles.sectionTabText,
+              activeSection === 'settings' && styles.sectionTabTextActive,
+            ]}
+            numberOfLines={1}
+          >
+            ⚙️ Settings &amp; Backup
           </Text>
-          <Text style={styles.statLbl} numberOfLines={1}>
-            {distanceUnit === 'mi' ? 'Miles Traveled' : 'Km Traveled'}
-          </Text>
-        </View>
-        <View style={styles.statBox}>
-          <Text style={[styles.statVal, { color: colors.amberText }]} numberOfLines={1} adjustsFontSizeToFit>
-            {(totalPoints / 1000).toFixed(1)}k
-          </Text>
-          <Text style={styles.statLbl} numberOfLines={1}>Vault Pts</Text>
-        </View>
+        </TouchableOpacity>
       </View>
 
-      {/* Ink-Stamped Passport Pages */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.cardTitle}>🛂 Passport Ink Stamps</Text>
-          <Text style={styles.cardMeta}>{countryStamps.length} collected</Text>
-        </View>
-
-        {countryStamps.length === 0 ? (
-          <Text style={styles.prefSub}>
-            No ink stamps yet — log a flight, train/road leg, or Trip Stop to stamp your visited countries!
-          </Text>
-        ) : (
-          <View style={styles.stampsGrid}>
-            {countryStamps.map((s, idx) => {
-              const st = stampStyles[idx % stampStyles.length];
-              return (
-                <View
-                  key={s.code}
-                  style={[
-                    styles.stamp,
-                    {
-                      borderColor: st.border,
-                      backgroundColor: st.bg,
-                      transform: [{ rotate: st.tilt }],
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[styles.stampCountry, { color: st.text }]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.78}
-                  >
-                    {s.flag} {s.country.toUpperCase()}
-                  </Text>
-                  <Text
-                    style={[styles.stampDate, { color: st.text }]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.82}
-                  >
-                    {(() => {
-                      const monthYear = formatPassportStampMonthYear(s.lastVisitedDate || s.date);
-                      const cityLabel =
-                        s.cities.length > 0
-                          ? `${s.cities.length} ${s.cities.length === 1 ? 'city' : 'cities'}`
-                          : '';
-                      return cityLabel && monthYear
-                        ? `${cityLabel} • ${monthYear}`
-                        : cityLabel || monthYear;
-                    })()}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-        )}
-
-        {transitHubs.length > 0 && (
-          <View style={styles.transitBox}>
-            <Text style={styles.transitTitle}>✈️ Airport Transit Hubs (Not Counted)</Text>
-            <View style={styles.transitChipsRow}>
-              {transitHubs.map((hub) => (
-                <View key={hub.iata} style={styles.transitChip}>
-                  <Text style={styles.transitChipText}>
-                    {hub.flag} {hub.city} ({hub.iata})
-                  </Text>
-                </View>
-              ))}
+      {activeSection === 'passport' && (
+        <>
+          {/* Cumulative Lifetime Strip */}
+          <View style={styles.statsRow}>
+            <View style={styles.statBox}>
+              <Text style={[styles.statVal, { color: colors.coral }]} numberOfLines={1} adjustsFontSizeToFit>
+                {countryStamps.length}
+              </Text>
+              <Text style={styles.statLbl} numberOfLines={1}>Countries</Text>
             </View>
-            <Text style={styles.transitHint}>
-              Airside layovers under 24h stay separate from visited countries — add a Trip Stop if you explored the city!
-            </Text>
-          </View>
-        )}
-      </View>
-
-      {/* Personal Travel Wallet (Evergreen Offline Docs: Passport, Insurance, License) */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.cardTitle}>🪪 Personal Travel Wallet</Text>
-            <Text style={styles.walletSub}>
-              Offline Passport, Insurance &amp; ID — biometric lock supported
-            </Text>
-          </View>
-          <TouchableOpacity
-            onPress={() => {
-              setEditingVaultDoc(null);
-              setVaultModalOpen(true);
-            }}
-            style={styles.walletAddBtn}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.walletAddBtnText}>+ Add Doc</Text>
-          </TouchableOpacity>
-        </View>
-
-        {personalVaultDocs.length === 0 ? (
-          <TouchableOpacity
-            onPress={() => {
-              setEditingVaultDoc(null);
-              setVaultModalOpen(true);
-            }}
-            style={styles.walletEmptyBox}
-            activeOpacity={0.85}
-          >
-            <Text style={{ fontSize: 24 }}>🪪🏥🚗</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.walletEmptyTitle}>Keep evergreen papers on hand</Text>
-              <Text style={styles.walletEmptySub}>
-                Store a copy of your Passport, Global Travel Insurance, or Driver&apos;s License offline with optional fingerprint / PIN lock.
+            <View style={styles.statBox}>
+              <Text style={[styles.statVal, { color: colors.sky }]} numberOfLines={1} adjustsFontSizeToFit>
+                {totalDistanceDisplay.toLocaleString()}
+              </Text>
+              <Text style={styles.statLbl} numberOfLines={1}>
+                {distanceUnit === 'mi' ? 'Miles Traveled' : 'Km Traveled'}
               </Text>
             </View>
-          </TouchableOpacity>
-        ) : (
-          <View style={{ gap: 8 }}>
-            {personalVaultDocs.map((doc) => {
-              const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
-              const pageCount = doc.pageUris?.length ?? 0;
-              return (
-                <TouchableOpacity
-                  key={doc.id}
-                  onPress={() => handleOpenPersonalDoc(doc)}
-                  style={styles.walletDocRow}
-                  activeOpacity={0.84}
-                >
-                  <View
-                    style={[
-                      styles.walletDocIcon,
-                      { backgroundColor: `${meta.color}18`, borderColor: `${meta.color}40` },
-                    ]}
-                  >
-                    <Text style={{ fontSize: 19 }}>{meta.emoji}</Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                      <Text style={styles.walletDocTitle} numberOfLines={1}>
-                        {doc.title}
+            <View style={styles.statBox}>
+              <Text style={[styles.statVal, { color: colors.amberText }]} numberOfLines={1} adjustsFontSizeToFit>
+                {(totalPoints / 1000).toFixed(1)}k
+              </Text>
+              <Text style={styles.statLbl} numberOfLines={1}>Loyalty Pts</Text>
+            </View>
+          </View>
+
+          {/* Ink-Stamped Passport Pages */}
+          <View style={styles.card}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.cardTitle}>🛂 Passport Ink Stamps</Text>
+              <Text style={styles.cardMeta}>{countryStamps.length} collected</Text>
+            </View>
+
+            {countryStamps.length === 0 ? (
+              <Text style={styles.prefSub}>
+                No ink stamps yet — log a flight, train/road leg, or Trip Stop to stamp your visited countries!
+              </Text>
+            ) : (
+              <View style={styles.stampsGrid}>
+                {countryStamps.map((s, idx) => {
+                  const st = stampStyles[idx % stampStyles.length];
+                  return (
+                    <View
+                      key={s.code}
+                      style={[
+                        styles.stamp,
+                        {
+                          borderColor: st.border,
+                          backgroundColor: st.bg,
+                          transform: [{ rotate: st.tilt }],
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.stampCountry, { color: st.text }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.78}
+                      >
+                        {s.flag} {s.country.toUpperCase()}
                       </Text>
-                      {doc.isProtected && <Text style={{ fontSize: 12 }}>🔒</Text>}
+                      <Text
+                        style={[styles.stampDate, { color: st.text }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                      >
+                        {(() => {
+                          const monthYear = formatPassportStampMonthYear(s.lastVisitedDate || s.date);
+                          const cityLabel =
+                            s.cities.length > 0
+                              ? `${s.cities.length} ${s.cities.length === 1 ? 'city' : 'cities'}`
+                              : '';
+                          return cityLabel && monthYear
+                            ? `${cityLabel} • ${monthYear}`
+                            : cityLabel || monthYear;
+                        })()}
+                      </Text>
                     </View>
-                    <Text style={styles.walletDocMeta} numberOfLines={1}>
-                      {[
-                        meta.label,
-                        doc.referenceCode ? `#${doc.referenceCode}` : null,
-                        doc.expiryDate ? `Exp ${doc.expiryDate}` : null,
-                        pageCount > 0 ? `${pageCount}p` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </Text>
-                  </View>
-                  <Text style={styles.walletDocArrow}>→</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        )}
-      </View>
-
-      {/* Loyalty Miles & Points Vault */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>🏆 Loyalty Miles & Points Vault</Text>
-        {loyaltyAccounts.length === 0 ? (
-          <Text style={styles.prefSub}>
-            Miles and loyalty balances appear here automatically whenever you scan or log flights.
-          </Text>
-        ) : (
-          loyaltyAccounts.map((acc) => (
-            <View key={acc.id} style={styles.loyaltyRow}>
-              <View style={{ flex: 1, marginRight: 10 }}>
-                <Text style={styles.loyaltyName} numberOfLines={1}>
-                  {acc.category === 'airline' ? '✈️ ' : acc.category === 'hotel' ? '🏨 ' : '💳 '}
-                  {acc.programName}
-                </Text>
-                {acc.memberNumber && (
-                  <Text style={styles.loyaltyNum}>Member #{acc.memberNumber}</Text>
-                )}
+                  );
+                })}
               </View>
-              <Text style={styles.loyaltyBal}>
-                {acc.balance.toLocaleString()} {acc.unitLabel}
-              </Text>
-            </View>
-          ))
-        )}
-      </View>
+            )}
 
-      {/* Personal Google Drive Backup & Restore Card (WhatsApp-style private appDataFolder) */}
+            {transitHubs.length > 0 && (
+              <View style={styles.transitBox}>
+                <Text style={styles.transitTitle}>✈️ Airport Transit Hubs (Not Counted)</Text>
+                <View style={styles.transitChipsRow}>
+                  {transitHubs.map((hub) => (
+                    <View key={hub.iata} style={styles.transitChip}>
+                      <Text style={styles.transitChipText}>
+                        {hub.flag} {hub.city} ({hub.iata})
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                <Text style={styles.transitHint}>
+                  Airside layovers under 24h stay separate from visited countries — add a Trip Stop if you explored the city!
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {/* Personal Travel Vault (Evergreen Offline Docs: Passport, Insurance, License) */}
+          <View style={styles.card}>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>🔐 Personal Travel Vault</Text>
+                <Text style={styles.walletSub}>
+                  Offline Passport, Insurance &amp; ID — biometric lock supported
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setEditingVaultDoc(null);
+                  setVaultModalOpen(true);
+                }}
+                style={styles.walletAddBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.walletAddBtnText}>+ Add Doc</Text>
+              </TouchableOpacity>
+            </View>
+
+            {personalVaultDocs.length === 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  setEditingVaultDoc(null);
+                  setVaultModalOpen(true);
+                }}
+                style={styles.walletEmptyBox}
+                activeOpacity={0.85}
+              >
+                <Text style={{ fontSize: 24 }}>🪪🏥🚗</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.walletEmptyTitle}>Keep evergreen papers on hand</Text>
+                  <Text style={styles.walletEmptySub}>
+                    Store a copy of your Passport, Global Travel Insurance, or Driver&apos;s License offline with optional fingerprint / PIN lock.
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <View style={{ gap: 8 }}>
+                {personalVaultDocs.map((doc) => {
+                  const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+                  const pageCount = doc.pageUris?.length ?? 0;
+                  return (
+                    <TouchableOpacity
+                      key={doc.id}
+                      onPress={() => handleOpenPersonalDoc(doc)}
+                      style={styles.walletDocRow}
+                      activeOpacity={0.84}
+                    >
+                      <View
+                        style={[
+                          styles.walletDocIcon,
+                          { backgroundColor: `${meta.color}18`, borderColor: `${meta.color}40` },
+                        ]}
+                      >
+                        <Text style={{ fontSize: 19 }}>{meta.emoji}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <Text style={styles.walletDocTitle} numberOfLines={1}>
+                            {doc.title}
+                          </Text>
+                          {doc.isProtected && <Text style={{ fontSize: 12 }}>🔒</Text>}
+                        </View>
+                        <Text style={styles.walletDocMeta} numberOfLines={1}>
+                          {[
+                            meta.label,
+                            doc.referenceCode ? `#${doc.referenceCode}` : null,
+                            doc.expiryDate ? `Exp ${doc.expiryDate}` : null,
+                            pageCount > 0 ? `${pageCount}p` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                      </View>
+                      <Text style={styles.walletDocArrow}>→</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+
+          {/* Loyalty Programs (Airlines, Hotels, Rail & Cards — manual CRUD + 1-tap Copy #) */}
+          <View style={styles.card}>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>🏆 Loyalty Programs</Text>
+                <Text style={styles.walletSub}>
+                  Airlines, hotels, rail &amp; cards — tap any row to edit or copy your Member #
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={openAddLoyaltyModal}
+                style={styles.walletAddBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.walletAddBtnText}>+ Add</Text>
+              </TouchableOpacity>
+            </View>
+            {loyaltyAccounts.length === 0 ? (
+              <TouchableOpacity
+                onPress={openAddLoyaltyModal}
+                style={styles.walletEmptyBox}
+                activeOpacity={0.85}
+              >
+                <Text style={{ fontSize: 22 }}>✈️🏨🚆</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.walletEmptyTitle}>Keep frequent-flyer &amp; hotel IDs handy</Text>
+                  <Text style={styles.walletEmptySub}>
+                    Miles appear automatically from logged flights, or tap + Add for hotel chains, rail passes, and credit cards.
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              loyaltyAccounts.map((acc) => (
+                <TouchableOpacity
+                  key={acc.id}
+                  onPress={() => openEditLoyaltyModal(acc)}
+                  style={styles.loyaltyRow}
+                  activeOpacity={0.8}
+                >
+                  <View style={{ flex: 1, marginRight: 10 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <Text style={styles.loyaltyName} numberOfLines={1}>
+                        {getLoyaltyCategoryEmoji(acc.category)} {acc.programName}
+                      </Text>
+                      {acc.tier ? (
+                        <View style={styles.loyaltyTierPill}>
+                          <Text style={styles.loyaltyTierText}>{acc.tier}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    {acc.memberNumber ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 }}>
+                        <Text style={styles.loyaltyNum}>#{acc.memberNumber}</Text>
+                        <TouchableOpacity
+                          onPress={() => handleCopyMemberNumber(acc)}
+                          style={styles.copyMiniBtn}
+                          activeOpacity={0.8}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        >
+                          <Text style={styles.copyMiniText}>
+                            {copiedLoyaltyId === acc.id ? '✓ Copied' : '📋 Copy #'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                  </View>
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text style={styles.loyaltyBal}>
+                      {acc.balance.toLocaleString()} {acc.unitLabel}
+                    </Text>
+                    <Text style={styles.loyaltyEditHint}>Edit ✎</Text>
+                  </View>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+        </>
+      )}
+
+      {activeSection === 'settings' && (
+        <>
+          {/* Personal Google Drive Backup & Restore Card (WhatsApp-style private appDataFolder) */}
       <View style={styles.card}>
         <View style={styles.rowBetween}>
           <Text style={styles.cardTitle}>☁️ Google Drive Backup</Text>
@@ -1029,9 +1257,20 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
           })}
         </View>
 
-        <Text style={styles.prefSub}>Home Currency (FX rates: {fxSource === 'live' ? 'Live ECB ✓' : 'Cached Offline'})</Text>
+        <View style={styles.rowBetween}>
+          <Text style={styles.prefSub}>
+            Home Currency ({CURRENCY_BY_CODE[profile?.homeCurrency || 'USD']?.flag ?? '🌐'}{' '}
+            {profile?.homeCurrency || 'USD'} · FX: {fxSource === 'live' ? 'Live ECB ✓' : 'Offline'})
+          </Text>
+          <TouchableOpacity onPress={() => setCurrencyPickerOpen(true)} activeOpacity={0.8}>
+            <Text style={styles.allCurrLink}>All 44 ▾</Text>
+          </TouchableOpacity>
+        </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 2 }}>
-          {CURRENCIES.map((c) => {
+          {(QUICK_CURRENCIES.includes(profile?.homeCurrency || 'USD')
+            ? QUICK_CURRENCIES
+            : [profile?.homeCurrency || 'USD', ...QUICK_CURRENCIES]
+          ).map((c) => {
             const active = profile?.homeCurrency === c;
             return (
               <TouchableOpacity
@@ -1043,6 +1282,13 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
               </TouchableOpacity>
             );
           })}
+          <TouchableOpacity
+            onPress={() => setCurrencyPickerOpen(true)}
+            style={styles.currChipMore}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.currTextMore}>+ All 44 ▾</Text>
+          </TouchableOpacity>
         </ScrollView>
 
         <Text style={styles.prefSub}>Distance Unit 📏 (applies to trips, map, transport & IG Studio)</Text>
@@ -1257,6 +1503,8 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
           Wanderer&apos;s Ledger · v{APP_VERSION} (Build {APP_BUILD})
         </Text>
       </View>
+        </>
+      )}
 
       {/* Personalize Passport Name Modal */}
       <BottomSheetModal
@@ -1282,7 +1530,130 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
         />
       </BottomSheetModal>
 
-      {/* Add / Edit Personal Travel Wallet Doc Modal */}
+      {/* Add / Edit Loyalty Program Modal */}
+      <BottomSheetModal
+        visible={loyaltyModalOpen}
+        title={editingLoyalty ? '✏️ Edit Loyalty Program' : '🏆 Add Loyalty Program'}
+        onClose={() => {
+          setLoyaltyModalOpen(false);
+          setEditingLoyalty(null);
+        }}
+        footer={
+          <View style={{ gap: 8 }}>
+            <TouchableOpacity onPress={handleSaveLoyalty} style={styles.saveNameBtn} activeOpacity={0.9}>
+              <Text style={styles.saveNameBtnText}>
+                {editingLoyalty ? 'Save Program Changes ✓' : 'Save Loyalty Program ✨'}
+              </Text>
+            </TouchableOpacity>
+            {editingLoyalty && (
+              <TouchableOpacity
+                onPress={() => handleDeleteLoyalty(editingLoyalty)}
+                style={styles.loyDeleteBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.loyDeleteText}>🗑️ Remove Program</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        }
+      >
+        <Text style={styles.loyLabel}>Category</Text>
+        <View style={styles.loyCatRow}>
+          {LOYALTY_CATEGORIES.map((cat) => {
+            const active = loyCat === cat.id;
+            return (
+              <TouchableOpacity
+                key={cat.id}
+                onPress={() => {
+                  setLoyCat(cat.id);
+                  if (!editingLoyalty) setLoyUnit(cat.defaultUnit);
+                }}
+                style={[styles.currChip, active && styles.currChipActive]}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.currText, active && { color: '#FFFFFF' }]}>
+                  {cat.emoji} {cat.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <Text style={styles.loyLabel}>Program Name *</Text>
+        <TextInput
+          value={loyName}
+          onChangeText={setLoyName}
+          placeholder="e.g. KrisFlyer, Marriott Bonvoy, Eurostar Club"
+          placeholderTextColor={colors.inkSoft}
+          style={styles.nameInput}
+        />
+
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1.2 }}>
+            <Text style={styles.loyLabel}>Member Number (Optional)</Text>
+            <TextInput
+              value={loyNumber}
+              onChangeText={setLoyNumber}
+              placeholder="e.g. 8821 4490 12"
+              placeholderTextColor={colors.inkSoft}
+              autoCapitalize="characters"
+              style={styles.nameInput}
+            />
+          </View>
+          <View style={{ flex: 0.8 }}>
+            <Text style={styles.loyLabel}>Tier / Status</Text>
+            <TextInput
+              value={loyTier}
+              onChangeText={setLoyTier}
+              placeholder="e.g. Gold"
+              placeholderTextColor={colors.inkSoft}
+              style={styles.nameInput}
+            />
+          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-end' }}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.loyLabel}>Points / Miles Balance</Text>
+            <TextInput
+              value={loyBalance}
+              onChangeText={(v) => setLoyBalance(v.replace(/[^0-9]/g, ''))}
+              placeholder="e.g. 24500"
+              placeholderTextColor={colors.inkSoft}
+              keyboardType="number-pad"
+              style={styles.nameInput}
+            />
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={styles.loyLabel}>Unit</Text>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(['mi', 'pts'] as const).map((u) => {
+                const active = loyUnit === u;
+                return (
+                  <TouchableOpacity
+                    key={u}
+                    onPress={() => setLoyUnit(u)}
+                    style={[styles.currChip, active && styles.currChipActive]}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.currText, active && { color: '#FFFFFF' }]}>{u}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        </View>
+      </BottomSheetModal>
+
+      {/* Searchable 44-Currency Home Currency Picker */}
+      <HomeCurrencyPickerModal
+        visible={currencyPickerOpen}
+        selectedCurrency={profile?.homeCurrency || 'USD'}
+        onSelect={(code) => updateProfileSettings({ homeCurrency: code })}
+        onClose={() => setCurrencyPickerOpen(false)}
+      />
+
+      {/* Add / Edit Personal Travel Vault Doc Modal */}
       <AddVaultDocModal
         visible={vaultModalOpen}
         editingDoc={editingVaultDoc}
@@ -1293,7 +1664,7 @@ export const PassportScreen: React.FC<Props> = ({ onOpenWelcome }) => {
         onSave={handleSavePersonalDoc}
       />
 
-      {/* Full-Screen Offline Personal Wallet Viewer */}
+      {/* Full-Screen Offline Personal Vault Viewer */}
       <VaultDocumentViewerModal
         doc={viewingVaultDoc}
         onClose={() => setViewingVaultDoc(null)}
@@ -1772,5 +2143,108 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontSize: 15,
       fontWeight: '800',
       color: COLORS.indigo,
+    },
+    sectionTabsWrap: {
+      flexDirection: 'row',
+      backgroundColor: COLORS.card,
+      borderRadius: 15,
+      padding: 4,
+      gap: 4,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    sectionTabPill: {
+      flex: 1,
+      paddingVertical: 10,
+      paddingHorizontal: 8,
+      borderRadius: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sectionTabPillActive: {
+      backgroundColor: COLORS.coral,
+    },
+    sectionTabText: {
+      fontSize: 12.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    sectionTabTextActive: {
+      color: '#FFFFFF',
+    },
+    allCurrLink: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
+    currChipMore: {
+      paddingHorizontal: 13,
+      paddingVertical: 7,
+      borderRadius: 99,
+      backgroundColor: COLORS.coralSoft,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+    },
+    currTextMore: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+    },
+    loyaltyTierPill: {
+      backgroundColor: COLORS.amberSoft,
+      borderWidth: 1,
+      borderColor: COLORS.amberBorder,
+      borderRadius: 99,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+    },
+    loyaltyTierText: {
+      fontSize: 10,
+      fontWeight: '800',
+      color: COLORS.amberText,
+    },
+    copyMiniBtn: {
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 99,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+    },
+    copyMiniText: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.indigo,
+    },
+    loyaltyEditHint: {
+      fontSize: 10.5,
+      fontWeight: '700',
+      color: COLORS.inkSoft,
+      marginTop: 2,
+    },
+    loyLabel: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+      marginTop: 4,
+    },
+    loyCatRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 7,
+    },
+    loyDeleteBtn: {
+      backgroundColor: isDark ? 'rgba(225,29,72,0.14)' : '#FFF1F2',
+      borderWidth: 1,
+      borderColor: isDark ? '#9F1239' : '#FECDD3',
+      borderRadius: 14,
+      paddingVertical: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    loyDeleteText: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: COLORS.rose,
     },
   });

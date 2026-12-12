@@ -14,6 +14,8 @@ import {
   estimateFlightDurationMinutes,
   formatDuration,
 } from '../../db/airportsData';
+import { formatFlightDistance } from '../../services/distanceUtils';
+import { estimateUtcOffsetLabelFromLng } from '../../services/flightTimingUtils';
 import {
   parseFlightNumberInput,
   resolveAirportOrCity,
@@ -21,6 +23,7 @@ import {
 } from '../../services/manualFlightBuilder';
 import { formatTimeHmInput } from '../../services/timeInputUtils';
 import { ThemeColors } from '../../theme/tokens';
+import { DistanceUnit } from '../../types/models';
 import { DatePickerField } from './DatePickerField';
 import { CurrencySuggestionsBar } from './CurrencyField';
 
@@ -32,6 +35,7 @@ export interface ManualFlightDraft {
   flightDate: string;
   departureTimeHm: string;
   arrivalTimeHm: string;
+  arrivalDayOffset?: number;
   cabinClass: string;
   seat: string;
   pnr: string;
@@ -61,6 +65,7 @@ export function createEmptyFlightDraft(
     flightDate: defaultDate,
     departureTimeHm: '',
     arrivalTimeHm: '',
+    arrivalDayOffset: 0,
     cabinClass: '',
     seat: '',
     pnr: '',
@@ -93,6 +98,7 @@ interface Props {
   draft: ManualFlightDraft;
   onChange: (next: ManualFlightDraft) => void;
   onDestinationAirportPicked?: (ap: AirportInfo) => void;
+  distanceUnit?: DistanceUnit;
   tripCurrencies?: string[];
   homeCurrency?: string;
 }
@@ -101,6 +107,7 @@ export const ManualFlightFields: React.FC<Props> = ({
   draft,
   onChange,
   onDestinationAirportPicked,
+  distanceUnit = 'km',
   tripCurrencies = [],
   homeCurrency,
 }) => {
@@ -139,10 +146,13 @@ export const ManualFlightFields: React.FC<Props> = ({
       d.airport.lng
     );
     const dur = estimateFlightDurationMinutes(miles);
+    const oTz = estimateUtcOffsetLabelFromLng(o.airport.lng);
+    const dTz = estimateUtcOffsetLabelFromLng(d.airport.lng);
     return {
       label: `${o.airport.iata} → ${d.airport.iata}`,
       miles,
       durationText: formatDuration(dur),
+      tzHint: oTz && dTz && oTz !== dTz ? `${oTz} → ${dTz}` : undefined,
     };
   }, [draft.originInput, draft.destInput]);
 
@@ -284,7 +294,8 @@ export const ManualFlightFields: React.FC<Props> = ({
       {routePreview && (
         <View style={styles.routeBadge}>
           <Text style={styles.routeBadgeText}>
-            🗺️ {routePreview.label} • {routePreview.miles.toLocaleString()} mi • ~{routePreview.durationText} est.
+            🗺️ {routePreview.label} • {formatFlightDistance(routePreview.miles, distanceUnit)} • ~{routePreview.durationText} est.
+            {routePreview.tzHint ? ` • 🌐 ${routePreview.tzHint}` : ''}
           </Text>
         </View>
       )}
@@ -328,6 +339,32 @@ export const ManualFlightFields: React.FC<Props> = ({
             style={styles.input}
           />
         </View>
+      </View>
+
+      {/* Overnight / Red-Eye Arrival Day Offset */}
+      <View style={styles.cabinRow}>
+        <Text style={[styles.label, { alignSelf: 'center', marginRight: 2 }]}>Arrival:</Text>
+        {(
+          [
+            { offset: 0, label: 'Same day' },
+            { offset: 1, label: '+1d (Overnight)' },
+            { offset: 2, label: '+2d' },
+          ] as const
+        ).map((opt) => {
+          const active = (draft.arrivalDayOffset ?? 0) === opt.offset;
+          return (
+            <TouchableOpacity
+              key={opt.offset}
+              onPress={() => patch({ arrivalDayOffset: opt.offset })}
+              style={[styles.cabinChip, active && styles.cabinChipActive]}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.cabinText, active && styles.cabinTextActive]}>
+                {opt.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       {/* Expandable extra details */}

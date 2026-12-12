@@ -16,6 +16,7 @@ import {
   clearSyncMutation,
   deleteExpense,
   deleteFlight,
+  deleteLoyaltyAccount,
   deleteMemory,
   deletePackingItem,
   deletePackingItemsBatch,
@@ -71,6 +72,7 @@ import {
   updateTrip,
   updateTripCover,
   updateTripSharing,
+  upsertLoyaltyAccount,
 } from '../db/database';
 import { buildDemoTripsBundle } from '../services/demoTripService';
 import {
@@ -220,6 +222,8 @@ interface AppContextValue {
   allExpenses: Expense[];
   allMemories: Memory[];
   loyaltyAccounts: LoyaltyAccount[];
+  saveLoyaltyAccount: (account: LoyaltyAccount) => void;
+  removeLoyaltyAccount: (accountId: string) => void;
   fxRates: FxRatesMap;
   fxSnapshots: FxRateSnapshotsMap;
   fxSource: 'live' | 'fallback';
@@ -1553,6 +1557,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loadLocalSnapshotIntoState();
   }, [loadLocalSnapshotIntoState]);
 
+  // --- LOYALTY PROGRAMS CRUD (v0.15.0) ---
+
+  const saveLoyaltyAccount = useCallback(
+    (account: LoyaltyAccount) => {
+      upsertLoyaltyAccount(account);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
+  const removeLoyaltyAccount = useCallback(
+    (accountId: string) => {
+      deleteLoyaltyAccount(accountId);
+      refreshAll();
+    },
+    [refreshAll]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -1589,6 +1611,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         allExpenses,
         allMemories,
         loyaltyAccounts,
+        saveLoyaltyAccount,
+        removeLoyaltyAccount,
         customPaymentMethods,
         addCustomPaymentMethod,
         removeCustomPaymentMethod,

@@ -21,6 +21,7 @@ import {
   ManualFlightFields,
 } from '../components/forms/ManualFlightFields';
 import {
+  combineTransportDateTime,
   TransportDraft,
   TransportFormFields,
 } from '../components/forms/TransportFormFields';
@@ -38,6 +39,7 @@ import {
 import { generateId } from '../db/database';
 import { convertToKm } from '../services/distanceUtils';
 import { convertCurrency } from '../services/fxService';
+import { gallonsToLiters } from '../services/multimodalService';
 import { resolveDefaultFxDate } from '../services/spendCurrencyUtils';
 import {
   buildManualFlight,
@@ -108,8 +110,8 @@ export const NewTripScreen: React.FC<Props> = ({
   const [coTraveler, setCoTraveler] = useState('');
   const [tripNote, setTripNote] = useState('');
 
-  // Expandable Travel Details (Flight OR Train/Bus/Ferry/Rental/Own Car!)
-  const [showFlightSection, setShowFlightSection] = useState(true);
+  // Expandable Travel Details (collapsed by default for fast 20-second trip creation!)
+  const [showFlightSection, setShowFlightSection] = useState(false);
   const [travelTab, setTravelTab] = useState<'flight' | 'transport'>('flight');
   const [flightDraft, setFlightDraft] = useState<ManualFlightDraft>(() =>
     createEmptyFlightDraft(fmt(0), fmt(5), homeCurrency)
@@ -387,6 +389,7 @@ export const NewTripScreen: React.FC<Props> = ({
         flightDate: flightDraft.flightDate || cleanStart,
         departureTimeHm: flightDraft.departureTimeHm,
         arrivalTimeHm: flightDraft.arrivalTimeHm,
+        arrivalDayOffset: flightDraft.arrivalDayOffset,
         cabinClass: flightDraft.cabinClass,
         seat: flightDraft.seat,
         pnr: flightDraft.pnr,
@@ -441,12 +444,28 @@ export const NewTripScreen: React.FC<Props> = ({
         costNum > 0
           ? convertCurrency(costNum, tCurr, homeCurrency, fxRates)
           : { converted: 0 };
+      const odoStartNum = parseFloat(transportDraft.odometerStart || '');
+      const odoEndNum = parseFloat(transportDraft.odometerEnd || '');
+      const rawFuelNum = parseFloat(transportDraft.fuelLiters || '');
+      const fuelLiters =
+        Number.isFinite(rawFuelNum) && rawFuelNum > 0
+          ? distanceUnit === 'mi'
+            ? gallonsToLiters(rawFuelNum)
+            : rawFuelNum
+          : undefined;
       const distVal = parseFloat(transportDraft.distanceInput);
       const distanceKm =
         !Number.isNaN(distVal) && distVal > 0
           ? convertToKm(distVal, distanceUnit)
           : undefined;
-      const trnStartDate = transportDraft.startDate.trim() || cleanStart;
+      const trnStartBase = transportDraft.startDate.trim().slice(0, 10) || cleanStart;
+      const trnStartDate = combineTransportDateTime(trnStartBase, transportDraft.startTimeHm);
+      const trnEndBase = transportDraft.endDate.trim().slice(0, 10);
+      const trnEndDate = trnEndBase
+        ? combineTransportDateTime(trnEndBase, transportDraft.endTimeHm)
+        : transportDraft.endTimeHm?.trim()
+          ? combineTransportDateTime(trnStartBase, transportDraft.endTimeHm)
+          : undefined;
       addTransport({
         id: generateId('trn'),
         tripId: id,
@@ -459,15 +478,21 @@ export const NewTripScreen: React.FC<Props> = ({
         origin: transportDraft.origin.trim() || 'Start',
         destination: transportDraft.destination.trim() || dest,
         startDate: trnStartDate,
-        endDate: transportDraft.endDate.trim() || undefined,
+        endDate: trnEndDate,
         seatOrVehicle: transportDraft.seatOrVehicle.trim() || undefined,
+        platformOrGate: transportDraft.platformOrGate?.trim() || undefined,
+        boardingPoint: transportDraft.boardingPoint?.trim() || undefined,
+        dropPoint: transportDraft.dropPoint?.trim() || undefined,
+        odometerStart: Number.isFinite(odoStartNum) ? odoStartNum : undefined,
+        odometerEnd: Number.isFinite(odoEndNum) ? odoEndNum : undefined,
+        fuelLiters,
         distanceKm,
         costAmount: costNum > 0 ? costNum : undefined,
         currency: costNum > 0 ? tCurr : undefined,
         homeCost: costNum > 0 ? homeCost : undefined,
         fxDate:
           costNum > 0 && !transportDraft.payLater
-            ? resolveDefaultFxDate(trnStartDate)
+            ? resolveDefaultFxDate(trnStartBase)
             : undefined,
         payLater: costNum > 0 ? Boolean(transportDraft.payLater) : false,
         paymentMethod: costNum > 0 ? transportDraft.paymentMethod?.trim() || undefined : undefined,
@@ -748,8 +773,11 @@ export const NewTripScreen: React.FC<Props> = ({
                     styles.presetText,
                     travelTab === 'transport' && { color: '#FFFFFF' },
                   ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
                 >
-                  🚆 Train / 🚗 Car
+                  🚆 Rail / Bus / Car / Ferry
                 </Text>
               </TouchableOpacity>
             </View>
@@ -759,6 +787,7 @@ export const NewTripScreen: React.FC<Props> = ({
                 draft={flightDraft}
                 onChange={setFlightDraft}
                 onDestinationAirportPicked={handleDestinationAirportPicked}
+                distanceUnit={distanceUnit}
                 homeCurrency={homeCurrency}
               />
             ) : (

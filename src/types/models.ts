@@ -77,6 +77,8 @@ export interface Flight {
   destCity: string;
   departureTime: string; // ISO string or YYYY-MM-DDTHH:mm
   arrivalTime: string;
+  originTz?: string; // Optional local timezone label e.g. IST (+5:30), CET (+1)
+  destTz?: string;
   durationMinutes: number;
   seat?: string;
   cabinClass?: string;
@@ -229,6 +231,8 @@ export interface Expense {
   payLater?: boolean; // true = unpaid future booking (uses live rate until expenseDate)
   paymentMethod?: string;
   pointsEarned?: number;
+  splitWays?: number; // Optional solo split divisor (e.g. 2, 3, 4); localAmount stores YOUR share
+  billTotalLocal?: number; // Original full bill amount in localCurrency when splitWays > 1
   receiptUri?: string; // Private by default; visible to Editor co-travelers when isShared is true
   receiptRawText?: string;
   notes?: string;
@@ -268,7 +272,7 @@ export type VaultDocCategory =
 
 export interface VaultDocument {
   id: string;
-  tripId?: string; // undefined = evergreen Personal Travel Wallet (Passport tab)
+  tripId?: string; // undefined = evergreen Personal Travel Vault (Passport tab)
   category: VaultDocCategory;
   title: string;
   referenceCode?: string;
@@ -283,8 +287,9 @@ export interface VaultDocument {
 export interface LoyaltyAccount {
   id: string;
   programName: string;
-  category: 'airline' | 'hotel' | 'card';
+  category: 'airline' | 'hotel' | 'rail' | 'card';
   memberNumber?: string;
+  tier?: string; // e.g., Gold, Platinum, Senator
   balance: number;
   unitLabel: 'mi' | 'pts';
   updatedAt: string;

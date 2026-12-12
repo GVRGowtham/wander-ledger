@@ -8,10 +8,19 @@ import {
   lookupAirportByCity,
   normalizeSearchText,
 } from '../db/airportsData';
+import { estimateUtcOffsetLabelFromLng } from './flightTimingUtils';
 import { Flight } from '../types/models';
 
 function generateId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function addDaysToYmd(ymd: string, days: number): string {
+  if (!days) return ymd;
+  const dt = new Date(`${ymd}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return ymd;
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
 }
 
 export interface ManualFlightInput {
@@ -23,6 +32,7 @@ export interface ManualFlightInput {
   flightDate?: string; // YYYY-MM-DD
   departureTimeHm?: string; // HH:MM (optional)
   arrivalTimeHm?: string; // HH:MM (optional)
+  arrivalDayOffset?: number; // 0 = same day, 1 = +1d overnight, 2 = +2d
   cabinClass?: string;
   seat?: string;
   pnr?: string;
@@ -218,15 +228,22 @@ export function buildManualFlight(input: ManualFlightInput): Flight {
 
   const depHm = normalizeTimeHm(input.departureTimeHm);
   const arrHm = normalizeTimeHm(input.arrivalTimeHm);
+  const safeDayOffset = Math.max(0, Math.min(3, Math.round(input.arrivalDayOffset ?? 0)));
 
   const departureTime = depHm ? `${dateStr}T${depHm}:00` : `${dateStr}T00:00:00`;
-  let arrivalTime = arrHm ? `${dateStr}T${arrHm}:00` : departureTime;
+  const arrivalDateStr = addDaysToYmd(dateStr, safeDayOffset);
+  let arrivalTime = arrHm ? `${arrivalDateStr}T${arrHm}:00` : departureTime;
   if (!arrHm && depHm && durationMinutes > 0) {
     const depMs = new Date(`${dateStr}T${depHm}:00Z`).getTime();
     if (!Number.isNaN(depMs)) {
       arrivalTime = new Date(depMs + durationMinutes * 60000).toISOString().slice(0, 19);
     }
+  } else if (!arrHm && safeDayOffset > 0) {
+    arrivalTime = `${arrivalDateStr}T00:00:00`;
   }
+
+  const originTz = estimateUtcOffsetLabelFromLng(origin?.airport?.lng);
+  const destTz = estimateUtcOffsetLabelFromLng(dest?.airport?.lng);
 
   const today = new Date().toISOString().slice(0, 10);
   const status: Flight['status'] = dateStr < today ? 'completed' : 'scheduled';
@@ -258,6 +275,8 @@ export function buildManualFlight(input: ManualFlightInput): Flight {
     destCity: dest?.city || 'Destination TBD',
     departureTime,
     arrivalTime,
+    originTz,
+    destTz,
     durationMinutes,
     seat: input.seat?.trim().toUpperCase() || undefined,
     cabinClass: input.cabinClass?.trim() || undefined,

@@ -1881,7 +1881,7 @@ export const ScannerScreen: React.FC<Props> = ({
           📷 Smart Scan
         </Text>
         <View style={styles.offlineTag}>
-          <Text style={styles.offlineTagText}>$0 Offline</Text>
+          <Text style={styles.offlineTagText}>🔒 100% Offline</Text>
         </View>
       </View>
 
