@@ -17,6 +17,12 @@ import {
   panViewport,
   projectLatLng,
 } from '../services/mapViewport';
+import {
+  buildPlanPlaceMapsUrl,
+  resolvePlanPlaceLocationHint,
+} from '../services/planAndPackingService';
+import { deriveGlobalTravelGeography } from '../services/travelGeography';
+import { TransportLeg, Trip } from '../types/models';
 
 describe('World Map Offline Vector Dataset & Viewport Math', () => {
   test('bundled Natural Earth SVG dataset contains 170+ valid countries including FR, NO, IN, CH, JP', () => {
@@ -115,5 +121,66 @@ describe('Pocket FX ECB Live vs Reference Metadata', () => {
     const conv = convertCurrency(100, 'AED', 'INR', DEFAULT_USD_RATES);
     expect(conv.converted).toBeGreaterThan(2000);
     expect(conv.rate).toBeGreaterThan(20);
+  });
+});
+
+describe('Visited Countries across All Transport Modes & Smart Maps Search', () => {
+  test('counts origin & destination across car/train/bus without resurrecting stale US default', () => {
+    const trip: Trip = {
+      id: 't_road_1',
+      ownerId: 'u_1',
+      title: 'Masinagudi Trip',
+      destinationCity: 'Masinagudi',
+      destinationCountry: 'India',
+      countryCode: 'US', // Legacy stale default that must NOT stamp US!
+      flagEmoji: '🇮🇳',
+      lat: 11.57,
+      lng: 76.64,
+      startDate: '2026-12-06',
+      endDate: '2026-12-09',
+      homeCurrency: 'INR',
+      budget: 0,
+      vibe: 'alpine',
+      isShared: false,
+      coTravelers: [],
+      createdAt: '2026-12-06T00:00:00Z',
+      updatedAt: '2026-12-06T00:00:00Z',
+    };
+    const carLeg: TransportLeg = {
+      id: 'leg_car_1',
+      tripId: 't_road_1',
+      mode: 'own_car',
+      title: 'Road Trip',
+      origin: 'Bengaluru',
+      destination: 'UnknownForestHamlet',
+      startDate: '2026-12-06',
+      distanceKm: 240,
+      createdAt: '2026-12-06T00:00:00Z',
+    };
+
+    const geo = deriveGlobalTravelGeography([trip], [], [carLeg], []);
+    const codes = geo.countryStamps.map((c) => c.code);
+    expect(codes).toEqual(['IN']);
+    expect(codes).not.toContain('US');
+  });
+
+  test('smart Places Maps search resolves Day Stop/Stay city + country for ambiguous place names', () => {
+    const trip = {
+      startDate: '2026-11-01',
+      destinationCity: 'Europe',
+      destinationCountry: 'Japan',
+    };
+    const stops = [
+      { cityName: 'Nara', country: 'Japan', startDate: '2026-11-03', endDate: '2026-11-04' },
+    ];
+    const hint = resolvePlanPlaceLocationHint({ dayNumber: 3 }, trip, [], stops);
+    expect(hint).toEqual({ cityHint: 'Nara', countryHint: 'Japan' });
+
+    const url = buildPlanPlaceMapsUrl(
+      { title: 'Deer Park', address: 'Old Town' },
+      hint.cityHint,
+      hint.countryHint
+    );
+    expect(decodeURIComponent(url)).toContain('Deer Park, Old Town, Nara, Japan');
   });
 });

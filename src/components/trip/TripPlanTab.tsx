@@ -20,6 +20,7 @@ import {
   BUILT_IN_PACKING_TEMPLATES,
   PACKING_CATEGORY_META,
   PLAN_PLACE_CATEGORY_META,
+  resolvePlanPlaceLocationHint,
   suggestPackingForTrip,
 } from '../../services/planAndPackingService';
 import { ThemeColors } from '../../theme/tokens';
@@ -75,6 +76,8 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
   canEdit,
 }) => {
   const {
+    allStays,
+    allStops,
     allPlanPlaces,
     addPlanPlace,
     editPlanPlace,
@@ -283,7 +286,15 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
   };
 
   const handleOpenMaps = (p: TripPlanPlace) => {
-    const url = buildPlanPlaceMapsUrl(p, trip.destinationCity);
+    const tripStays = allStays.filter((s) => s.tripId === trip.id);
+    const tripStops = allStops.filter((s) => s.tripId === trip.id);
+    const { cityHint, countryHint } = resolvePlanPlaceLocationHint(
+      p,
+      trip,
+      tripStays,
+      tripStops
+    );
+    const url = buildPlanPlaceMapsUrl(p, cityHint, countryHint);
     Linking.openURL(url).catch(() => {
       Alert.alert('Unable to open Maps', 'Please check if Google Maps or a browser is installed.');
     });

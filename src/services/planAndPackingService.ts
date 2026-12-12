@@ -305,17 +305,123 @@ export function getPlannedPlacesForToday(
   return { dayNumber, places: [], isFallbackAnytime: false };
 }
 
+const BROAD_REGION_NAMES = new Set([
+  'europe',
+  'asia',
+  'africa',
+  'america',
+  'americas',
+  'north america',
+  'south america',
+  'oceania',
+  'world',
+  'international',
+  'multi-country',
+]);
+
+function addDaysYmd(startYmd: string, offsetDays: number): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((startYmd || '').trim());
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Resolves the most accurate city & country hint for a pinned place by checking
+ * whether a TripStop or Stay overlaps the place's assigned Day, falling back to
+ * the trip's destination city & country (skipping broad region names like "Europe").
+ */
+export function resolvePlanPlaceLocationHint(
+  place: Pick<TripPlanPlace, 'dayNumber'>,
+  trip: Pick<Trip, 'startDate' | 'destinationCity' | 'destinationCountry'>,
+  stays: Array<{ address?: string; checkIn?: string; checkOut?: string }> = [],
+  stops: Array<{ cityName?: string; country?: string; startDate?: string; endDate?: string }> = []
+): { cityHint?: string; countryHint?: string } {
+  const dayDate =
+    typeof place.dayNumber === 'number' && place.dayNumber >= 1
+      ? addDaysYmd(trip.startDate, place.dayNumber - 1)
+      : null;
+
+  if (dayDate) {
+    // 1. Prefer an explicit TripStop covering this exact day
+    const matchingStop = stops.find((s) => {
+      const start = (s.startDate || '').slice(0, 10);
+      const end = (s.endDate || s.startDate || '').slice(0, 10);
+      return Boolean(s.cityName && start && dayDate >= start && dayDate <= end);
+    });
+    if (matchingStop?.cityName) {
+      return {
+        cityHint: matchingStop.cityName.trim(),
+        countryHint: (matchingStop.country || trip.destinationCountry || '').trim() || undefined,
+      };
+    }
+
+    // 2. Otherwise check if a Stay overlaps this day and extract its address/city tail
+    const matchingStay = stays.find((st) => {
+      const ci = (st.checkIn || '').slice(0, 10);
+      const co = (st.checkOut || st.checkIn || '').slice(0, 10);
+      return Boolean(st.address && ci && dayDate >= ci && dayDate <= co);
+    });
+    if (matchingStay?.address) {
+      const parts = matchingStay.address
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const stayCity = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+      if (stayCity && !BROAD_REGION_NAMES.has(stayCity.toLowerCase())) {
+        return {
+          cityHint: stayCity,
+          countryHint: (trip.destinationCountry || '').trim() || undefined,
+        };
+      }
+    }
+  }
+
+  const rawCity = (trip.destinationCity || '').trim();
+  const rawCountry = (trip.destinationCountry || '').trim();
+  const cleanCity =
+    rawCity && !BROAD_REGION_NAMES.has(rawCity.toLowerCase()) ? rawCity : undefined;
+  const cleanCountry =
+    rawCountry && !BROAD_REGION_NAMES.has(rawCountry.toLowerCase()) ? rawCountry : undefined;
+
+  return { cityHint: cleanCity, countryHint: cleanCountry };
+}
+
 /**
  * Resolves the best Google Maps URL for a TripPlanPlace.
- * Uses the user-pasted `mapUrl` if it's an http(s) link; otherwise builds a search URL.
+ * Uses the user-pasted `mapUrl` if it's an http(s) link; otherwise builds a rich
+ * search query combining Place Name + Address (optional) + Day/Trip City + Country
+ * so ambiguous names like "Deer Park" resolve to the exact trip destination.
  */
 export function buildPlanPlaceMapsUrl(
   place: Pick<TripPlanPlace, 'title' | 'address' | 'mapUrl'>,
-  cityHint?: string
+  cityHint?: string,
+  countryHint?: string
 ): string {
   const raw = (place.mapUrl || '').trim();
   if (/^https?:\/\//i.test(raw)) {
     return raw;
   }
-  return buildGoogleMapsSearchUrl(place.title, place.address, cityHint);
+
+  const parts: string[] = [];
+  const pushUnique = (segment?: string) => {
+    const clean = (segment || '').trim();
+    if (!clean) return;
+    if (BROAD_REGION_NAMES.has(clean.toLowerCase())) return;
+    const joinedLower = parts.join(', ').toLowerCase();
+    if (joinedLower.includes(clean.toLowerCase())) return;
+    parts.push(clean);
+  };
+
+  pushUnique(place.title);
+  pushUnique(place.address);
+  pushUnique(cityHint);
+  pushUnique(countryHint);
+
+  if (parts.length === 0) {
+    return buildGoogleMapsSearchUrl(place.title, place.address, cityHint);
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(parts.join(', '))}`;
 }

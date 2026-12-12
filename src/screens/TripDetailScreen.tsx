@@ -94,6 +94,7 @@ import { computeRoadTripStats } from '../services/multimodalService';
 import {
   buildPlanPlaceMapsUrl,
   PLAN_PLACE_CATEGORY_META,
+  resolvePlanPlaceLocationHint,
 } from '../services/planAndPackingService';
 import { enrichFlightDetails } from '../services/flightEnricher';
 import { exportTripKeepsakePdf } from '../services/keepsakePdfService';
@@ -2158,7 +2159,15 @@ export const TripDetailScreen: React.FC<Props> = ({
                         <TouchableOpacity
                           onPress={() => {
                             Haptics.selectionAsync().catch(() => {});
-                            Linking.openURL(buildPlanPlaceMapsUrl(place, trip.destinationCity)).catch(() => {});
+                            const { cityHint, countryHint } = resolvePlanPlaceLocationHint(
+                              place,
+                              trip,
+                              stays,
+                              stops
+                            );
+                            Linking.openURL(
+                              buildPlanPlaceMapsUrl(place, cityHint, countryHint)
+                            ).catch(() => {});
                           }}
                           style={styles.todayMapsBtn}
                           activeOpacity={0.85}
@@ -3038,6 +3047,73 @@ export const TripDetailScreen: React.FC<Props> = ({
                   );
                 })}
               </View>
+
+              {/* Trip-Level Spend Utilities (Pocket FX & Expense Report Export) */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  paddingTop: 10,
+                  marginTop: 2,
+                  borderTopWidth: 1,
+                  borderTopColor: colors.borderSoft,
+                }}
+              >
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setFxModalOpen(true);
+                  }}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 5,
+                    backgroundColor: colors.emeraldSoft,
+                    borderWidth: 1,
+                    borderColor: colors.emeraldBorder,
+                    borderRadius: 12,
+                    paddingVertical: 8,
+                    paddingHorizontal: 10,
+                  }}
+                  activeOpacity={0.84}
+                >
+                  <Text
+                    style={{ fontSize: 12, fontWeight: '800', color: colors.emeraldText }}
+                    numberOfLines={1}
+                  >
+                    💱 Pocket FX
+                  </Text>
+                </TouchableOpacity>
+                {fullSpendLedger.items.length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => setSpendExportModal(true)}
+                    style={{
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 5,
+                      backgroundColor: colors.surfaceMuted,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: 12,
+                      paddingVertical: 8,
+                      paddingHorizontal: 10,
+                    }}
+                    activeOpacity={0.84}
+                  >
+                    <Text
+                      style={{ fontSize: 12, fontWeight: '800', color: colors.ink }}
+                      numberOfLines={1}
+                    >
+                      📤 Export Report
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
 
             {/* ROAD TRIP TELEMETRY CARD (auto-shown whenever own_car or rental_car legs exist) */}
@@ -3200,30 +3276,11 @@ export const TripDetailScreen: React.FC<Props> = ({
 
             <View style={styles.sectionHeaderRow}>
               <View style={styles.sectionHeaderLeft}>
-                <Text style={styles.subHeading}>🧾 Bills, Bookings &amp; Receipts</Text>
+                <Text style={styles.subHeading} numberOfLines={1}>
+                  🧾 Bills &amp; Receipts
+                </Text>
               </View>
               <View style={styles.actionGroup}>
-                <TouchableOpacity
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    setFxModalOpen(true);
-                  }}
-                  style={[styles.actionPillSoft, { backgroundColor: colors.emeraldSoft }]}
-                  activeOpacity={0.85}
-                >
-                  <Text style={[styles.actionPillSoftText, { color: colors.emeraldText }]}>
-                    💱 FX
-                  </Text>
-                </TouchableOpacity>
-                {fullSpendLedger.items.length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => setSpendExportModal(true)}
-                    style={styles.actionPillSoft}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.actionPillSoftText}>📤 Export</Text>
-                  </TouchableOpacity>
-                )}
                 <TouchableOpacity
                   onPress={() => openExpenseModal('dining')}
                   style={styles.actionPillSoft}

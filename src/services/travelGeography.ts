@@ -254,27 +254,58 @@ export function deriveTripGeography(
     }
   }
 
-  // 3. Ground / Sea Transport destinations (e.g. trains/drives crossing into Italy, Germany, France)
+  // Sort flights early so we know if this is a round-trip flight returning to a home origin airport
+  const sortedFlights = [...flights].sort((a, b) =>
+    (a.departureTime || '').localeCompare(b.departureTime || '')
+  );
+  const firstOrigin =
+    sortedFlights.length > 0 ? sortedFlights[0].originIata.toUpperCase() : '';
+  const lastDest =
+    sortedFlights.length > 0
+      ? sortedFlights[sortedFlights.length - 1].destIata.toUpperCase()
+      : '';
+  // If trip starts and ends at the same airport (round-trip / open-jaw returning home), don't stamp home origin
+  const homeOriginIata =
+    sortedFlights.length >= 2 && firstOrigin === lastDest && firstOrigin !== 'TBD'
+      ? firstOrigin
+      : null;
+  const homeOriginAirport = homeOriginIata ? lookupAirport(homeOriginIata) : null;
+  const homeOriginCityLower = homeOriginAirport
+    ? homeOriginAirport.city.split('/')[0].trim().toLowerCase()
+    : null;
+  const hasForeignFlightDest =
+    Boolean(homeOriginAirport) &&
+    sortedFlights.some((f) => {
+      const destAp = lookupAirport(f.destIata);
+      return Boolean(destAp && destAp.countryCode !== homeOriginAirport!.countryCode);
+    });
+
+  // 3. Ground & Sea Transport (train, bus, own_car, rental_car, ferry, taxi/shuttle, other):
+  // Count BOTH origin and destination so domestic road trips (even to small towns) and
+  // cross-border rail/bus/car journeys stamp every visited country & city accurately.
   for (const trn of transports) {
-    const destPlace = resolvePlaceLocation(trn.destination, trn.startDate || trip.startDate);
+    const legDate = trn.startDate || trip.startDate;
+    const destPlace = resolvePlaceLocation(trn.destination, legDate);
     if (destPlace) {
       addVisited(destPlace);
+    }
+    const originPlace = resolvePlaceLocation(trn.origin, legDate);
+    if (originPlace) {
+      const isHomeAirportShuttleOnForeignTrip =
+        hasForeignFlightDest &&
+        homeOriginAirport &&
+        originPlace.countryCode === homeOriginAirport.countryCode &&
+        (originPlace.city.toLowerCase() === homeOriginCityLower ||
+          !destPlace ||
+          destPlace.countryCode === homeOriginAirport.countryCode);
+      if (!isHomeAirportShuttleOnForeignTrip) {
+        addVisited(originPlace);
+      }
     }
   }
 
   // 4. Chronological Flight Leg Analysis: distinguish real destinations vs <24h airside layovers
-  const sortedFlights = [...flights].sort((a, b) =>
-    (a.departureTime || '').localeCompare(b.departureTime || '')
-  );
-
   if (sortedFlights.length > 0) {
-    const firstOrigin = sortedFlights[0].originIata.toUpperCase();
-    const lastDest = sortedFlights[sortedFlights.length - 1].destIata.toUpperCase();
-    // If trip starts and ends at the same airport (round-trip / open-jaw returning home), don't stamp home origin
-    const homeOriginIata =
-      sortedFlights.length >= 2 && firstOrigin === lastDest && firstOrigin !== 'TBD'
-        ? firstOrigin
-        : null;
 
     const registerFlightAirport = (
       iata: string,

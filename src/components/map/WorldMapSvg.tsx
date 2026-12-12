@@ -220,11 +220,8 @@ export const WorldMapSvg: React.FC<Props> = ({
     for (const c of visitedCountryCodes) {
       if (c) set.add(c.trim().toUpperCase());
     }
-    for (const t of trips) {
-      if (t.countryCode) set.add(t.countryCode.trim().toUpperCase());
-    }
     return set;
-  }, [visitedCountryCodes, trips]);
+  }, [visitedCountryCodes]);
 
   const tripColorById = useMemo(() => {
     const map = new Map<string, string>();
