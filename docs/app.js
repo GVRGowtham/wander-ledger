@@ -146,15 +146,15 @@ const EARLY_ACCESS_CONFIG = {
       alt: "Wanderer's Ledger Android 4x2 Home Screen Travel Companion Widget showing Today Mode, Quick Add, and Travel Vault shortcuts",
       heading: 'Offline Travel Vault, Today Mode & Android 4×2 Home Widget.',
       summary:
-        'Keep visas, passports, and QR tickets locked offline in your Travel Vault, surface your live flight and hotel in Today Mode, and glance at your active trip right from your Android Home Screen.',
+        'Keep visas, passports, and QR tickets locked offline in your Travel Vault, scroll cleanly through your active trip Today Mode briefing, and glance at your live journey right from your Android Home Screen.',
       points: [
         [
           'Native Android 4×2 Home Screen Travel Widget',
           'Shows your live trip day, next flight or hotel, and 1-tap ⚡ Quick Add and 🔐 Travel Vault launch buttons right on your launcher — reading strictly from local device storage.',
         ],
         [
-          'Trip Travel Vault & Evergreen Personal Travel Wallet',
-          'Keep trip visas and museum vouchers inside Bookings while storing your Passport copy, Global Travel Insurance, and Driver’s License inside Passport — all backed up privately to Drive.',
+          'Trip Travel Vault & Personal Travel Vault',
+          'Jump straight to trip visas and vouchers from Bookings with the 🔐 Travel Vault shortcut bar, while evergreen IDs (Passport, Global Insurance, License) stay organized inside Passport & Vault.',
         ],
         [
           'Optional Biometric Lock & Multi-Page Pinch-Zoom Viewer',
@@ -164,18 +164,18 @@ const EARLY_ACCESS_CONFIG = {
     },
     spend: {
       img: 'assets/screen-spend.webp',
-      alt: "Wanderer's Ledger Spend tab with Pocket FX, Export Report, Road Trip Telemetry, and clean Bills & Receipts",
-      heading: 'Multi-currency spend, Road Trip Telemetry & offline Pocket FX.',
+      alt: "Wanderer's Ledger Spend tab with Pocket FX, Split Bill My Share, Export Report, Road Trip Telemetry, and clean Bills & Receipts",
+      heading: 'Multi-currency spend, Split Bill (My Share), Road Telemetry & Pocket FX.',
       summary:
-        'Track expenses across 44 currencies with Daily Burn Rate pacing, a built-in offline Pocket FX converter, full Road Trip Telemetry for car drives, and 1-tap CSV & Itemized Expense Report PDFs.',
+        'Track expenses across all 44 Home Currencies with Daily Burn Rate pacing, offline Split Bill (My Share), a currency-smart Pocket FX converter, km/L or MPG Road Trip Telemetry, and 1-tap CSV & Expense Report PDFs.',
       points: [
         [
-          'Offline Pocket FX Converter with ECB Freshness Bar',
-          'Tap 💱 Pocket FX right inside Spend Overview to convert across 44 currencies offline using cached ECB rates, with a live rate-age badge and 1-tap ↻ Refresh when online.',
+          'Offline Split Bill (My Share) & Currency-Smart Pocket FX',
+          'Split shared group meals or stays offline (÷2, ÷3, ÷4, or custom) so your ledger logs only your share while keeping the full bill reference — plus Pocket FX with currency-scaled quick chips & ECB freshness bar.',
         ],
         [
-          'Road Trip Telemetry (Odometer, Fuel, km/L & Cost/km)',
-          'Log start/end odometer readings, fuel liters, and fuel/toll receipts on Self-Drive or Rental cars to see automatic trip distance, mileage (km/L), and running cost per km.',
+          'Road Trip Telemetry (Odometer, Fuel, km/L or MPG & Cost)',
+          'Log start/end odometer readings, fuel liters or gallons, and fuel/toll receipts on Self-Drive or Rental cars to see automatic trip distance, mileage (km/L or MPG), and running cost per km/mi.',
         ],
         [
           'Itemized Expense Reports, Cards & Pinch-Zoom Bills',
@@ -186,7 +186,7 @@ const EARLY_ACCESS_CONFIG = {
     scan: {
       img: 'assets/screen-bulk-scan.webp',
       alt: "Wanderer's Ledger Bulk Bill Scanner review queue with EXIF photo date, 90-degree rotate, duplicate guard, and 1-tap category apply",
-      heading: 'One multi-leg PDF or twenty meal bills — scanned completely offline.',
+      heading: 'One multi-leg PDF or twenty meal bills — scanned 100% offline.',
       summary:
         'Forward airline e-tickets, hotel vouchers, visas, or up to 20 receipt photos straight from Gmail, WhatsApp, or Photos — powered by on-device ML Kit OCR with auto-crop framing and zero server uploads.',
       points: [
@@ -200,7 +200,7 @@ const EARLY_ACCESS_CONFIG = {
         ],
         [
           'Precision Scan Frame, 90° Rotate & On-Device AI Clean',
-          'A dimmed border crops out stapled neighbor bills automatically, 1-tap 90° rotate fixes sideways receipts on the spot, and optional Gemini Nano cleans messy thermal bills.',
+          'A dimmed border crops out stapled neighbor bills automatically, 1-tap 90° rotate fixes sideways receipts on the spot, and optional Gemini Nano cleans messy thermal bills — marked 🔒 100% Offline.',
         ],
       ],
     },
@@ -227,43 +227,43 @@ const EARLY_ACCESS_CONFIG = {
     },
     bookings: {
       img: 'assets/screen-bookings.webp',
-      alt: "Wanderer's Ledger chronological Bookings timeline with flights, stays, Trip Travel Vault, and Google Maps",
+      alt: "Wanderer's Ledger chronological Bookings timeline with flight local timezones, overnight +1d badge, layover pill, stays, and Trip Travel Vault",
       heading: 'Every flight, train, road trip, stay & Vault paper in one timeline.',
       summary:
-        'See your journey unfold chronologically from departure to return — with smart connecting flights, editable car/train/bus/ferry/stay cards, one-click Google Maps directions, and your Trip Travel Vault right underneath.',
+        'See your journey unfold chronologically with flight local timezones, overnight +1d badges, connecting layover durations, full train/bus/ferry timetables, editable car telemetry, and a 1-tap 🔐 Travel Vault jump bar.',
       points: [
         [
-          'Smart Connecting Flights & Multi-Date Stopovers',
-          'Connecting layovers stay neatly grouped (BOM → ZRH via DXB), and round trips passing through the same hub on different dates keep each stopover distinct.',
+          'Flight Timezones, Overnight +1d Badges & Layover Pills',
+          'See local origin/destination UTC offsets, red-eye +1d/+2d arrival badges, and automatic connection layover pills (with tight-connection alerts) between sequential flights.',
         ],
         [
-          'All Transport Modes + Editable Cards with Spend Sync',
-          'Log flights, trains, buses, ferries, rental cars, and self-drive cars with odometer telemetry — edit any booking or stay anytime with automatic Spend and Scratch-Map sync.',
+          'True Multi-Modal Parity (Rail, Bus, Ferry & Car)',
+          'Log flights, trains, buses, ferries with departure & arrival times, plus rental or self-drive cars with odometer & km/L or MPG telemetry — all synced with Spend and Scratch-Map.',
         ],
         [
-          'Trip Travel Vault & 1-Tap Google Maps Navigation',
-          'Keep visas, hotel vouchers, and QR tickets pinned offline right inside Bookings and launch turn-by-turn Google Maps from any stay card or Today Mode.',
+          'Trip Travel Vault Jump Bar & 1-Tap Google Maps',
+          'Jump straight to pinned visas, vouchers, and QR tickets at the bottom of Bookings and launch turn-by-turn Google Maps from any stay card or scrollable Today Mode.',
         ],
       ],
     },
     drive: {
       img: 'assets/screen-passport.webp',
-      alt: "Wanderer's Ledger Passport screen showing Private Google Drive Backup and Personal Travel Wallet",
-      heading: 'Completely private to you — stored only in your own Drive.',
+      alt: "Wanderer's Ledger 2-tab Passport screen showing Loyalty Programs with 1-tap Copy #, Personal Travel Vault, and Settings & Google Drive Backup",
+      heading: '2-Tab Passport, Loyalty Programs & Private Google Drive Backup.',
       summary:
-        'Your trips, plans, packing lists, Travel Vault PDFs, expenses, custom cards, and photos stay strictly yours and never pass through our servers. Optional backups save straight into Google Drive’s private hidden app folder.',
+        'Passport cleanly separates your Passport & Vault (ink stamps, Loyalty Programs with 1-tap Copy #, and Personal Travel Vault) from Settings & Backup (all 44 Home Currencies, theme, and isolated Google Drive sync).',
       points: [
         [
+          'Loyalty Program Vault with 1-Tap Copy #',
+          'Track Airline, Hotel, Rail, and Card frequent-traveler numbers, elite tiers, and points balances — with a 1-tap Copy # button for fast check-in and booking forms.',
+        ],
+        [
           'Full Travelogue, Plan & Vault Sync in Your Own Drive',
-          'Uses only Google Drive’s isolated hidden app folder (drive.appdata) — backing up every trip, Plan checklist, Vault page, receipt, custom card, and photo without ever seeing your other Drive files.',
+          'Uses only Google Drive’s isolated hidden app folder (drive.appdata) with Auto Daily Backup and Wi-Fi-only full photo uploads — never seeing your other Drive files.',
         ],
         [
-          'Auto Daily Backup & Wi-Fi-Only Full Photos',
-          'Enable quiet daily background backups while keeping full photo uploads on Wi-Fi only so roaming cellular data stays safe.',
-        ],
-        [
-          '1-Tap Restore & Instant Cloud Delete',
-          'Restore your entire travelogue on a new phone in one tap, or tap Delete Cloud Backup inside Passport to erase your Drive copy immediately.',
+          'All 44 Home Currencies, 1-Tap Restore & Cloud Delete',
+          'Pick any of 44 home currencies with locale auto-detect, restore your entire travelogue on a new phone in one tap, or erase your Drive backup anytime inside Settings & Backup.',
         ],
       ],
     },
