@@ -17,6 +17,12 @@ export type RichQueryIntent =
   | 'flights_distance'
   | 'memories'
   | 'summary'
+  | 'plan_places'
+  | 'packing_status'
+  | 'transport_telemetry'
+  | 'vault_info'
+  | 'fx_convert'
+  | 'trip_caption'
   | 'open_qa';
 
 /**

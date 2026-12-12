@@ -307,6 +307,7 @@ export async function runLedgerNativeAgentTurn(params: {
       });
     },
     verifyGrounded: isReplyGroundedInAnswer,
+    verifyGroundedTurn: isReplyGroundedInTurnAnswers,
   });
 }
 
@@ -469,6 +470,12 @@ const VALID_RICH_INTENTS: RichQueryIntent[] = [
   'flights_distance',
   'memories',
   'summary',
+  'plan_places',
+  'packing_status',
+  'transport_telemetry',
+  'vault_info',
+  'fx_convert',
+  'trip_caption',
   'open_qa',
 ];
 
@@ -667,6 +674,9 @@ const NUMERIC_GROUNDED_KINDS = new Set<LedgerAnswer['kind']>([
   'day_breakdown',
   'category_compare',
   'threshold_filter',
+  'compare',
+  'fx_convert',
+  'transport_telemetry',
 ]);
 
 function extractNumbersFromText(text: string): number[] {
@@ -694,41 +704,68 @@ function extractCurrencyNumbersFromText(text: string): number[] {
 }
 
 function approxMatchesAny(target: number, pool: number[]): boolean {
-  const tol = Math.max(1, Math.abs(target) * 0.005);
+  const tol = Math.max(1, Math.abs(target) * 0.006);
   return pool.some((v) => Math.abs(v - target) <= tol);
 }
 
 /**
- * Post-generation grounding guard for small on-device LLMs:
- * Ensures a generated reply for a structured numeric answer actually includes the
- * primary headline figure and never hallucinates an ungrounded money amount (e.g.
- * repeating a prior turn's ₹26,055 total when the verified answer is ₹12,000).
+ * Multi-tool grounding guard: validates an LLM reply against ALL tool answers
+ * returned during a multi-hop turn (plus pairwise sums/differences so cross-trip
+ * comparisons like "Masinagudi cost ₹X more than Coorg" pass cleanly!).
  */
-export function isReplyGroundedInAnswer(
+export function isReplyGroundedInTurnAnswers(
   reply: string,
-  answer: LedgerAnswer
+  answers: LedgerAnswer[]
 ): boolean {
   const clean = reply.trim();
   if (!clean) return false;
-  if (!NUMERIC_GROUNDED_KINDS.has(answer.kind)) return true;
+  if (!answers.length) return true;
 
-  const factPool = extractNumbersFromText(
-    `${answer.headline} ${answer.subline} ${answer.factSummaryForAi || ''}`
-  );
-  if (factPool.length === 0) return true;
+  const latest = answers[answers.length - 1];
+  const anyNumeric = answers.some((a) => NUMERIC_GROUNDED_KINDS.has(a.kind));
+  if (!anyNumeric) return true;
 
-  const replyNums = extractNumbersFromText(clean);
-  const headlineCurrencyNums = extractCurrencyNumbersFromText(answer.headline);
+  const baseNums: number[] = [];
+  for (const ans of answers) {
+    baseNums.push(
+      ...extractNumbersFromText(
+        `${ans.headline} ${ans.subline} ${ans.factSummaryForAi || ''}`
+      )
+    );
+    if (ans.comparison && ans.comparison.length >= 2) {
+      for (const c of ans.comparison) {
+        baseNums.push(c.totalSpentHome, c.totalSpentHome / Math.max(1, c.days));
+      }
+      baseNums.push(
+        Math.abs(ans.comparison[0].totalSpentHome - ans.comparison[1].totalSpentHome)
+      );
+    }
+  }
+  if (baseNums.length === 0) return true;
 
-  // 1. If the verified headline has a primary currency amount, it must appear in the reply.
-  if (headlineCurrencyNums.length > 0) {
-    const primary = headlineCurrencyNums[0];
-    if (primary > 0 && !approxMatchesAny(primary, replyNums)) {
-      return false;
+  // Include pairwise differences & sums across tool results so natural comparisons pass
+  const factPool = [...baseNums];
+  const distinctBig = Array.from(new Set(baseNums.filter((n) => n >= 1))).slice(0, 14);
+  for (let i = 0; i < distinctBig.length; i++) {
+    for (let j = i + 1; j < distinctBig.length; j++) {
+      factPool.push(Math.abs(distinctBig[i] - distinctBig[j]));
+      factPool.push(distinctBig[i] + distinctBig[j]);
     }
   }
 
-  // 2. Every explicit currency figure mentioned in the reply must be grounded in the verified facts.
+  const replyNums = extractNumbersFromText(clean);
+  // Single-tool primary figure check (relaxed for multi-tool synthesis where both figures appear)
+  if (answers.length === 1 && latest.kind !== 'compare') {
+    const headlineCurrencyNums = extractCurrencyNumbersFromText(latest.headline);
+    if (headlineCurrencyNums.length > 0) {
+      const primary = headlineCurrencyNums[0];
+      if (primary > 0 && !approxMatchesAny(primary, replyNums)) {
+        return false;
+      }
+    }
+  }
+
+  // Every explicit currency figure mentioned in the reply must be grounded in verified facts
   const replyCurrencyNums = extractCurrencyNumbersFromText(clean);
   for (const amt of replyCurrencyNums) {
     if (!approxMatchesAny(amt, factPool)) {
@@ -737,6 +774,16 @@ export function isReplyGroundedInAnswer(
   }
 
   return true;
+}
+
+/**
+ * Post-generation grounding guard for single-answer narration.
+ */
+export function isReplyGroundedInAnswer(
+  reply: string,
+  answer: LedgerAnswer
+): boolean {
+  return isReplyGroundedInTurnAnswers(reply, [answer]);
 }
 
 /**

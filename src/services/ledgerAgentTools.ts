@@ -4,12 +4,30 @@ import type {
   NativeFunctionCallResult,
   NativeToolDeclaration,
 } from '../../modules/local-genai';
-import { ExpenseCategory, Trip } from '../types/models';
+import {
+  ExpenseCategory,
+  PackingCategory,
+  PlanPlaceCategory,
+  Trip,
+  VaultDocCategory,
+} from '../types/models';
 import {
   EMPTY_CONVERSATION_CONTEXT,
   LedgerConversationContext,
   LedgerQueryPlan,
 } from './ledgerChatTypes';
+import {
+  executeOfflineFxQuery,
+  executePackingQuery,
+  executePlanPlacesQuery,
+  executeTransportTelemetryQuery,
+  executeTripCaptionQuery,
+  executeVaultInfoQuery,
+  inferPackingCategory,
+  inferPlaceCategory,
+  ParsedChatWriteIntent,
+  splitItemList,
+} from './ledgerExtendedService';
 import {
   executeLedgerQueryPlan,
   LedgerAnswer,
@@ -17,6 +35,7 @@ import {
   LedgerQueryDataset,
   parseDeterministicQueryPlan,
 } from './ledgerQueryEngine';
+import { getTodayYmd } from './spendCurrencyUtils';
 
 const VALID_CATEGORIES = new Set<string>([
   'dining',
@@ -30,8 +49,10 @@ const VALID_CATEGORIES = new Set<string>([
 ]);
 
 /**
- * 8 crisp, camelCase ML Kit GenAI FunctionDeclaration schemas for Gemini Nano 4+.
- * Naming and descriptions intentionally align with Google's ML Kit tool-calling guidelines.
+ * 11 crisp, camelCase ML Kit GenAI FunctionDeclaration schemas for Gemini Nano 4+.
+ * Covers full-trip reads (spend, comparisons, daily budget, payments, receipts, bookings,
+ * road telemetry, places, packing, vault metadata, geography, offline FX) + conversational
+ * write actions (log expense, pin place, add/check packing items).
  */
 export const LEDGER_AGENT_TOOL_DECLARATIONS: NativeToolDeclaration[] = [
   {
@@ -103,6 +124,30 @@ export const LEDGER_AGENT_TOOL_DECLARATIONS: NativeToolDeclaration[] = [
     },
   },
   {
+    name: 'compareTrips',
+    description:
+      'Compare spending, daily averages, distance, and top categories side by side between two trips (e.g. "compare Masinagudi vs Coorg", "compare against Coorg", or "compare food spend in two trips").',
+    parameters: {
+      type: 'object',
+      properties: {
+        firstTripName: {
+          type: 'string',
+          description: 'First trip title or city (omit to use the current active or previous trip).',
+        },
+        secondTripName: {
+          type: 'string',
+          description: 'Second trip title or city to compare against.',
+        },
+        category: {
+          type: 'string',
+          description: 'Optional category to compare (e.g. dining, lodging, fuel).',
+          enum: ['dining', 'fuel', 'lodging', 'flights', 'transit', 'activities', 'shopping', 'other'],
+        },
+      },
+      required: ['secondTripName'],
+    },
+  },
+  {
     name: 'getDailySpendAndBudget',
     description:
       'Check trip budget status (over/under/remaining), daily average burn rate per day, or day-by-day spending spikes (e.g. which day cost the most).',
@@ -170,7 +215,7 @@ export const LEDGER_AGENT_TOOL_DECLARATIONS: NativeToolDeclaration[] = [
   {
     name: 'getTripBookingsAndStays',
     description:
-      'Fetch hotel stays (names, nights, costs), flights (airlines, distance, miles), or a full trip summary/recap.',
+      'Fetch hotel stays, flights, ground transport / road trip telemetry (km driven, fuel & tolls, cost/km, train PNR/coach/platform), trip summary, or a spend-free social caption.',
     parameters: {
       type: 'object',
       properties: {
@@ -180,12 +225,51 @@ export const LEDGER_AGENT_TOOL_DECLARATIONS: NativeToolDeclaration[] = [
         },
         section: {
           type: 'string',
-          description: 'Choose "stays", "flights", or "summary".',
-          enum: ['stays', 'flights', 'summary'],
+          description:
+            'Choose "stays", "flights", "transport_telemetry" (road km/cost per km/train PNR), "summary", or "story_caption" (spend-free caption/story).',
+          enum: ['stays', 'flights', 'transport_telemetry', 'summary', 'story_caption'],
         },
         year: {
           type: 'string',
           description: 'Optional 4-digit year filter.',
+        },
+      },
+      required: ['section'],
+    },
+  },
+  {
+    name: 'getTripPlanPackingAndVault',
+    description:
+      'Query pinned itinerary places ("Day 2 plan", "unvisited places"), smart packing checklist ("what is left to pack", "did I pack charger"), or privacy-safe Travel Vault metadata (passport/visa expiry dates & ref numbers).',
+    parameters: {
+      type: 'object',
+      properties: {
+        section: {
+          type: 'string',
+          description: 'Choose "places", "packing", or "vault".',
+          enum: ['places', 'packing', 'vault'],
+        },
+        tripName: {
+          type: 'string',
+          description: 'Optional trip title or city name.',
+        },
+        dayNumber: {
+          type: 'number',
+          description: 'Optional Day number for places (e.g. 2 for Day 2).',
+        },
+        filter: {
+          type: 'string',
+          description: 'Optional filter: "all", "todo" (unpacked/unvisited), or "done" (packed/visited).',
+          enum: ['all', 'todo', 'done'],
+        },
+        itemSearch: {
+          type: 'string',
+          description: 'Optional specific packing item name to check (e.g. charger, passport).',
+        },
+        docType: {
+          type: 'string',
+          description: 'Optional vault document category filter.',
+          enum: ['passport_id', 'visa', 'insurance', 'voucher', 'ticket_qr', 'rental', 'other'],
         },
       },
       required: ['section'],
@@ -212,17 +296,83 @@ export const LEDGER_AGENT_TOOL_DECLARATIONS: NativeToolDeclaration[] = [
     },
   },
   {
-    name: 'getTripStoryDossier',
+    name: 'convertCurrency',
     description:
-      'Retrieve full chronological trip details (itinerary, stops, flights, stays, memories, and notes) for open-ended storytelling, captions, or general questions.',
+      'Convert an amount between any two currencies offline using cached ECB exchange rates (e.g. "45 CHF in INR", "convert 120 EUR to rupees").',
     parameters: {
       type: 'object',
       properties: {
-        tripName: {
+        amount: {
+          type: 'number',
+          description: 'Amount to convert.',
+        },
+        fromCurrency: {
           type: 'string',
-          description: 'Optional trip title or city name.',
+          description: '3-letter source currency ISO code (e.g. EUR, CHF, USD).',
+        },
+        toCurrency: {
+          type: 'string',
+          description: 'Optional 3-letter target currency ISO code (defaults to user home currency).',
         },
       },
+      required: ['amount', 'fromCurrency'],
+    },
+  },
+  {
+    name: 'performTripAction',
+    description:
+      'Perform a trip write action when the user explicitly asks to add/log an expense, pin a place to their Day Plan, or add/check items on their packing list.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: 'Action type to perform.',
+          enum: ['add_expense', 'add_place', 'add_packing', 'check_packing', 'uncheck_packing'],
+        },
+        tripName: {
+          type: 'string',
+          description: 'Optional target trip name.',
+        },
+        amount: {
+          type: 'number',
+          description: 'Expense amount (for add_expense).',
+        },
+        currency: {
+          type: 'string',
+          description: '3-letter currency code (for add_expense).',
+        },
+        merchant: {
+          type: 'string',
+          description: 'Merchant or expense title (for add_expense).',
+        },
+        category: {
+          type: 'string',
+          description: 'Expense category (for add_expense).',
+          enum: ['dining', 'fuel', 'lodging', 'flights', 'transit', 'activities', 'shopping', 'other'],
+        },
+        paymentMethod: {
+          type: 'string',
+          description: 'Payment method like UPI, Cash, Card (for add_expense).',
+        },
+        placeTitle: {
+          type: 'string',
+          description: 'Place name to pin (for add_place).',
+        },
+        dayNumber: {
+          type: 'number',
+          description: 'Optional Day number (for add_place).',
+        },
+        timeHint: {
+          type: 'string',
+          description: 'Optional time hint like morning, lunch, sunset (for add_place).',
+        },
+        itemsCsv: {
+          type: 'string',
+          description: 'Comma-separated packing item names (for add_packing / check_packing / uncheck_packing).',
+        },
+      },
+      required: ['action'],
     },
   },
 ];
@@ -251,8 +401,8 @@ export function buildLedgerAgentSystemInstruction(
     (scopedTrip ? `Current active trip scope: "${scopedTrip.title}".\n` : '') +
     `Rules:\n` +
     `1. ALWAYS call the most specific tool to look up real ledger data before answering. NEVER invent, estimate, or guess any spend, date, hotel, flight, or country.\n` +
-    `2. Use getTopOrLowestSpend for biggest/most expensive/cheapest questions, NOT getSpendTotal.\n` +
-    `3. Answer in 1 to 3 concise, friendly sentences using ONLY exact values returned by the tool(s). Never confuse a trip's grand total with a single bill or stay.`
+    `2. Use compareTrips to compare two trips (omit firstTripName to use the active/previous trip), getTopOrLowestSpend for biggest/cheapest, getTripPlanPackingAndVault for places/packing/vault, convertCurrency for FX math, and performTripAction when asked to log an expense, pin a place, or update packing.\n` +
+    `3. Answer in 1 to 3 concise, friendly sentences using ONLY exact values returned by the tool(s). For story_caption, NEVER mention money or prices.`
   );
 }
 
@@ -281,6 +431,31 @@ function asCategory(v: unknown): ExpenseCategory | null {
   return null;
 }
 
+function findSingleTripIdByName(
+  tripName: string | null,
+  dataset: LedgerQueryDataset
+): string | null {
+  if (!tripName) return null;
+  const low = tripName.toLowerCase();
+  if (low === 'all' || low === 'all trips' || low === 'overall') return null;
+  const exact = dataset.trips.find(
+    (t) =>
+      t.id === tripName ||
+      t.title.toLowerCase() === low ||
+      t.title.toLowerCase().replace(/\s+trip$/i, '').trim() === low ||
+      t.destinationCity.toLowerCase() === low
+  );
+  if (exact) return exact.id;
+  const partial = dataset.trips.find(
+    (t) =>
+      t.title.toLowerCase().includes(low) ||
+      low.includes(t.title.toLowerCase().replace(/\s+trip$/i, '').trim()) ||
+      (t.destinationCity && t.destinationCity.toLowerCase().includes(low)) ||
+      (t.destinationCountry && t.destinationCountry.toLowerCase().includes(low))
+  );
+  return partial ? partial.id : null;
+}
+
 function resolveTripIdsFromArg(
   tripName: string | null,
   allTripsFlag: boolean,
@@ -296,21 +471,8 @@ function resolveTripIdsFromArg(
   if (tripName) {
     const low = tripName.toLowerCase();
     if (low === 'all' || low === 'all trips' || low === 'overall') return [];
-    const exact = dataset.trips.find(
-      (t) =>
-        t.id === tripName ||
-        t.title.toLowerCase() === low ||
-        t.destinationCity.toLowerCase() === low
-    );
-    if (exact) return [exact.id];
-    const partial = dataset.trips.filter(
-      (t) =>
-        t.title.toLowerCase().includes(low) ||
-        low.includes(t.title.toLowerCase()) ||
-        (t.destinationCity && t.destinationCity.toLowerCase().includes(low)) ||
-        (t.destinationCountry && t.destinationCountry.toLowerCase().includes(low))
-    );
-    if (partial.length > 0) return partial.map((t) => t.id);
+    const exactId = findSingleTripIdByName(tripName, dataset);
+    if (exactId) return [exactId];
   }
   if (scopedTripId && dataset.trips.some((t) => t.id === scopedTripId)) {
     return [scopedTripId];
@@ -348,6 +510,7 @@ function makeBasePlan(
 export interface ExecutedAgentToolResult {
   toolResponse: Record<string, unknown>;
   execution: LedgerPlanExecutionResult;
+  writeIntent?: ParsedChatWriteIntent;
 }
 
 /**
@@ -379,10 +542,170 @@ export function executeLedgerAgentToolCall(
     scopedTripId
   );
 
+  // Direct Ask 2.0 handlers that bypass generic plan construction
+  if (call.name === 'convertCurrency') {
+    const amount = asNumber(args.amount) ?? 1;
+    const from = (asString(args.fromCurrency) || 'USD').toUpperCase();
+    const to = (asString(args.toCurrency) || dataset.homeCurrency || 'INR').toUpperCase();
+    const execution = executeOfflineFxQuery({ amount, from, to }, dataset, prevContext);
+    return {
+      toolResponse: {
+        status: 'ok',
+        headline: execution.answer.headline,
+        details: execution.answer.factSummaryForAi,
+      },
+      execution,
+    };
+  }
+
+  if (call.name === 'getTripPlanPackingAndVault') {
+    const sec = (asString(args.section) || 'places').toLowerCase();
+    const dayNumber = asNumber(args.dayNumber) ?? undefined;
+    const rawFilter = asString(args.filter)?.toLowerCase();
+    const filter =
+      rawFilter === 'todo' || rawFilter === 'done' || rawFilter === 'all'
+        ? rawFilter
+        : undefined;
+    const itemSearch = asString(args.itemSearch) ?? undefined;
+    const docType = (asString(args.docType)?.toLowerCase() as VaultDocCategory | undefined) ?? undefined;
+
+    const execution =
+      sec === 'packing'
+        ? executePackingQuery(dataset, tripIds, userMessage, prevContext, { filter, itemSearch })
+        : sec === 'vault'
+          ? executeVaultInfoQuery(dataset, tripIds, userMessage, prevContext, { docType })
+          : executePlanPlacesQuery(dataset, tripIds, userMessage, prevContext, { dayNumber, filter });
+
+    return {
+      toolResponse: {
+        status: 'ok',
+        headline: execution.answer.headline,
+        details: execution.answer.factSummaryForAi || execution.deterministicReply,
+      },
+      execution,
+    };
+  }
+
+  if (call.name === 'performTripAction') {
+    const act = (asString(args.action) || '').toLowerCase() as ParsedChatWriteIntent['action'];
+    const targetTrip =
+      dataset.trips.find((t) => t.id === tripIds[0]) ??
+      [...dataset.trips].sort((a, b) => b.startDate.localeCompare(a.startDate))[0];
+
+    if (targetTrip) {
+      let writeIntent: ParsedChatWriteIntent | undefined;
+      if (act === 'add_expense') {
+        const amt = asNumber(args.amount);
+        if (amt && amt > 0) {
+          writeIntent = {
+            action: 'add_expense',
+            tripId: targetTrip.id,
+            tripTitle: targetTrip.title,
+            amount: amt,
+            currency: (asString(args.currency) || targetTrip.homeCurrency || dataset.homeCurrency || 'INR').toUpperCase(),
+            merchant: asString(args.merchant) || 'Trip Expense',
+            expenseCategory: cat || 'other',
+            paymentMethod: paymentMethod || undefined,
+            date: getTodayYmd(),
+          };
+        }
+      } else if (act === 'add_place') {
+        const placeTitle = asString(args.placeTitle);
+        if (placeTitle) {
+          writeIntent = {
+            action: 'add_place',
+            tripId: targetTrip.id,
+            tripTitle: targetTrip.title,
+            placeTitle,
+            dayNumber: asNumber(args.dayNumber) ?? undefined,
+            timeHint: asString(args.timeHint) ?? undefined,
+            placeCategory: inferPlaceCategory(`${placeTitle} ${userMessage}`) as PlanPlaceCategory,
+          };
+        }
+      } else if (act === 'add_packing' || act === 'check_packing' || act === 'uncheck_packing') {
+        const items = splitItemList(asString(args.itemsCsv) || '');
+        if (items.length > 0) {
+          writeIntent = {
+            action: act,
+            tripId: targetTrip.id,
+            tripTitle: targetTrip.title,
+            packingItems: items,
+            packingCategory: inferPackingCategory(items[0]) as PackingCategory,
+          };
+        }
+      }
+
+      if (writeIntent) {
+        const summary =
+          writeIntent.action === 'add_expense'
+            ? `Prepared expense draft (${writeIntent.currency} ${writeIntent.amount} at ${writeIntent.merchant}) for ${targetTrip.title} — tap Save to confirm.`
+            : writeIntent.action === 'add_place'
+              ? `Pinned "${writeIntent.placeTitle}" to ${targetTrip.title}.`
+              : `Updated packing list for ${targetTrip.title}: ${writeIntent.packingItems?.join(', ')}.`;
+        const execution: LedgerPlanExecutionResult = {
+          answer: {
+            kind: 'open_qa',
+            displayMode: 'text_only',
+            headline: summary,
+            subline: targetTrip.title,
+            metrics: [],
+            categoryBreakdown: [],
+            matchedExpenses: [],
+            matchedTrips: [targetTrip],
+            matchedStays: [],
+            matchedFlights: [],
+            matchedMemories: [],
+            factSummaryForAi: summary,
+            prefersAiSummary: false,
+          },
+          deterministicReply: summary,
+          nextContext: {
+            ...prevContext,
+            activeTripIds: [targetTrip.id],
+            lastToolSummary: summary,
+          },
+          followUpChips: [],
+          appliedFilterTags: [`✨ ${targetTrip.title}`],
+        };
+        return {
+          toolResponse: { status: 'ok', details: summary },
+          execution,
+          writeIntent,
+        };
+      }
+    }
+  }
+
   let plan: LedgerQueryPlan;
   let effectiveRawQuery = userMessage;
 
   switch (call.name) {
+    case 'compareTrips': {
+      const firstId =
+        findSingleTripIdByName(asString(args.firstTripName), dataset) ||
+        (scopedTripId && dataset.trips.some((t) => t.id === scopedTripId) ? scopedTripId : null) ||
+        prevContext.activeTripIds[0] ||
+        null;
+      const secondId = findSingleTripIdByName(asString(args.secondTripName), dataset);
+      const pairIds = Array.from(
+        new Set([firstId, secondId].filter((id): id is string => Boolean(id)))
+      );
+      // Fallback: if one trip wasn't matched cleanly, try deterministic parser on raw message
+      if (pairIds.length < 2) {
+        const det = parseDeterministicQueryPlan(userMessage, dataset, prevContext, scopedTripId);
+        plan = {
+          ...det,
+          intent: det.tripIds.length >= 2 ? 'trip_compare' : 'spend_total',
+          includeCategories: cat ? [cat] : det.includeCategories,
+        };
+      } else {
+        plan = makeBasePlan('trip_compare', pairIds, {
+          includeCategories: cat ? [cat] : [],
+        });
+      }
+      break;
+    }
+
     case 'getSpendTotal': {
       plan = makeBasePlan('spend_total', tripIds, {
         year,
@@ -447,6 +770,28 @@ export function executeLedgerAgentToolCall(
 
     case 'getTripBookingsAndStays': {
       const sec = asString(args.section)?.toLowerCase();
+      if (sec === 'transport_telemetry') {
+        const execution = executeTransportTelemetryQuery(dataset, tripIds, userMessage, prevContext);
+        return {
+          toolResponse: {
+            status: 'ok',
+            headline: execution.answer.headline,
+            details: execution.answer.factSummaryForAi || execution.deterministicReply,
+          },
+          execution,
+        };
+      }
+      if (sec === 'story_caption') {
+        const execution = executeTripCaptionQuery(dataset, tripIds, userMessage, prevContext);
+        return {
+          toolResponse: {
+            status: 'ok',
+            headline: execution.answer.headline,
+            details: execution.answer.factSummaryForAi || execution.deterministicReply,
+          },
+          execution,
+        };
+      }
       const intent: LedgerQueryPlan['intent'] =
         sec === 'flights'
           ? 'flights_distance'
@@ -471,7 +816,6 @@ export function executeLedgerAgentToolCall(
     }
 
     default: {
-      // Safe fallback for any unrecognized tool name emitted by the model
       plan = parseDeterministicQueryPlan(
         userMessage,
         dataset,
@@ -523,11 +867,12 @@ export interface NativeAgentTurnOutcome {
   nextNativeContents: NativeChatContent[];
   toolsUsed: string[];
   groundedFallbackUsed: boolean;
+  writeIntent?: ParsedChatWriteIntent;
 }
 
 /**
  * Executes a full native multi-turn Gemini Nano 4 Function Calling loop (up to 3 tool hops),
- * paired with our deterministic SQLite executors and post-generation numeric grounding guard.
+ * paired with our deterministic SQLite executors and multi-tool numeric grounding guard.
  * Returns `null` if the native turn fails so caller falls back cleanly to Tier 2.
  */
 export async function runNativeToolCallingAgentTurn(params: {
@@ -544,6 +889,7 @@ export async function runNativeToolCallingAgentTurn(params: {
     sessionId: string
   ) => Promise<{ text: string | null; functionCalls: NativeFunctionCallResult[]; error?: string } | null>;
   verifyGrounded: (reply: string, answer: LedgerAnswer) => boolean;
+  verifyGroundedTurn?: (reply: string, answers: LedgerAnswer[]) => boolean;
 }): Promise<NativeAgentTurnOutcome | null> {
   const {
     userMessage,
@@ -554,6 +900,7 @@ export async function runNativeToolCallingAgentTurn(params: {
     scopedTripId,
     callNativeTurn,
     verifyGrounded,
+    verifyGroundedTurn,
   } = params;
 
   const systemInstruction = buildLedgerAgentSystemInstruction(dataset, scopedTripId);
@@ -563,6 +910,8 @@ export async function runNativeToolCallingAgentTurn(params: {
   ];
 
   let latestExec: LedgerPlanExecutionResult | null = null;
+  let capturedWriteIntent: ParsedChatWriteIntent | undefined;
+  const executedAnswers: LedgerAnswer[] = [];
   let activeCtx: LedgerConversationContext = prevContext;
   const toolsUsed: string[] = [];
   const MAX_TOOL_HOPS = 3;
@@ -597,7 +946,7 @@ export async function runNativeToolCallingAgentTurn(params: {
       const responseParts: NativeChatPart[] = [];
       for (const fc of res.functionCalls) {
         toolsUsed.push(fc.name);
-        const { toolResponse, execution } = executeLedgerAgentToolCall(
+        const { toolResponse, execution, writeIntent } = executeLedgerAgentToolCall(
           fc,
           dataset,
           activeCtx,
@@ -605,7 +954,11 @@ export async function runNativeToolCallingAgentTurn(params: {
           userMessage
         );
         latestExec = execution;
+        executedAnswers.push(execution.answer);
         activeCtx = execution.nextContext;
+        if (writeIntent) {
+          capturedWriteIntent = writeIntent;
+        }
         responseParts.push({
           type: 'functionResponse',
           id: fc.id,
@@ -620,8 +973,6 @@ export async function runNativeToolCallingAgentTurn(params: {
     // Final natural-language synthesis!
     const rawReply = res.text?.trim() || '';
 
-    // If model answered without calling ANY tool, verify whether a factual ledger query was asked.
-    // Never allow an ungrounded numeric answer without a tool call — fall back to Tier 2 / deterministic!
     if (!latestExec) {
       const detPlan = parseDeterministicQueryPlan(
         userMessage,
@@ -648,8 +999,12 @@ export async function runNativeToolCallingAgentTurn(params: {
       };
     }
 
-    // We executed real SQLite tool(s)! Verify Nano 4's final reply against our numeric grounding guard.
-    const isGrounded = rawReply.length > 0 && verifyGrounded(rawReply, latestExec.answer);
+    // Verify Nano 4's final reply against ALL tool answers collected across this turn!
+    const isGrounded =
+      rawReply.length > 0 &&
+      (verifyGroundedTurn
+        ? verifyGroundedTurn(rawReply, executedAnswers)
+        : verifyGrounded(rawReply, latestExec.answer));
     const finalReply = isGrounded ? rawReply : latestExec.deterministicReply;
     workingContents.push({ role: 'model', parts: [{ type: 'text', text: finalReply }] });
 
@@ -663,10 +1018,10 @@ export async function runNativeToolCallingAgentTurn(params: {
       nextNativeContents: compactNativeChatContents(workingContents),
       toolsUsed,
       groundedFallbackUsed: !isGrounded,
+      writeIntent: capturedWriteIntent,
     };
   }
 
-  // Max hops reached after executing tools — safely return the last exact tool result
   if (latestExec) {
     workingContents.push({
       role: 'model',
@@ -682,6 +1037,7 @@ export async function runNativeToolCallingAgentTurn(params: {
       nextNativeContents: compactNativeChatContents(workingContents),
       toolsUsed,
       groundedFallbackUsed: true,
+      writeIntent: capturedWriteIntent,
     };
   }
 

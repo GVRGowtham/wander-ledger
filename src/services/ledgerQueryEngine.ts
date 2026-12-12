@@ -27,11 +27,23 @@ import {
   ExpenseCategory,
   Flight,
   Memory,
+  PackingItem,
   Stay,
   TransportLeg,
   Trip,
+  TripPlanPlace,
   TripStop,
+  VaultDocument,
 } from '../types/models';
+import {
+  executeOfflineFxQuery,
+  executePackingQuery,
+  executePlanPlacesQuery,
+  executeTransportTelemetryQuery,
+  executeTripCaptionQuery,
+  executeVaultInfoQuery,
+  parseFxConversionFromText,
+} from './ledgerExtendedService';
 
 export interface LedgerQueryDataset {
   trips: Trip[];
@@ -41,6 +53,9 @@ export interface LedgerQueryDataset {
   stops: TripStop[];
   stays: Stay[];
   memories: Memory[];
+  planPlaces?: TripPlanPlace[];
+  packingItems?: PackingItem[];
+  vaultDocs?: VaultDocument[];
   fxRates: Record<string, number>;
   fxSnapshots?: FxRateSnapshotsMap;
   homeCurrency: string;
@@ -90,6 +105,12 @@ export type LedgerAnswerKind =
   | 'stays'
   | 'memories'
   | 'summary'
+  | 'plan_places'
+  | 'packing_status'
+  | 'transport_telemetry'
+  | 'vault_info'
+  | 'fx_convert'
+  | 'trip_caption'
   | 'open_qa'
   | 'empty';
 
@@ -113,6 +134,22 @@ export interface LedgerAnswer {
   matchedStays: Array<{ stay: Stay; tripTitle: string; homeCost: number }>;
   matchedFlights: Array<{ flight: Flight; tripTitle: string }>;
   matchedMemories: Array<{ memory: Memory; tripTitle: string }>;
+  matchedPlaces?: Array<{ place: TripPlanPlace; tripTitle: string; mapsUrl: string }>;
+  matchedPacking?: Array<{ item: PackingItem; tripTitle: string }>;
+  matchedVaultDocs?: Array<{
+    doc: VaultDocument;
+    tripTitle: string;
+    expiryLabel: string;
+    severity: 'expired' | 'soon' | 'ok' | 'none';
+  }>;
+  fxConversion?: {
+    amount: number;
+    from: string;
+    to: string;
+    converted: number;
+    rate: number;
+    isLiveEcb: boolean;
+  };
   comparison?: MatchedTripComparison[];
   /** Compact, 100% verified text facts strictly scoped to the question asked (zero unrelated noise). */
   factSummaryForAi: string;
@@ -937,23 +974,46 @@ export function buildSuggestedQuestions(
   const scopedTrip = scopedTripId
     ? dataset.trips.find((t) => t.id === scopedTripId)
     : undefined;
-  const latestTrip =
-    scopedTrip ??
-    [...dataset.trips].sort((a, b) => b.startDate.localeCompare(a.startDate))[0];
-
+  const sortedTrips = [...dataset.trips].sort((a, b) =>
+    b.startDate.localeCompare(a.startDate)
+  );
+  const latestTrip = scopedTrip ?? sortedTrips[0];
   const suggestions: string[] = [];
 
   if (scopedTrip) {
     const place = formatTripShortName(scopedTrip);
     suggestions.push(`How much did I spend on my ${place} trip?`);
+
+    const tripPacking = (dataset.packingItems ?? []).filter((p) => p.tripId === scopedTrip.id);
+    const hasUnpacked = tripPacking.some((p) => !p.packed);
+    if (hasUnpacked) {
+      suggestions.push(`What's left to pack for ${place}?`);
+    }
+
+    const tripPlaces = (dataset.planPlaces ?? []).filter((p) => p.tripId === scopedTrip.id);
+    if (tripPlaces.length > 0) {
+      suggestions.push(`What places are planned in ${place}?`);
+    }
+
+    const hasRoad = dataset.transports.some(
+      (t) => t.tripId === scopedTrip.id && (t.mode === 'own_car' || t.mode === 'rental_car')
+    );
+    if (hasRoad) {
+      suggestions.push(`Road trip km & cost per km in ${place}`);
+    }
+
+    const otherTrip = sortedTrips.find((t) => t.id !== scopedTrip.id);
+    if (otherTrip) {
+      suggestions.push(`Compare ${place} vs ${formatTripShortName(otherTrip)}`);
+    }
+
     if (scopedTrip.budget > 0) {
       suggestions.push(`Did I stay under budget in ${place}?`);
     } else {
-      suggestions.push(`Which day cost the most in ${place}?`);
+      suggestions.push(`Write a caption for ${place}`);
     }
-    suggestions.push(`How much did I spend per day in ${place}?`);
-    suggestions.push(`Summarize my ${place} trip`);
-    return suggestions.slice(0, 4);
+
+    return Array.from(new Set(suggestions)).slice(0, 5);
   }
 
   if (latestTrip) {
@@ -961,24 +1021,31 @@ export function buildSuggestedQuestions(
     suggestions.push(`How much did I spend on my ${place} trip?`);
   }
 
-  if (dataset.trips.length >= 2) {
-    suggestions.push('How many countries have I visited?');
-    const sorted = [...dataset.trips].sort((a, b) =>
-      b.startDate.localeCompare(a.startDate)
-    );
-    const a = formatTripShortName(sorted[0]);
-    const b = formatTripShortName(sorted[1]);
+  if (sortedTrips.length >= 2) {
+    const a = formatTripShortName(sortedTrips[0]);
+    const b = formatTripShortName(sortedTrips[1]);
     if (a.toLowerCase() !== b.toLowerCase()) {
       suggestions.push(`Compare ${a} vs ${b}`);
     }
   }
 
-  const latestYear = latestTrip?.startDate?.slice(0, 4);
-  if (latestYear) {
-    suggestions.push(`Total spend in ${latestYear}`);
+  const anyUnpacked = (dataset.packingItems ?? []).some((p) => !p.packed);
+  if (anyUnpacked) {
+    suggestions.push(`What's left to pack?`);
   }
 
-  return Array.from(new Set(suggestions)).slice(0, 4);
+  const anyVaultDocs = (dataset.vaultDocs ?? []).length > 0;
+  if (anyVaultDocs) {
+    suggestions.push('Any expiring documents in my Vault?');
+  }
+
+  if (sortedTrips.length >= 1) {
+    suggestions.push('How many countries have I visited?');
+  }
+
+  suggestions.push(`Convert 50 EUR to ${dataset.homeCurrency || 'INR'}`);
+
+  return Array.from(new Set(suggestions)).slice(0, 5);
 }
 
 const HIGH_CONFIDENCE_STRUCTURED_INTENTS: RichQueryIntent[] = [
@@ -997,6 +1064,12 @@ const HIGH_CONFIDENCE_STRUCTURED_INTENTS: RichQueryIntent[] = [
   'flights_distance',
   'memories',
   'summary',
+  'plan_places',
+  'packing_status',
+  'transport_telemetry',
+  'vault_info',
+  'fx_convert',
+  'trip_caption',
 ];
 
 const SPECIFIC_NON_GENERIC_INTENTS = new Set<RichQueryIntent>(
@@ -1098,9 +1171,25 @@ export function parseDeterministicQueryPlan(
     poolStops
   );
 
-  const matchedTrips = scopedTrip
-    ? [scopedTrip]
-    : matchTripsInQuery(queryNorm, poolTrips, poolStops, geo);
+  const isCompareCueEarly = /\b(?:compare|compared|comparing|vs|versus|against)\b/.test(queryNorm);
+  const fullGeoForCompare =
+    scopedTrip && isCompareCueEarly
+      ? deriveGlobalTravelGeography(
+          dataset.trips,
+          dataset.flights,
+          dataset.transports,
+          dataset.stops
+        )
+      : geo;
+  const matchedTrips =
+    scopedTrip && !isCompareCueEarly
+      ? [scopedTrip]
+      : matchTripsInQuery(
+          queryNorm,
+          isCompareCueEarly ? dataset.trips : poolTrips,
+          isCompareCueEarly ? dataset.stops : poolStops,
+          fullGeoForCompare
+        );
 
   // Strip matched trip titles / cities BEFORE detecting categories so words inside a trip name
   // (e.g. "Cafe" in "Rasta Cafe", "Park" in "National Park", "Resort" in "Coorg Resort")
@@ -1169,18 +1258,19 @@ export function parseDeterministicQueryPlan(
 
   // Resolve tripIds with follow-up carryover
   let tripIds: string[] = matchedTrips.map((t) => t.id);
-  const isCompareCue = /\b(?:compare|vs|versus)\b/.test(queryNorm);
+  const isCompareCue = isCompareCueEarly;
 
-  if (
-    isCompareCue &&
-    tripIds.length === 1 &&
-    prevContext.activeTripIds.length > 0 &&
-    !tripIds.includes(prevContext.activeTripIds[0])
-  ) {
-    tripIds = [prevContext.activeTripIds[0], tripIds[0]];
+  if (isCompareCue && tripIds.length === 1) {
+    const partnerTripId =
+      (scopedTrip && scopedTrip.id !== tripIds[0] ? scopedTrip.id : null) ||
+      prevContext.activeTripIds.find((id) => id !== tripIds[0]) ||
+      null;
+    if (partnerTripId) {
+      tripIds = [partnerTripId, tripIds[0]];
+    }
   } else if (tripIds.length === 0 && isFollowUp && !scopedTrip) {
     tripIds = [...prevContext.activeTripIds];
-  } else if (scopedTrip) {
+  } else if (scopedTrip && tripIds.length === 0) {
     tripIds = [scopedTrip.id];
   }
 
@@ -1221,8 +1311,35 @@ export function parseDeterministicQueryPlan(
   const month =
     detectedMonth ?? (isFollowUp && matchedTrips.length === 0 ? prevContext.activeMonth : null);
 
+  // Ask 2.0 high-precision intents
+  const isFxConvertIntent = Boolean(
+    parseFxConversionFromText(rawQuery, dataset.homeCurrency || 'INR')
+  );
+  const isPackingIntent =
+    /\b(?:pack|packed|packing|unpacked|left to pack|packing list|did i pack|what s left to pack|whats left to pack)\b/.test(
+      queryNorm
+    );
+  const isVaultInfoIntent =
+    /\b(?:vault|passport\s+expir|visa|insurance|expiring\s+doc|document\s+expir|driving\s+license|policy\s+number|voucher)/.test(
+      queryNorm
+    ) && !/\b(?:stamp|stamps)\b/.test(queryNorm);
+  const isPlanPlacesIntent =
+    /\b(?:pinned|places planned|places to visit|places in|plan for day|day \d+ plan|itinerary for day|unvisited|not visited|still to visit|what places|my plan)\b/.test(
+      queryNorm
+    ) && !/\b(?:countries|country|stamps)\b/.test(queryNorm);
+  const isTransportTelemetryIntent =
+    /\b(?:road trip|odometer|km\/l|mileage|cost per km|cost\/km|how many km did i drive|how far did i drive|train pnr|bus pnr|platform|coach|berth|boarding point|bay number)\b/.test(
+      queryNorm
+    );
+  const isCaptionIntent =
+    /\b(?:caption|instagram|insta post|shareable recap|social post|write a post)\b/.test(
+      queryNorm
+    );
+
   // Detect high-precision intents
   const isGeographyIntent =
+    !isVaultInfoIntent &&
+    !isPlanPlacesIntent &&
     /\b(?:countries|country|cities|city|passport|stamps|transit hubs|layover|layovers|where have i been|where have we been|places i visited|places visited)\b/.test(
       queryNorm
     ) && !/\b(?:spend|spent|cost|how much|budget|bill|bills|expense|expenses)\b/.test(queryNorm);
@@ -1330,7 +1447,19 @@ export function parseDeterministicQueryPlan(
 
   let intent: RichQueryIntent = 'spend_total';
 
-  if (isGeographyIntent) {
+  if (isFxConvertIntent) {
+    intent = 'fx_convert';
+  } else if (isPackingIntent) {
+    intent = 'packing_status';
+  } else if (isVaultInfoIntent) {
+    intent = 'vault_info';
+  } else if (isCaptionIntent) {
+    intent = 'trip_caption';
+  } else if (isTransportTelemetryIntent) {
+    intent = 'transport_telemetry';
+  } else if (isPlanPlacesIntent) {
+    intent = 'plan_places';
+  } else if (isGeographyIntent) {
     intent = 'geography';
   } else if (isTripsOverviewIntent) {
     intent = 'trips_overview';
@@ -1418,6 +1547,30 @@ export function executeLedgerQueryPlan(
   const query = rawQuery.trim();
   const queryNorm = normalize(query);
   const homeCurr = (dataset.homeCurrency || 'USD').toUpperCase();
+
+  // Ask 2.0 Extended Intent Fast-Path
+  if (plan.intent === 'fx_convert') {
+    const parsedFx = parseFxConversionFromText(query, homeCurr);
+    if (parsedFx) {
+      return executeOfflineFxQuery(parsedFx, dataset);
+    }
+  }
+  if (plan.intent === 'plan_places') {
+    return executePlanPlacesQuery(dataset, plan.tripIds, query);
+  }
+  if (plan.intent === 'packing_status') {
+    return executePackingQuery(dataset, plan.tripIds, query);
+  }
+  if (plan.intent === 'transport_telemetry') {
+    return executeTransportTelemetryQuery(dataset, plan.tripIds, query);
+  }
+  if (plan.intent === 'vault_info') {
+    return executeVaultInfoQuery(dataset, plan.tripIds, query);
+  }
+  if (plan.intent === 'trip_caption') {
+    return executeTripCaptionQuery(dataset, plan.tripIds, query);
+  }
+
   const tripMap = new Map(dataset.trips.map((t) => [t.id, t]));
   const tripTitleOf = (tripId: string) => tripMap.get(tripId)?.title || 'Trip';
 

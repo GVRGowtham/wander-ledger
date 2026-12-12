@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Dimensions,
   Keyboard,
+  Linking,
   Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -19,12 +20,22 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
+import { generateId } from '../../db/database';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import {
   EMPTY_CONVERSATION_CONTEXT,
   LedgerConversationContext,
   RecentChatTurn,
 } from '../../services/ledgerChatTypes';
+import {
+  ChatActionPayload,
+  inferPackingCategory,
+  inferPlaceCategory,
+  PACKING_CATEGORY_META,
+  parseDeterministicWriteAction,
+  ParsedChatWriteIntent,
+  PLAN_PLACE_CATEGORY_META,
+} from '../../services/ledgerExtendedService';
 import {
   buildSuggestedQuestions,
   executeLedgerQueryPlan,
@@ -46,12 +57,21 @@ import {
   runLedgerNativeAgentTurn,
 } from '../../services/localAiService';
 import {
+  buildPlanPlaceMapsUrl,
+  resolvePlanPlaceLocationHint,
+} from '../../services/planAndPackingService';
+import {
   formatMoney,
   getCategoryMeta,
   ThemeColors,
   ThemeShadows,
 } from '../../theme/tokens';
-import { DistanceUnit } from '../../types/models';
+import {
+  DistanceUnit,
+  Expense,
+  PackingItem,
+  TripPlanPlace,
+} from '../../types/models';
 import {
   ReceiptLightboxItem,
   ReceiptLightboxModal,
@@ -74,6 +94,7 @@ interface ChatMessageItem {
   text: string;
   timestamp: number;
   answer?: LedgerAnswer;
+  action?: ChatActionPayload;
   deterministicReply?: string;
   aiReply?: string | null;
   aiReplyLoading?: boolean;
@@ -121,6 +142,16 @@ export const AskLedgerModal: React.FC<Props> = ({
     allStops,
     allStays,
     allMemories,
+    allPlanPlaces,
+    allPackingItems,
+    allVaultDocs,
+    addExpense,
+    removeExpense,
+    addPlanPlace,
+    removePlanPlace,
+    addPackingItemsBatch,
+    removePackingItemsBatch,
+    editPackingItem,
     fxRates,
     fxSnapshots,
   } = useApp();
@@ -176,6 +207,9 @@ export const AskLedgerModal: React.FC<Props> = ({
       stops: allStops,
       stays: allStays,
       memories: allMemories,
+      planPlaces: allPlanPlaces,
+      packingItems: allPackingItems,
+      vaultDocs: allVaultDocs,
       fxRates,
       fxSnapshots,
       homeCurrency,
@@ -189,6 +223,9 @@ export const AskLedgerModal: React.FC<Props> = ({
       allStops,
       allStays,
       allMemories,
+      allPlanPlaces,
+      allPackingItems,
+      allVaultDocs,
       fxRates,
       fxSnapshots,
       homeCurrency,
@@ -343,6 +380,320 @@ export const AskLedgerModal: React.FC<Props> = ({
     };
   }, [visible, scopedTripId, cancelPendingAutoScroll, stopTypewriter]);
 
+  const materializeWriteIntent = useCallback(
+    (
+      intent: ParsedChatWriteIntent
+    ): { action: ChatActionPayload; reply: string; chips: string[]; tags: string[] } | null => {
+      const targetTrip = trips.find((t) => t.id === intent.tripId);
+      if (!targetTrip) return null;
+
+      if (intent.action === 'add_expense' && intent.amount && intent.amount > 0) {
+        const currency = (intent.currency || targetTrip.homeCurrency || homeCurrency).toUpperCase();
+        const merchant = intent.merchant || 'Trip Expense';
+        const category = intent.expenseCategory || 'other';
+        const date = intent.date || new Date().toISOString().slice(0, 10);
+        const action: ChatActionPayload = {
+          type: 'expense_draft',
+          status: 'pending',
+          tripId: targetTrip.id,
+          tripTitle: targetTrip.title,
+          merchant,
+          amount: intent.amount,
+          currency,
+          category,
+          paymentMethod: intent.paymentMethod,
+          date,
+        };
+        const reply = `Ready to log ${formatMoney(intent.amount, currency)} at ${merchant} (${catMeta[category]?.label || category}) to ${targetTrip.title}. Tap Save below to confirm!`;
+        return {
+          action,
+          reply,
+          chips: [`How much did I spend on ${targetTrip.title}?`],
+          tags: [`⚡ Draft Expense`, targetTrip.title],
+        };
+      }
+
+      if (intent.action === 'add_place' && intent.placeTitle) {
+        const now = new Date().toISOString();
+        const newPlace: TripPlanPlace = {
+          id: generateId('place'),
+          tripId: targetTrip.id,
+          title: intent.placeTitle.trim(),
+          category: intent.placeCategory || inferPlaceCategory(intent.placeTitle),
+          dayNumber: intent.dayNumber,
+          timeHint: intent.timeHint,
+          address: intent.address,
+          visited: false,
+          sortOrder: allPlanPlaces.filter((p) => p.tripId === targetTrip.id).length,
+          createdAt: now,
+        };
+        addPlanPlace(newPlace);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        const tripStays = allStays.filter((s) => s.tripId === targetTrip.id);
+        const tripStops = allStops.filter((s) => s.tripId === targetTrip.id);
+        const { cityHint, countryHint } = resolvePlanPlaceLocationHint(
+          newPlace,
+          targetTrip,
+          tripStays,
+          tripStops
+        );
+        const mapsUrl = buildPlanPlaceMapsUrl(newPlace, cityHint, countryHint);
+        const dayStr = newPlace.dayNumber ? ` for Day ${newPlace.dayNumber}` : '';
+        const timeStr = newPlace.timeHint ? ` (${newPlace.timeHint})` : '';
+        return {
+          action: {
+            type: 'place_added',
+            status: 'saved',
+            tripId: targetTrip.id,
+            tripTitle: targetTrip.title,
+            place: newPlace,
+            mapsUrl,
+          },
+          reply: `Pinned "${newPlace.title}"${dayStr}${timeStr} to ${targetTrip.title}'s Plan tab!`,
+          chips: [
+            newPlace.dayNumber
+              ? `What's my plan for Day ${newPlace.dayNumber}?`
+              : `What places are planned in ${targetTrip.title}?`,
+          ],
+          tags: [`📍 Added to Plan`, targetTrip.title],
+        };
+      }
+
+      if (
+        (intent.action === 'add_packing' ||
+          intent.action === 'check_packing' ||
+          intent.action === 'uncheck_packing') &&
+        intent.packingItems &&
+        intent.packingItems.length > 0
+      ) {
+        const tripPacking = allPackingItems.filter((p) => p.tripId === targetTrip.id);
+
+        if (intent.action === 'add_packing') {
+          const existingKeys = new Set(tripPacking.map((p) => p.label.trim().toLowerCase()));
+          const now = new Date().toISOString();
+          const toInsert: PackingItem[] = [];
+          for (const rawLabel of intent.packingItems) {
+            const label = rawLabel.trim();
+            if (!label || existingKeys.has(label.toLowerCase())) continue;
+            existingKeys.add(label.toLowerCase());
+            toInsert.push({
+              id: generateId('pack'),
+              tripId: targetTrip.id,
+              label,
+              category: intent.packingCategory || inferPackingCategory(label),
+              packed: false,
+              quantity: 1,
+              sortOrder: tripPacking.length + toInsert.length,
+              createdAt: now,
+            });
+          }
+          if (toInsert.length === 0) {
+            return {
+              action: {
+                type: 'packing_updated',
+                status: 'saved',
+                tripId: targetTrip.id,
+                tripTitle: targetTrip.title,
+                mode: 'add',
+                itemLabels: intent.packingItems,
+                addedIds: [],
+              },
+              reply: `Those items are already on your ${targetTrip.title} packing list!`,
+              chips: [`What's left to pack for ${targetTrip.title}?`],
+              tags: [`🎒 Packing`, targetTrip.title],
+            };
+          }
+          addPackingItemsBatch(toInsert);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          const labels = toInsert.map((i) => i.label);
+          return {
+            action: {
+              type: 'packing_updated',
+              status: 'saved',
+              tripId: targetTrip.id,
+              tripTitle: targetTrip.title,
+              mode: 'add',
+              itemLabels: labels,
+              addedIds: toInsert.map((i) => i.id),
+            },
+            reply: `Added ${labels.join(', ')} to your ${targetTrip.title} packing list!`,
+            chips: [`What's left to pack for ${targetTrip.title}?`],
+            tags: [`🎒 +${toInsert.length} Packing`, targetTrip.title],
+          };
+        }
+
+        // check_packing / uncheck_packing
+        const nextPacked = intent.action === 'check_packing';
+        const toggledItems: Array<{ id: string; prevPacked: boolean }> = [];
+        const matchedLabels: string[] = [];
+        for (const queryItem of intent.packingItems) {
+          const qLow = queryItem.toLowerCase();
+          const hit = tripPacking.find(
+            (p) =>
+              p.label.toLowerCase() === qLow ||
+              p.label.toLowerCase().includes(qLow) ||
+              qLow.includes(p.label.toLowerCase())
+          );
+          if (hit && !toggledItems.some((t) => t.id === hit.id)) {
+            toggledItems.push({ id: hit.id, prevPacked: hit.packed });
+            matchedLabels.push(hit.label);
+            editPackingItem({ ...hit, packed: nextPacked });
+          }
+        }
+        if (toggledItems.length === 0) {
+          return {
+            action: {
+              type: 'packing_updated',
+              status: 'saved',
+              tripId: targetTrip.id,
+              tripTitle: targetTrip.title,
+              mode: nextPacked ? 'check' : 'uncheck',
+              itemLabels: [],
+              toggledItems: [],
+            },
+            reply: `I couldn't find "${intent.packingItems.join(', ')}" on your ${targetTrip.title} packing list yet. Say "Add ${intent.packingItems[0]} to my packing list" to add it!`,
+            chips: [`Add ${intent.packingItems[0]} to my packing list`, `What's left to pack?`],
+            tags: [`🎒 Packing`, targetTrip.title],
+          };
+        }
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        return {
+          action: {
+            type: 'packing_updated',
+            status: 'saved',
+            tripId: targetTrip.id,
+            tripTitle: targetTrip.title,
+            mode: nextPacked ? 'check' : 'uncheck',
+            itemLabels: matchedLabels,
+            toggledItems,
+          },
+          reply: nextPacked
+            ? `Checked off ${matchedLabels.join(', ')} as packed in ${targetTrip.title}!`
+            : `Unchecked ${matchedLabels.join(', ')} in ${targetTrip.title}.`,
+          chips: [`What's left to pack for ${targetTrip.title}?`],
+          tags: [`🎒 Packing Updated`, targetTrip.title],
+        };
+      }
+
+      return null;
+    },
+    [
+      trips,
+      homeCurrency,
+      catMeta,
+      allPlanPlaces,
+      allStays,
+      allStops,
+      allPackingItems,
+      addPlanPlace,
+      addPackingItemsBatch,
+      editPackingItem,
+    ]
+  );
+
+  const handleConfirmExpenseDraft = useCallback(
+    (msgId: string, action: Extract<ChatActionPayload, { type: 'expense_draft' }>) => {
+      if (action.status !== 'pending') return;
+      const targetTrip = trips.find((t) => t.id === action.tripId);
+      const targetHomeCurr = (targetTrip?.homeCurrency || homeCurrency || 'INR').toUpperCase();
+      const fromRate = fxRates[action.currency.toUpperCase()] ?? 1;
+      const toRate = fxRates[targetHomeCurr] ?? 1;
+      const fxRateUsed =
+        action.currency.toUpperCase() === targetHomeCurr
+          ? 1
+          : Number((toRate / fromRate).toFixed(6));
+      const homeAmount = Math.round((action.amount * fxRateUsed + Number.EPSILON) * 100) / 100;
+      const newExp: Expense = {
+        id: generateId('exp'),
+        tripId: action.tripId,
+        merchant: action.merchant,
+        category: action.category,
+        localAmount: action.amount,
+        localCurrency: action.currency,
+        homeAmount,
+        homeCurrency: targetHomeCurr,
+        fxRateUsed,
+        expenseDate: action.date,
+        paymentMethod: action.paymentMethod,
+        createdAt: new Date().toISOString(),
+      };
+      addExpense(newExp);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.action?.type === 'expense_draft'
+            ? {
+                ...m,
+                action: {
+                  ...m.action,
+                  status: 'saved',
+                  savedExpenseId: newExp.id,
+                },
+              }
+            : m
+        )
+      );
+    },
+    [addExpense]
+  );
+
+  const handleCancelExpenseDraft = useCallback((msgId: string) => {
+    Haptics.selectionAsync().catch(() => {});
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.action?.type === 'expense_draft'
+          ? { ...m, action: { ...m.action, status: 'cancelled' } }
+          : m
+      )
+    );
+  }, []);
+
+  const handleUndoChatAction = useCallback(
+    (msgId: string, action: ChatActionPayload) => {
+      Haptics.selectionAsync().catch(() => {});
+      if (action.type === 'expense_draft' && action.savedExpenseId) {
+        removeExpense(action.savedExpenseId);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId && m.action?.type === 'expense_draft'
+              ? { ...m, action: { ...m.action, status: 'cancelled', savedExpenseId: undefined } }
+              : m
+          )
+        );
+        return;
+      }
+      if (action.type === 'place_added' && action.status === 'saved') {
+        removePlanPlace(action.place.id);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId && m.action?.type === 'place_added'
+              ? { ...m, action: { ...m.action, status: 'undone' } }
+              : m
+          )
+        );
+        return;
+      }
+      if (action.type === 'packing_updated' && action.status === 'saved') {
+        if (action.addedIds && action.addedIds.length > 0) {
+          removePackingItemsBatch(action.addedIds);
+        } else if (action.toggledItems && action.toggledItems.length > 0) {
+          for (const t of action.toggledItems) {
+            const current = allPackingItems.find((p) => p.id === t.id);
+            if (current) editPackingItem({ ...current, packed: t.prevPacked });
+          }
+        }
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId && m.action?.type === 'packing_updated'
+              ? { ...m, action: { ...m.action, status: 'undone' } }
+              : m
+          )
+        );
+      }
+    },
+    [removeExpense, removePlanPlace, removePackingItemsBatch, allPackingItems, editPackingItem]
+  );
+
   const sendMessage = useCallback(
     async (
       rawText: string,
@@ -378,6 +729,55 @@ export const AskLedgerModal: React.FC<Props> = ({
             : m.aiReply || m.deterministicReply || m.answer?.headline || m.text,
       }));
 
+      const userBubble: ChatMessageItem = {
+        id: userMsgId,
+        role: 'user',
+        text: clean,
+        timestamp: Date.now(),
+      };
+
+      // Option A Fast-Path for clear conversational write commands ("Add ₹450...", "Pin Deer Park...", "Add umbrella to packing list", "Mark passport as packed")
+      const directWrite = parseDeterministicWriteAction(
+        clean,
+        dataset,
+        convContext,
+        effectiveScopedTripId
+      );
+      if (directWrite) {
+        const materialized = materializeWriteIntent(directWrite);
+        if (materialized) {
+          setConvContext((prev) => ({
+            ...prev,
+            activeTripIds: [directWrite.tripId],
+            lastToolSummary: materialized.reply.slice(0, 140),
+          }));
+          const assistantBubble: ChatMessageItem = {
+            id: assistantMsgId,
+            role: 'assistant',
+            text: materialized.reply,
+            timestamp: Date.now(),
+            action: materialized.action,
+            deterministicReply: materialized.reply,
+            aiReply: null,
+            aiReplyLoading: false,
+            planning: false,
+            revealChars: materialized.reply.length,
+            revealDone: true,
+            resolvedBy: 'deterministic',
+            followUpChips: materialized.chips,
+            appliedFilterTags: materialized.tags,
+          };
+          setMessages((prev) => [
+            ...prev.map((m) =>
+              m.role === 'assistant' ? { ...m, revealDone: true } : m
+            ),
+            userBubble,
+            assistantBubble,
+          ]);
+          return;
+        }
+      }
+
       const deterministicPlan = parseDeterministicQueryPlan(
         clean,
         dataset,
@@ -390,13 +790,6 @@ export const AskLedgerModal: React.FC<Props> = ({
         willUseAi &&
         !opts?.fromChip &&
         shouldUseNanoNlu(clean, deterministicPlan, convContext);
-
-      const userBubble: ChatMessageItem = {
-        id: userMsgId,
-        role: 'user',
-        text: clean,
-        timestamp: Date.now(),
-      };
 
       // Instant deterministic path when Gemini Nano Auto mode is OFF or unavailable
       if (!willUseAi) {
@@ -468,6 +861,10 @@ export const AskLedgerModal: React.FC<Props> = ({
         if (activeReqIdRef.current !== reqId) return;
 
         if (nativeTurn) {
+          const materializedAction = nativeTurn.writeIntent
+            ? materializeWriteIntent(nativeTurn.writeIntent)
+            : null;
+          const finalReplyText = materializedAction?.reply || nativeTurn.reply;
           setConvContext(nativeTurn.nextContext);
           setNativeContents(nativeTurn.nextNativeContents);
           setMessages((prev) =>
@@ -475,23 +872,24 @@ export const AskLedgerModal: React.FC<Props> = ({
               m.id === assistantMsgId
                 ? {
                     ...m,
-                    text: nativeTurn.deterministicReply,
-                    answer: nativeTurn.answer,
-                    deterministicReply: nativeTurn.deterministicReply,
-                    aiReply: nativeTurn.reply,
+                    text: materializedAction?.reply || nativeTurn.deterministicReply,
+                    answer: materializedAction ? undefined : nativeTurn.answer,
+                    action: materializedAction?.action,
+                    deterministicReply: materializedAction?.reply || nativeTurn.deterministicReply,
+                    aiReply: finalReplyText,
                     planning: false,
                     aiReplyLoading: false,
                     revealChars: 0,
                     revealDone: false,
                     resolvedBy: 'nano_tools',
                     toolsUsed: nativeTurn.toolsUsed,
-                    followUpChips: nativeTurn.followUpChips,
-                    appliedFilterTags: nativeTurn.appliedFilterTags,
+                    followUpChips: materializedAction?.chips || nativeTurn.followUpChips,
+                    appliedFilterTags: materializedAction?.tags || nativeTurn.appliedFilterTags,
                   }
                 : m
             )
           );
-          startTypewriterReveal(assistantMsgId, nativeTurn.reply);
+          startTypewriterReveal(assistantMsgId, finalReplyText);
           return;
         }
       }
@@ -573,6 +971,7 @@ export const AskLedgerModal: React.FC<Props> = ({
       cancelPendingAutoScroll,
       convContext,
       dataset,
+      materializeWriteIntent,
       messages,
       nativeContents,
       nativeSessionId,
@@ -1261,6 +1660,323 @@ export const AskLedgerModal: React.FC<Props> = ({
                                     </View>
                                   </TouchableOpacity>
                                 ))}
+                            </View>
+                          )}
+
+                          {answer.fxConversion && (
+                            <View style={styles.fxCard}>
+                              <Text style={styles.fxCardMain}>
+                                {formatMoney(answer.fxConversion.amount, answer.fxConversion.from)}{' '}
+                                = {formatMoney(answer.fxConversion.converted, answer.fxConversion.to)}
+                              </Text>
+                              <Text style={styles.fxCardSub}>{answer.subline}</Text>
+                            </View>
+                          )}
+
+                          {answer.matchedPlaces && answer.matchedPlaces.length > 0 && (
+                            <View style={styles.subBlockFirst}>
+                              <Text style={styles.sectionMicro}>
+                                PINNED PLACES ({answer.matchedPlaces.length})
+                              </Text>
+                              {answer.matchedPlaces.slice(0, 6).map(({ place, tripTitle, mapsUrl }) => {
+                                const pMeta =
+                                  PLAN_PLACE_CATEGORY_META[place.category] ??
+                                  PLAN_PLACE_CATEGORY_META.sight;
+                                return (
+                                  <View key={place.id} style={styles.hitRow}>
+                                    <View
+                                      style={[
+                                        styles.hitIconBox,
+                                        { backgroundColor: colors.emeraldSoft },
+                                      ]}
+                                    >
+                                      <Text style={styles.hitIcon}>{pMeta.emoji}</Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text style={styles.hitTitle} numberOfLines={1}>
+                                        {place.title}
+                                        {place.visited ? ' ✓' : ''}
+                                      </Text>
+                                      <Text style={styles.hitSub} numberOfLines={1}>
+                                        {place.dayNumber ? `Day ${place.dayNumber}` : 'Anytime'}
+                                        {place.timeHint ? ` · ${place.timeHint}` : ''} · {tripTitle}
+                                      </Text>
+                                    </View>
+                                    <TouchableOpacity
+                                      onPress={() => {
+                                        Haptics.selectionAsync().catch(() => {});
+                                        Linking.openURL(mapsUrl).catch(() => {});
+                                      }}
+                                      style={styles.miniActionPill}
+                                      activeOpacity={0.82}
+                                    >
+                                      <Text style={styles.miniActionPillText}>🗺️ Maps</Text>
+                                    </TouchableOpacity>
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+
+                          {answer.matchedPacking && answer.matchedPacking.length > 0 && (
+                            <View style={styles.subBlockFirst}>
+                              <Text style={styles.sectionMicro}>
+                                PACKING CHECKLIST ({answer.matchedPacking.length})
+                              </Text>
+                              {answer.matchedPacking.slice(0, 8).map(({ item }) => {
+                                const liveItem =
+                                  allPackingItems.find((p) => p.id === item.id) ?? item;
+                                const catInfo =
+                                  PACKING_CATEGORY_META[liveItem.category] ??
+                                  PACKING_CATEGORY_META.essentials;
+                                return (
+                                  <TouchableOpacity
+                                    key={liveItem.id}
+                                    onPress={() => {
+                                      Haptics.selectionAsync().catch(() => {});
+                                      editPackingItem({ ...liveItem, packed: !liveItem.packed });
+                                    }}
+                                    style={styles.hitRow}
+                                    activeOpacity={0.82}
+                                  >
+                                    <View
+                                      style={[
+                                        styles.packMiniBox,
+                                        liveItem.packed && styles.packMiniBoxDone,
+                                      ]}
+                                    >
+                                      <Text style={styles.packMiniCheck}>
+                                        {liveItem.packed ? '✓' : ''}
+                                      </Text>
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <Text
+                                        style={[
+                                          styles.hitTitle,
+                                          liveItem.packed && {
+                                            textDecorationLine: 'line-through',
+                                            color: colors.inkMuted,
+                                          },
+                                        ]}
+                                        numberOfLines={1}
+                                      >
+                                        {liveItem.label}
+                                        {liveItem.quantity && liveItem.quantity > 1
+                                          ? ` ×${liveItem.quantity}`
+                                          : ''}
+                                      </Text>
+                                      <Text style={styles.hitSub}>
+                                        {catInfo.emoji} {catInfo.label} · tap to{' '}
+                                        {liveItem.packed ? 'uncheck' : 'pack'}
+                                      </Text>
+                                    </View>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
+                          )}
+
+                          {answer.matchedVaultDocs && answer.matchedVaultDocs.length > 0 && (
+                            <View style={styles.subBlockFirst}>
+                              <Text style={styles.sectionMicro}>
+                                TRAVEL VAULT METADATA ({answer.matchedVaultDocs.length})
+                              </Text>
+                              {answer.matchedVaultDocs.slice(0, 6).map(({ doc, tripTitle, expiryLabel, severity }) => (
+                                <View key={doc.id} style={styles.hitRow}>
+                                  <View
+                                    style={[
+                                      styles.hitIconBox,
+                                      {
+                                        backgroundColor:
+                                          severity === 'expired'
+                                            ? colors.roseSoft
+                                            : severity === 'soon'
+                                              ? colors.amberSoft
+                                              : colors.indigoSoft,
+                                      },
+                                    ]}
+                                  >
+                                    <Text style={styles.hitIcon}>
+                                      {doc.isProtected ? '🔒' : '📄'}
+                                    </Text>
+                                  </View>
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={styles.hitTitle} numberOfLines={1}>
+                                      {doc.title}
+                                    </Text>
+                                    <Text style={styles.hitSub} numberOfLines={1}>
+                                      {tripTitle}
+                                      {doc.referenceCode ? ` · Ref ${doc.referenceCode}` : ''}
+                                    </Text>
+                                  </View>
+                                  <View
+                                    style={[
+                                      styles.vaultExpPill,
+                                      severity === 'expired' && {
+                                        backgroundColor: colors.roseSoft,
+                                        borderColor: colors.roseBorder,
+                                      },
+                                      severity === 'soon' && {
+                                        backgroundColor: colors.amberSoft,
+                                        borderColor: colors.amberBorder,
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.vaultExpText,
+                                        severity === 'expired' && { color: colors.rose },
+                                        severity === 'soon' && { color: colors.amberText },
+                                      ]}
+                                    >
+                                      {expiryLabel}
+                                    </Text>
+                                  </View>
+                                </View>
+                              ))}
+                            </View>
+                          )}
+                        </View>
+                      )}
+
+                      {/* OPTION A: INTERACTIVE CHAT WRITE ACTION CARD */}
+                      {msg.action && (
+                        <View style={styles.actionCard}>
+                          {msg.action.type === 'expense_draft' && (
+                            <>
+                              <View style={styles.actionCardTop}>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.actionCardEyebrow}>
+                                    {msg.action.status === 'saved'
+                                      ? '✅ EXPENSE SAVED'
+                                      : msg.action.status === 'cancelled'
+                                        ? 'CANCELLED'
+                                        : '⚡ CONFIRM EXPENSE'}
+                                  </Text>
+                                  <Text style={styles.actionCardTitle} numberOfLines={1}>
+                                    {msg.action.merchant}
+                                  </Text>
+                                  <Text style={styles.actionCardSub}>
+                                    {catMeta[msg.action.category]?.emoji || '🧾'}{' '}
+                                    {catMeta[msg.action.category]?.label || msg.action.category} ·{' '}
+                                    {msg.action.tripTitle}
+                                    {msg.action.paymentMethod ? ` · ${msg.action.paymentMethod}` : ''}
+                                  </Text>
+                                </View>
+                                <Text style={styles.actionCardAmt}>
+                                  {formatMoney(msg.action.amount, msg.action.currency)}
+                                </Text>
+                              </View>
+                              {msg.action.status === 'pending' && (
+                                <View style={styles.actionBtnRow}>
+                                  <TouchableOpacity
+                                    style={styles.actionPrimaryBtn}
+                                    onPress={() =>
+                                      handleConfirmExpenseDraft(
+                                        msg.id,
+                                        msg.action as Extract<ChatActionPayload, { type: 'expense_draft' }>
+                                      )
+                                    }
+                                    activeOpacity={0.85}
+                                  >
+                                    <Text style={styles.actionPrimaryBtnText}>✓ Save Expense</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleCancelExpenseDraft(msg.id)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>Cancel</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+                              {msg.action.status === 'saved' && (
+                                <View style={styles.actionBtnRow}>
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>↺ Undo</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+                            </>
+                          )}
+
+                          {msg.action.type === 'place_added' && (
+                            <View style={styles.actionCardTop}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.actionCardEyebrow}>
+                                  {msg.action.status === 'undone'
+                                    ? 'REMOVED FROM PLAN'
+                                    : '📍 PINNED TO PLAN'}
+                                </Text>
+                                <Text style={styles.actionCardTitle} numberOfLines={1}>
+                                  {msg.action.place.title}
+                                </Text>
+                                <Text style={styles.actionCardSub}>
+                                  {msg.action.place.dayNumber
+                                    ? `Day ${msg.action.place.dayNumber}`
+                                    : 'Anytime'}
+                                  {msg.action.place.timeHint
+                                    ? ` · ${msg.action.place.timeHint}`
+                                    : ''}{' '}
+                                  · {msg.action.tripTitle}
+                                </Text>
+                              </View>
+                              {msg.action.status === 'saved' && (
+                                <View style={{ flexDirection: 'row', gap: 6 }}>
+                                  <TouchableOpacity
+                                    style={styles.miniActionPill}
+                                    onPress={() =>
+                                      Linking.openURL(
+                                        (msg.action as Extract<ChatActionPayload, { type: 'place_added' }>).mapsUrl
+                                      ).catch(() => {})
+                                    }
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.miniActionPillText}>🗺️ Maps</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>Undo</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
+                            </View>
+                          )}
+
+                          {msg.action.type === 'packing_updated' && (
+                            <View style={styles.actionCardTop}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.actionCardEyebrow}>
+                                  {msg.action.status === 'undone'
+                                    ? 'PACKING CHANGE UNDONE'
+                                    : '🎒 PACKING UPDATED'}
+                                </Text>
+                                <Text style={styles.actionCardTitle} numberOfLines={2}>
+                                  {msg.action.itemLabels.length > 0
+                                    ? msg.action.itemLabels.join(', ')
+                                    : 'No matching items'}
+                                </Text>
+                                <Text style={styles.actionCardSub}>{msg.action.tripTitle}</Text>
+                              </View>
+                              {msg.action.status === 'saved' &&
+                                ((msg.action.addedIds && msg.action.addedIds.length > 0) ||
+                                  (msg.action.toggledItems &&
+                                    msg.action.toggledItems.length > 0)) && (
+                                  <TouchableOpacity
+                                    style={styles.actionGhostBtn}
+                                    onPress={() => handleUndoChatAction(msg.id, msg.action!)}
+                                    activeOpacity={0.82}
+                                  >
+                                    <Text style={styles.actionGhostBtnText}>↺ Undo</Text>
+                                  </TouchableOpacity>
+                                )}
                             </View>
                           )}
                         </View>
@@ -2130,5 +2846,134 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       fontWeight: '900',
       color: '#FFFFFF',
       marginTop: -1,
+    },
+    fxCard: {
+      backgroundColor: COLORS.emeraldSoft,
+      borderRadius: 14,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: COLORS.emeraldBorder,
+      gap: 3,
+    },
+    fxCardMain: {
+      fontSize: 16,
+      fontWeight: '900',
+      color: COLORS.emeraldText,
+    },
+    fxCardSub: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: COLORS.inkMuted,
+    },
+    miniActionPill: {
+      backgroundColor: COLORS.emeraldSoft,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.emeraldBorder,
+    },
+    miniActionPillText: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.emeraldText,
+    },
+    packMiniBox: {
+      width: 22,
+      height: 22,
+      borderRadius: 7,
+      borderWidth: 2,
+      borderColor: COLORS.coral,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    packMiniBoxDone: {
+      backgroundColor: COLORS.emerald,
+      borderColor: COLORS.emerald,
+    },
+    packMiniCheck: {
+      fontSize: 12,
+      fontWeight: '900',
+      color: '#FFFFFF',
+    },
+    vaultExpPill: {
+      backgroundColor: COLORS.surfaceMuted,
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    vaultExpText: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
+    },
+    actionCard: {
+      marginTop: 10,
+      backgroundColor: COLORS.surfaceMuted,
+      borderRadius: 15,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: COLORS.coralBorder,
+      gap: 10,
+    },
+    actionCardTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    actionCardEyebrow: {
+      fontSize: 10,
+      fontWeight: '900',
+      color: COLORS.coralDark,
+      letterSpacing: 0.4,
+    },
+    actionCardTitle: {
+      fontSize: 14,
+      fontWeight: '900',
+      color: COLORS.ink,
+      marginTop: 2,
+    },
+    actionCardSub: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: COLORS.inkMuted,
+      marginTop: 2,
+    },
+    actionCardAmt: {
+      fontSize: 16,
+      fontWeight: '900',
+      color: COLORS.ink,
+    },
+    actionBtnRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    actionPrimaryBtn: {
+      backgroundColor: COLORS.coral,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 99,
+    },
+    actionPrimaryBtnText: {
+      fontSize: 12,
+      fontWeight: '900',
+      color: '#FFFFFF',
+    },
+    actionGhostBtn: {
+      backgroundColor: COLORS.card,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+    },
+    actionGhostBtnText: {
+      fontSize: 11.5,
+      fontWeight: '800',
+      color: COLORS.inkMuted,
     },
   });
