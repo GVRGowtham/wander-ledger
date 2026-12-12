@@ -10,7 +10,7 @@ Your landing page and Privacy Policy auto-deploy from `main / docs` to Firebase 
 - **Website URL:** `https://wanderers-ledger.web.app/`
 - **Privacy Policy URL:** `https://wanderers-ledger.web.app/privacy.html`
 - **Account / Backup Deletion URL:** `https://wanderers-ledger.web.app/privacy.html#account-deletion`
-- **Illustrated User Manual (26-Page PDF):** `https://wanderers-ledger.web.app/Wanderers_Ledger_User_Manual_v0.14.0.pdf`
+- **Illustrated User Manual (26-Page PDF):** `https://wanderers-ledger.web.app/Wanderers_Ledger_User_Manual_v0.15.0.pdf`
 
 ---
 
@@ -172,6 +172,6 @@ Go to **Policy and programs → App content** and verify every section:
 | `01 - Releases/` | `WanderersLedger-v0.15.0-release.aab` (`versionCode 50`, signed) |
 | `02 - Signing Keys/` | `wanderledger-upload-key.jks`, `keystore.properties`, `KEYSTORE-CREDENTIALS.txt` |
 | `03 - Play Store Assets/` | `PLAY_CONSOLE_LAUNCH_PACK.md`, `privacy.html`, `play_store_icon_512.png`, `play_store_feature_graphic_1024x500.png`, `Play Store Screenshots/01_…08_.png` |
-| `04 - Docs & Media/` | `Wanderers_Ledger_User_Manual_v0.14.0.pdf` (26 pages), `Wanderers_Ledger_Story_v0.14.0.mp4` (~85s vertical walkthrough) |
+| `04 - Docs & Media/` | `Wanderers_Ledger_User_Manual_v0.15.0.pdf` (26 pages), `Wanderers_Ledger_Story_v0.15.0.mp4` (~107s vertical walkthrough) |
 | `05 - Early Access/` | Early Access Google Form & sign-up responses sheet |
 | `06 - Archive/` | Archived superseded manuals, videos, APKs/AABs, and `v0.5.0` Play Store graphics |
