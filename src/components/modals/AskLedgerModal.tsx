@@ -1139,7 +1139,10 @@ export const AskLedgerModal: React.FC<Props> = ({
         style={[
           styles.root,
           {
-            paddingTop: Platform.OS === 'android' ? 12 : Math.max(insets.top, 14) + 6,
+            paddingTop:
+              Platform.OS === 'android'
+                ? Math.max(insets.top, StatusBar.currentHeight ?? 36, 36) + 8
+                : Math.max(insets.top, 14) + 6,
             paddingBottom: effectiveBottomPad,
           },
         ]}

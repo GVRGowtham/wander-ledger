@@ -73,6 +73,7 @@ const VIBE_GRADIENT_COLORS: Record<Trip['vibe'], [string, string, string]> = {
   japan: ['#2D1B36', '#9D174D', '#F97316'],
   coastal: ['#0C2D48', '#0369A1', '#38BDF8'],
   alpine: ['#0F172A', '#1E3A8A', '#60A5FA'],
+  forest: ['#022C22', '#065F46', '#34D399'],
   tropical: ['#064E3B', '#0D9488', '#34D399'],
   desert: ['#431407', '#C2410C', '#F59E0B'],
   city: ['#1E1B4B', '#6D28D9', '#EC4899'],

@@ -879,7 +879,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderRadius: 99,
       borderWidth: 1,
       borderColor: COLORS.border,
-      maxWidth: 200,
+      maxWidth: '100%',
     },
     chipActive: {
       backgroundColor: COLORS.coral,

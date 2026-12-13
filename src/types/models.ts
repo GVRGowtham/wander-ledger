@@ -2,6 +2,7 @@ export type TripVibe =
   | 'japan'
   | 'coastal'
   | 'alpine'
+  | 'forest'
   | 'tropical'
   | 'desert'
   | 'city';

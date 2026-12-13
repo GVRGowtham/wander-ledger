@@ -477,7 +477,7 @@ export function buildDemoTripsBundle(options: {
     endDate: roadEnd,
     homeCurrency,
     budget: Math.round(roadBudget),
-    vibe: 'alpine',
+    vibe: 'forest',
     isShared: false,
     coTravelers: [],
     lat: 11.5736,

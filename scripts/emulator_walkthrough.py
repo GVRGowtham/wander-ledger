@@ -304,20 +304,20 @@ def main() -> int:
     screencap(out_dir, "10_trips_hub_scrolled.png", log_lines)
     swipe(540, 750, 540, 1750, dur_ms=420, wait_s=1.4)
 
-    # 11. Global Pocket FX Converter modal from Trips Hub header
-    if tap_match(log_lines, desc="Pocket FX Converter", max_y=450, wait_s=1.8):
+    # 11. Global Currency Converter modal from Trips Hub quick actions bar
+    if tap_match(log_lines, desc="Pocket FX Converter", max_y=550, wait_s=1.8):
         screencap(out_dir, "11_pocket_fx_modal.png", log_lines)
         press_back(wait_s=1.4)
 
-    # 12. Quick Add Expense (⚡ Spend) modal from Trips Hub header
-    if tap_match(log_lines, desc="Quick Add Expense", max_y=450, wait_s=1.8) or tap_match(
-        log_lines, text="Spend", max_y=450, wait_s=1.8
+    # 12. Quick Add Expense (Quick Spend) modal from Trips Hub quick actions bar
+    if tap_match(log_lines, desc="Quick Add Expense", max_y=550, wait_s=1.8) or tap_match(
+        log_lines, text="Spend", max_y=550, wait_s=1.8
     ):
         screencap(out_dir, "12_quick_add_spend.png", log_lines)
         press_back(wait_s=1.4)
 
     # 13. Ask My Ledger 2.0 modal from Trips Hub search bar (✨ Ask pill on right)
-    if tap_match(log_lines, text="Ask", min_x=650, max_y=650, wait_s=2.0):
+    if tap_match(log_lines, text="Ask", min_x=650, max_y=900, wait_s=2.0):
         screencap(out_dir, "13_ask_ledger_modal.png", log_lines)
         press_back(wait_s=1.4)
 

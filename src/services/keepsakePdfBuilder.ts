@@ -139,6 +139,7 @@ const VIBE_BACKDROPS: Record<Trip['vibe'], string> = {
   japan: 'linear-gradient(155deg, #2D1B36 0%, #9D174D 45%, #F97316 100%)',
   coastal: 'linear-gradient(155deg, #0C2D48 0%, #0369A1 50%, #38BDF8 100%)',
   alpine: 'linear-gradient(155deg, #0F172A 0%, #1E3A8A 50%, #60A5FA 100%)',
+  forest: 'linear-gradient(155deg, #022C22 0%, #065F46 52%, #34D399 100%)',
   tropical: 'linear-gradient(155deg, #064E3B 0%, #0D9488 52%, #34D399 100%)',
   desert: 'linear-gradient(155deg, #431407 0%, #C2410C 52%, #F59E0B 100%)',
   city: 'linear-gradient(155deg, #1E1B4B 0%, #6D28D9 52%, #EC4899 100%)',

@@ -70,6 +70,7 @@ export function buildHashtags(
     japan: ['japantravel', 'kyotodiaries'],
     coastal: ['coastalvibes', 'seasideescape'],
     alpine: ['mountainmagic', 'alpinelife'],
+    forest: ['forestescape', 'roadtripvibes'],
     tropical: ['islandtime', 'sunsoaked'],
     desert: ['goldenhour', 'desertglow'],
     city: ['cityescapes', 'urbanwanderer'],

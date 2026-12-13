@@ -236,34 +236,58 @@ export const TripsHubScreen: React.FC<Props> = ({
         </TouchableOpacity>
 
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => setFxModalOpen(true)}
-            activeOpacity={0.82}
-            accessibilityLabel="Pocket FX Converter"
-          >
-            <Ionicons name="swap-horizontal" size={18} color={colors.ink} />
-          </TouchableOpacity>
-          {trips.length > 0 && (
+          {onOpenSettings && (
             <TouchableOpacity
-              style={styles.quickAddPill}
-              onPress={() => {
-                setQuickAddPrefill({});
-                setQuickAddOpen(true);
-              }}
+              style={styles.headerIconBtn}
+              onPress={onOpenSettings}
               activeOpacity={0.82}
-              accessibilityLabel="Quick Add Expense"
+              accessibilityLabel="Settings & Backup"
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-                <Ionicons name="flash" size={13} color={colors.indigo} />
-                <Text style={styles.quickAddPillText}>Spend</Text>
-              </View>
+              <Ionicons name="settings-outline" size={18} color={colors.ink} />
             </TouchableOpacity>
           )}
           <TouchableOpacity style={styles.newTripPill} onPress={onNewTrip} activeOpacity={0.8}>
             <Text style={styles.newTripPillText}>+ Trip</Text>
           </TouchableOpacity>
         </View>
+      </View>
+
+      {/* Clear Labeled Quick Actions Strip (Currency Converter + Quick Spend) */}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <TouchableOpacity
+          style={[styles.quickActionWide, { flex: 1 }]}
+          onPress={() => setFxModalOpen(true)}
+          activeOpacity={0.84}
+          accessibilityLabel="Pocket FX Converter"
+        >
+          <Ionicons name="swap-horizontal" size={15} color={colors.emeraldText} />
+          <Text style={[styles.quickActionWideText, { color: colors.ink }]} numberOfLines={1}>
+            Currency Converter
+          </Text>
+        </TouchableOpacity>
+        {trips.length > 0 && (
+          <TouchableOpacity
+            style={[
+              styles.quickActionWide,
+              {
+                flex: 1,
+                backgroundColor: colors.indigoSoft,
+                borderColor: colors.indigo,
+              },
+            ]}
+            onPress={() => {
+              setQuickAddPrefill({});
+              setQuickAddOpen(true);
+            }}
+            activeOpacity={0.84}
+            accessibilityLabel="Quick Add Expense"
+          >
+            <Ionicons name="flash" size={15} color={colors.indigo} />
+            <Text style={[styles.quickActionWideText, { color: colors.indigo }]} numberOfLines={1}>
+              Quick Spend
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Dismissible Sample Trips Banner (strictly excluded from Google Drive backups) */}
@@ -1581,7 +1605,23 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderRadius: 99,
       paddingHorizontal: 10,
       paddingVertical: 5,
-      maxWidth: 185,
+      maxWidth: '100%',
+    },
+    quickActionWide: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      backgroundColor: COLORS.card,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 12,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+    },
+    quickActionWideText: {
+      fontSize: 12.5,
+      fontWeight: '800',
     },
     heroVaultChipText: {
       fontSize: 11.5,

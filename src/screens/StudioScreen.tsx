@@ -388,7 +388,9 @@ export const StudioScreen: React.FC<Props> = ({
             <View style={styles.wrappedHeroTopRow}>
               <View style={styles.wrappedHeroBadge}>
                 <Text style={styles.wrappedHeroBadgeText}>
-                  ✨ {wrappedPreview.periodLabel.toUpperCase()} YEAR IN REVIEW
+                  {wrappedPreview.periodLabel === 'All-Time'
+                    ? '✨ ALL-TIME TRAVEL RECAP'
+                    : `✨ ${wrappedPreview.periodLabel.toUpperCase()} YEAR IN REVIEW`}
                 </Text>
               </View>
               <Text style={styles.wrappedHeroArrow}>

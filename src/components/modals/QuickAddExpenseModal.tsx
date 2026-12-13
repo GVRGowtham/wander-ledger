@@ -311,26 +311,18 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
                 : `Save ${formatMoney(parsedNumAmount, displayCurr)} to ${activeTrip?.title} ✨`}
             </Text>
           </TouchableOpacity>
-        ) : (
+        ) : naturalText.trim().length > 0 ? (
           <TouchableOpacity
             onPress={() => handleParse()}
-            disabled={parsing || !naturalText.trim()}
-            style={[
-              styles.primaryBtn,
-              (!naturalText.trim() || parsing) && styles.primaryBtnDisabled,
-            ]}
+            disabled={parsing}
+            style={styles.primaryBtn}
             activeOpacity={0.9}
           >
-            <Text
-              style={[
-                styles.primaryBtnText,
-                (!naturalText.trim() || parsing) && styles.primaryBtnTextDisabled,
-              ]}
-            >
+            <Text style={styles.primaryBtnText}>
               {parsing ? 'Reading expense…' : '✨ Preview & Save'}
             </Text>
           </TouchableOpacity>
-        )
+        ) : undefined
       }
     >
       {/* Target Trip Picker (all trips reachable, with search when > 8 trips) */}
@@ -781,7 +773,7 @@ const createStyles = (COLORS: ThemeColors) =>
       borderRadius: 999,
       paddingHorizontal: 11,
       paddingVertical: 6,
-      maxWidth: 185,
+      maxWidth: '100%',
     },
     tripChipActive: {
       backgroundColor: COLORS.indigo,

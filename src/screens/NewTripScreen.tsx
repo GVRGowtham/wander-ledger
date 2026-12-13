@@ -574,7 +574,7 @@ export const NewTripScreen: React.FC<Props> = ({
 
       {/* Live Preview of Dynamic Destination Postcard */}
       <View style={styles.previewCard}>
-        <DestinationBanner vibe={vibe} height={116} />
+        <DestinationBanner vibe={vibe} height={94} />
         <LinearGradient
           colors={['rgba(15,23,42,0.02)', 'rgba(15,23,42,0.82)']}
           style={styles.previewScrim}
@@ -632,6 +632,9 @@ export const NewTripScreen: React.FC<Props> = ({
           onChange={handleManualCountriesChange}
           autoDetected={!manualCountries && selectedCountryCodes.length > 0}
         />
+        <Text style={{ fontSize: 11, color: colors.inkSoft, marginTop: -4 }}>
+          Auto-detected from destination — lights up your World Map &amp; Passport stamps.
+        </Text>
 
         <Text style={styles.label}>Multi-City Stops (Optional, comma-separated)</Text>
         <TextInput

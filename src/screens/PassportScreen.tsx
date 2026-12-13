@@ -26,6 +26,7 @@ import { generateId } from '../db/database';
 import { CURRENCY_BY_CODE } from '../services/currencyDirectory';
 import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers';
 import { formatDistanceValue, milesToKm } from '../services/distanceUtils';
+import { formatHumanDateRange } from '../services/flightTimingUtils';
 import {
   DEFAULT_UNAVAILABLE_CAPABILITIES,
   getOnDeviceAiCapabilities,
@@ -896,7 +897,7 @@ export const PassportScreen: React.FC<Props> = ({
               >
                 <Text style={{ fontSize: 24 }}>🪪🏥🚗</Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.walletEmptyTitle}>Keep evergreen papers on hand</Text>
+                  <Text style={styles.walletEmptyTitle}>Keep essential travel documents on hand</Text>
                   <Text style={styles.walletEmptySub}>
                     Store a copy of your Passport, Global Travel Insurance, or Driver&apos;s License offline with optional fingerprint / PIN lock.
                   </Text>
@@ -933,7 +934,9 @@ export const PassportScreen: React.FC<Props> = ({
                           {[
                             meta.label,
                             doc.referenceCode ? `#${doc.referenceCode}` : null,
-                            doc.expiryDate ? `Exp ${doc.expiryDate}` : null,
+                            doc.expiryDate
+                              ? `Exp ${formatHumanDateRange(doc.expiryDate, doc.expiryDate, true) || doc.expiryDate}`
+                              : null,
                             pageCount > 0 ? `${pageCount}p` : null,
                           ]
                             .filter(Boolean)

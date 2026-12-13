@@ -40,7 +40,7 @@ const HOW_IT_WORKS = [
   },
   {
     emoji: '📸',
-    title: 'Polaroid Memories & IG Studio',
+    title: 'Polaroid Memories & Instagram Studio',
     desc: 'Tag memories to trip stops and turn them into Instagram collages, carousels & draft captions.',
     bg: '#FFF1F2',
     border: '#FECDD3',

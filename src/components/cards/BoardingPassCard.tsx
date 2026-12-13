@@ -8,6 +8,8 @@ import {
   computeArrivalDayOffset,
   estimateUtcOffsetLabelFromLng,
   formatDayOffsetBadge,
+  formatHumanDateRange,
+  formatTerminalBadge,
 } from '../../services/flightTimingUtils';
 import { ThemeColors, ThemeShadows } from '../../theme/tokens';
 import { DistanceUnit, Flight } from '../../types/models';
@@ -19,7 +21,8 @@ interface Props {
 
 export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' }) => {
   const styles = useThemedStyles(createStyles);
-  const depDateLabel = flight.departureTime.slice(0, 10);
+  const rawDepDate = flight.departureTime.slice(0, 10);
+  const depDateLabel = formatHumanDateRange(rawDepDate, rawDepDate, true) || rawDepDate;
   const rawDepTime = flight.departureTime.length >= 16 ? flight.departureTime.slice(11, 16) : '';
   const hasRealDepTime = Boolean(rawDepTime && rawDepTime !== '00:00');
   const rawArrTime = flight.arrivalTime.length >= 16 ? flight.arrivalTime.slice(11, 16) : '';
@@ -27,17 +30,19 @@ export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' 
   const arrivalDayOffset = computeArrivalDayOffset(flight.departureTime, flight.arrivalTime);
   const dayOffsetBadge = formatDayOffsetBadge(arrivalDayOffset);
 
+  const originAp = lookupAirport(flight.originIata);
+  const destAp = lookupAirport(flight.destIata);
   const originTz =
-    flight.originTz || estimateUtcOffsetLabelFromLng(lookupAirport(flight.originIata)?.lng);
+    flight.originTz || estimateUtcOffsetLabelFromLng(originAp?.lng, originAp?.countryCode);
   const destTz =
-    flight.destTz || estimateUtcOffsetLabelFromLng(lookupAirport(flight.destIata)?.lng);
+    flight.destTz || estimateUtcOffsetLabelFromLng(destAp?.lng, destAp?.countryCode);
   const showTzBadges = Boolean(originTz && destTz && originTz !== destTz);
 
   const badgeLabel = flight.enrichedOnline
-    ? 'LIVE ENRICHED'
+    ? 'LIVE STATUS'
     : flight.rawBarcode
     ? 'BOARDING PASS'
-    : 'MANUAL LOG';
+    : 'SAVED';
 
   return (
     <View style={styles.card}>
@@ -113,10 +118,10 @@ export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' 
         </View>
 
         <View style={styles.metaRow}>
-          <MetaItem label="DATE" value={hasRealDepTime ? `${depDateLabel} ${rawDepTime}` : depDateLabel} styles={styles} />
+          <MetaItem label="DATE" value={hasRealDepTime ? `${depDateLabel} · ${rawDepTime}` : depDateLabel} styles={styles} />
           <MetaItem label="SEAT" value={flight.seat || '—'} styles={styles} />
           <MetaItem label="CABIN" value={flight.cabinClass || '—'} styles={styles} />
-          <MetaItem label="PNR" value={flight.pnr || '—'} styles={styles} />
+          <MetaItem label="REF" value={flight.pnr || '—'} styles={styles} />
         </View>
 
         {(flight.aircraft || flight.terminal || flight.gate) && (
@@ -124,7 +129,9 @@ export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' 
             <Text style={styles.extraText}>
               {[
                 flight.aircraft,
-                flight.terminal ? `Terminal ${flight.terminal}` : null,
+                formatTerminalBadge(flight.terminal)
+                  ? `Terminal ${formatTerminalBadge(flight.terminal)!.replace(/^T/, '')}`
+                  : null,
                 flight.gate ? `Gate ${flight.gate}` : null,
               ]
                 .filter(Boolean)
@@ -261,6 +268,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     },
     dashLineWrap: {
       width: '100%',
+      height: 20,
       alignItems: 'center',
       justifyContent: 'center',
       marginVertical: 4,
@@ -274,8 +282,9 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     planeMini: {
       position: 'absolute',
       backgroundColor: COLORS.card,
-      paddingHorizontal: 4,
+      paddingHorizontal: 5,
       fontSize: 13,
+      lineHeight: 16,
     },
     milesText: {
       fontSize: 11,

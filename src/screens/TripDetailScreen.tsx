@@ -452,9 +452,10 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
   const [todayCollapsed, setTodayCollapsed] = useState(tab !== 'bookings');
 
-  // Auto-collapse Today Mode into a sleek 1-line strip on Plan, Spend & Memories so tab content stays immediately visible above the fold
+  // Auto-collapse Today Mode into a sleek 1-line strip on Plan, Spend & Memories AND reset scroll to top so tab headers & CTAs are never clipped
   useEffect(() => {
     setTodayCollapsed(tab !== 'bookings');
+    mainScrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [tab]);
   const [postcardRenderJob, setPostcardRenderJob] = useState<{
     jobKey: string;
@@ -2115,7 +2116,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                     activeOpacity={0.85}
                   >
                     <Text style={[styles.todayQuickAddText, { color: colors.emeraldText }]}>
-                      💱 FX
+                      💱 Rates
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -2433,59 +2434,76 @@ export const TripDetailScreen: React.FC<Props> = ({
               </ScrollView>
             )}
 
-            {/* Show Create Instagram Post CTA only once at least one memory exists */}
-            {memories.length > 0 && (
-              <TouchableOpacity
-                onPress={() => onOpenIgStudio(trip.id)}
-                activeOpacity={0.9}
-              >
-                <LinearGradient
-                  colors={['#F58529', '#DD2A7B', '#8134AF']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={styles.igBannerBtn}
-                >
-                  <View style={styles.igLogoCircle}>
-                    <InstagramIcon size={20} variant="white" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.igBannerTitle}>Create Instagram Post</Text>
-                    <Text style={styles.igBannerSub} numberOfLines={1}>
-                      Collages, Story cards, Carousels & draft captions ✨
-                    </Text>
-                  </View>
-                  <Text style={styles.igBannerArrow}>→</Text>
-                </LinearGradient>
-              </TouchableOpacity>
-            )}
-
-            {/* Printable Trip Keepsake PDF (100% offline, strictly excludes expenses & receipts) */}
+            {/* Compact 1-row Keepsake Exports (keeps Polaroid memories immediately visible above the fold) */}
             {(memories.length > 0 || timelineItems.length > 0) && (
-              <TouchableOpacity
-                onPress={() => setKeepsakeStudioOpen(true)}
-                disabled={exportingKeepsakePdf}
-                style={[styles.keepsakeBannerBtn, exportingKeepsakePdf && { opacity: 0.72 }]}
-                activeOpacity={0.88}
-              >
-                <View style={styles.keepsakeIconCircle}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {memories.length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => onOpenIgStudio(trip.id)}
+                    activeOpacity={0.9}
+                    style={{ flex: 1 }}
+                  >
+                    <LinearGradient
+                      colors={['#F58529', '#DD2A7B', '#8134AF']}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                        paddingVertical: 10,
+                        paddingHorizontal: 10,
+                        borderRadius: 14,
+                      }}
+                    >
+                      <InstagramIcon size={15} variant="white" />
+                      <Text
+                        style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.84}
+                      >
+                        Instagram Studio
+                      </Text>
+                    </LinearGradient>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  onPress={() => setKeepsakeStudioOpen(true)}
+                  disabled={exportingKeepsakePdf}
+                  style={[
+                    {
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                      paddingVertical: 10,
+                      paddingHorizontal: 10,
+                      borderRadius: 14,
+                      backgroundColor: colors.cardWarm,
+                      borderWidth: 1,
+                      borderColor: colors.coralBorder,
+                    },
+                    exportingKeepsakePdf && { opacity: 0.72 },
+                  ]}
+                  activeOpacity={0.88}
+                >
                   {exportingKeepsakePdf ? (
                     <ActivityIndicator size="small" color={colors.coralDark} />
                   ) : (
-                    <Text style={{ fontSize: 18 }}>📖</Text>
+                    <Text
+                      style={{ color: colors.coralDark, fontSize: 12, fontWeight: '900' }}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.84}
+                    >
+                      📄 PDF Book
+                    </Text>
                   )}
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.keepsakeBannerTitle}>
-                    {exportingKeepsakePdf
-                      ? 'Crafting Keepsake PDF…'
-                      : 'Keepsake Magazine PDF'}
-                  </Text>
-                  <Text style={styles.keepsakeBannerSub} numberOfLines={1}>
-                    3 cover styles • drag &amp; zoom cover • zero spend shown
-                  </Text>
-                </View>
-                <Text style={styles.keepsakeBannerArrow}>↗</Text>
-              </TouchableOpacity>
+                </TouchableOpacity>
+              </View>
             )}
 
             {memories.length === 0 ? (
@@ -2493,7 +2511,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                 <Text style={{ fontSize: 32 }}>📸</Text>
                 <Text style={styles.emptyTitle}>No memories captured yet!</Text>
                 <Text style={styles.emptySub}>
-                  Add your first photo & note to start your travelogue and unlock Instagram Post Studio for collages, stories & carousels.
+                  Add your first photo & note to start your travelogue and unlock Instagram Studio for collages, stories & carousels.
                 </Text>
                 <TouchableOpacity
                   onPress={openAddMemoryModal}
@@ -2525,6 +2543,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                     ? rawPlace.slice(stopCity.length + 1).trim()
                     : rawPlace;
                 const showSeparatePlace = !!displayPlace && !isSameAsStop;
+                const memDate = m.capturedAt.slice(0, 10);
                 return (
                   <View
                     key={m.id}
@@ -2542,7 +2561,9 @@ export const TripDetailScreen: React.FC<Props> = ({
                     <View style={styles.polaroidBody}>
                       <View style={styles.rowBetween}>
                         <Text style={styles.polaroidTitle}>{m.title}</Text>
-                        <Text style={styles.polaroidDate}>{m.capturedAt.slice(0, 10)}</Text>
+                        <Text style={styles.polaroidDate}>
+                          {formatHumanDateRange(memDate, memDate, true) || memDate}
+                        </Text>
                       </View>
                       {stopCity || showSeparatePlace ? (
                         <View style={styles.polaroidMetaRow}>
@@ -2784,7 +2805,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                       <View style={styles.timelineDateHeader}>
                         <View style={[styles.timelineDot, { backgroundColor: colors.sky }]} />
                         <Text style={styles.timelineDateText}>
-                          {item.dateLabel}
+                          {(formatHumanDateRange(item.dateLabel, item.dateLabel, true) || item.dateLabel).toUpperCase()}
                           {item.timeLabel ? ` • ${item.timeLabel}` : ''} • FLIGHT
                         </Text>
                       </View>
@@ -3240,7 +3261,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                     style={{ fontSize: 12, fontWeight: '800', color: colors.emeraldText }}
                     numberOfLines={1}
                   >
-                    💱 Pocket FX
+                    💱 Currency
                   </Text>
                 </TouchableOpacity>
                 {fullSpendLedger.items.length > 0 && (
@@ -6569,7 +6590,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       paddingHorizontal: 11,
       paddingVertical: 6,
       borderRadius: 99,
-      maxWidth: 210,
+      maxWidth: '100%',
     },
     todayDocChipText: {
       fontSize: 11.5,

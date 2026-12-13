@@ -37,6 +37,7 @@ export const DestinationBanner: React.FC<Props> = ({
       {vibe === 'japan' && <JapanSvg />}
       {vibe === 'coastal' && <CoastalSvg />}
       {vibe === 'alpine' && <AlpineSvg />}
+      {vibe === 'forest' && <ForestSvg />}
       {vibe === 'tropical' && <TropicalSvg />}
       {vibe === 'desert' && <DesertSvg />}
       {vibe === 'city' && <CitySvg />}
@@ -127,6 +128,34 @@ const AlpineSvg = () => (
     <Polygon points="66,120 76,90 86,120" fill="#047857" />
     <Polygon points="256,120 270,78 284,120" fill="#065F46" />
     <Polygon points="280,120 292,88 304,120" fill="#059669" />
+  </Svg>
+);
+
+const ForestSvg = () => (
+  <Svg viewBox="0 0 320 120" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+    <Defs>
+      <LinearGradient id="skyForest" x1="0" y1="0" x2="0" y2="1">
+        <Stop offset="0%" stopColor="#0F766E" />
+        <Stop offset="52%" stopColor="#34D399" />
+        <Stop offset="100%" stopColor="#FEF3C7" />
+      </LinearGradient>
+    </Defs>
+    <Rect width="320" height="120" fill="url(#skyForest)" />
+    <Circle cx="242" cy="34" r="19" fill="#FEF9C3" opacity={0.9} />
+    <Ellipse cx="82" cy="30" rx="30" ry="7" fill="#ECFDF5" opacity={0.45} />
+    <Ellipse cx="110" cy="27" rx="20" ry="6" fill="#ECFDF5" opacity={0.55} />
+    {/* Misty emerald hills */}
+    <Path d="M0 120 Q85 44 185 88 T320 68 L320 120 Z" fill="#047857" opacity={0.85} />
+    <Path d="M0 120 Q95 72 200 100 T320 84 L320 120 Z" fill="#065F46" />
+    {/* Winding sunlit forest highway */}
+    <Path d="M126 120 Q158 98 150 86 Q142 76 172 70" stroke="#FDE68A" strokeWidth="6" fill="none" strokeLinecap="round" opacity={0.85} />
+    {/* Forest canopy */}
+    <Polygon points="14,120 30,68 46,120" fill="#022C22" />
+    <Polygon points="40,120 56,78 72,120" fill="#064E3B" />
+    <Polygon points="70,120 84,84 98,120" fill="#022C22" />
+    <Polygon points="222,120 238,76 254,120" fill="#064E3B" />
+    <Polygon points="250,120 268,64 286,120" fill="#022C22" />
+    <Polygon points="282,120 298,80 314,120" fill="#064E3B" />
   </Svg>
 );
 
