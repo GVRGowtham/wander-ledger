@@ -162,21 +162,42 @@ def tap_match(
     return False
 
 
+def ensure_app_foreground(log_lines: List[str]) -> None:
+    res = adb("shell", "dumpsys", "window", check=False)
+    out = res.stdout.decode("utf-8", errors="replace")
+    if PKG not in out or "mCurrentFocus=Window{" in out and PKG not in out.split("mCurrentFocus=")[1].splitlines()[0]:
+        log("Re-foregrounding Wanderer's Ledger activity", log_lines)
+        adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", check=False)
+        time.sleep(2.0)
+
+
 def dismiss_any_system_dialog(log_lines: List[str]) -> bool:
     dismissed = False
     for _ in range(3):
         root = dump_ui()
         if root is None:
             break
-        # Handle Android emulator "Pixel Launcher isn't responding" / "System UI isn't responding"
+        # Handle Android emulator ANR dialogs safely:
+        # - Close Pixel Launcher / System UI ANRs
+        # - Tap Wait if the app itself stalls momentarily under software rendering
         anr = find_node(root, text_contains="isn't responding") or find_node(
             root, text_contains="keeps stopping"
         )
         if anr:
-            btn = find_node(root, text_contains="Close app") or find_node(root, text_contains="Wait")
+            is_system_anr = bool(
+                find_node(root, text_contains="Pixel Launcher")
+                or find_node(root, text_contains="System UI")
+                or find_node(root, text_contains="Google Play")
+            )
+            btn = (
+                (find_node(root, text_contains="Close app") or find_node(root, text_contains="Wait"))
+                if is_system_anr
+                else (find_node(root, text_contains="Wait") or find_node(root, text_contains="Close app"))
+            )
             if btn:
-                tap(btn[0], btn[1], wait_s=1.4)
-                log(f"Dismissed Android ANR dialog via {btn[2]}", log_lines)
+                tap(btn[0], btn[1], wait_s=1.6)
+                log(f"Dismissed Android ANR dialog ({'system' if is_system_anr else 'app'}) via {btn[2]}", log_lines)
+                ensure_app_foreground(log_lines)
                 dismissed = True
                 continue
         # Handle Android runtime permission dialogs
@@ -235,11 +256,12 @@ def main() -> int:
     # 1. Cold-launch Welcome Screen (above the fold)
     screencap(out_dir, "01_welcome_top.png", log_lines)
 
-    # 2. Scroll Welcome Screen down to see sign-in / offline / demo CTAs
-    swipe(540, 1750, 540, 650, dur_ms=420, wait_s=1.4)
+    # 2. Gentle mid-screen scroll to verify bottom CTAs & footer (avoids Android gesture edge)
+    swipe(540, 1400, 540, 900, dur_ms=380, wait_s=1.4)
     screencap(out_dir, "02_welcome_scrolled.png", log_lines)
 
     # 3. Tap Continue Offline -> Empty Trips Hub
+    ensure_app_foreground(log_lines)
     if not tap_match(log_lines, text="Continue Offline", scroll_attempts=2, wait_s=2.5):
         tap_match(log_lines, text="Start Offline", scroll_attempts=1, wait_s=2.5)
     dismiss_any_system_dialog(log_lines)
