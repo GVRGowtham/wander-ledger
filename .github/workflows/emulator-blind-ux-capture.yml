@@ -61,8 +61,12 @@ jobs:
           script: |
             adb wait-for-device
             adb install -r android/app/build/outputs/apk/release/app-release.apk
+            set +e
             python3 scripts/emulator_walkthrough.py --out emulator-screenshots
-            adb logcat -d -t 150 *:W > emulator-screenshots/_logcat_warn.txt || true
+            RC=$?
+            set -e
+            adb logcat -d -t 200 *:W > emulator-screenshots/_logcat_warn.txt || true
+            exit $RC
 
       - name: Upload raw emulator screenshots artifact
         if: always()

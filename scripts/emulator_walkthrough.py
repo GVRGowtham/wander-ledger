@@ -105,6 +105,7 @@ def press_back(wait_s: float = 1.4) -> None:
 
 
 def screencap(out_dir: Path, name: str, log_lines: List[str], save_xml: bool = False) -> None:
+    dismiss_any_system_dialog(log_lines)
     res = adb("exec-out", "screencap", "-p", check=False)
     path = out_dir / name
     if res.returncode == 0 and len(res.stdout) > 1000:
@@ -171,35 +172,54 @@ def ensure_app_foreground(log_lines: List[str]) -> None:
         time.sleep(2.0)
 
 
+_APP_ANR_CONSECUTIVE = 0
+
+
 def dismiss_any_system_dialog(log_lines: List[str]) -> bool:
+    global _APP_ANR_CONSECUTIVE
     dismissed = False
     for _ in range(3):
         root = dump_ui()
         if root is None:
             break
         # Handle Android emulator ANR dialogs safely:
-        # - Close Pixel Launcher / System UI ANRs
-        # - Tap Wait if the app itself stalls momentarily under software rendering
+        # - Close ANY non-Wanderer system/launcher ANR immediately
+        # - For Wanderer's Ledger ANR: tap Wait once; if it stays wedged (2nd ANR),
+        #   force-stop and relaunch cleanly so SwiftShader recovers instead of stalling
         anr = find_node(root, text_contains="isn't responding") or find_node(
             root, text_contains="keeps stopping"
         )
         if anr:
-            is_system_anr = bool(
-                find_node(root, text_contains="Pixel Launcher")
-                or find_node(root, text_contains="System UI")
-                or find_node(root, text_contains="Google Play")
-            )
+            is_app_anr = bool(find_node(root, text_contains="Wanderer"))
+            if is_app_anr:
+                _APP_ANR_CONSECUTIVE += 1
+            else:
+                _APP_ANR_CONSECUTIVE = 0
+
+            force_restart = is_app_anr and _APP_ANR_CONSECUTIVE >= 2
+            want_close = (not is_app_anr) or force_restart
             btn = (
                 (find_node(root, text_contains="Close app") or find_node(root, text_contains="Wait"))
-                if is_system_anr
+                if want_close
                 else (find_node(root, text_contains="Wait") or find_node(root, text_contains="Close app"))
             )
             if btn:
-                tap(btn[0], btn[1], wait_s=1.6)
-                log(f"Dismissed Android ANR dialog ({'system' if is_system_anr else 'app'}) via {btn[2]}", log_lines)
-                ensure_app_foreground(log_lines)
+                tap(btn[0], btn[1], wait_s=2.0)
+                kind = "app-restart" if force_restart else ("app" if is_app_anr else "system")
+                log(f"Dismissed Android ANR dialog ({kind}) via {btn[2]}", log_lines)
+                if force_restart:
+                    _APP_ANR_CONSECUTIVE = 0
+                    adb("shell", "am", "force-stop", PKG, check=False)
+                    time.sleep(1.5)
+                    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", check=False)
+                    time.sleep(4.5)
+                else:
+                    ensure_app_foreground(log_lines)
                 dismissed = True
                 continue
+        else:
+            _APP_ANR_CONSECUTIVE = 0
+
         # Handle Android runtime permission dialogs
         hit = None
         for needle in ("While using the app", "Allow", "Got it"):
@@ -243,7 +263,7 @@ def main() -> int:
     adb("shell", "svc", "power", "stayon", "true", check=False)
     adb("shell", "settings", "put", "secure", "anr_show_background", "0", check=False)
     adb("shell", "pm", "clear", PKG, check=False)
-    time.sleep(3.0)
+    time.sleep(6.0)
     dismiss_any_system_dialog(log_lines)
 
     adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", check=True)
@@ -251,7 +271,7 @@ def main() -> int:
 
     wait_for_app_ready(log_lines, timeout_s=55)
     dismiss_any_system_dialog(log_lines)
-    time.sleep(2.0)
+    time.sleep(2.5)
 
     # 1. Cold-launch Welcome Screen (above the fold)
     screencap(out_dir, "01_welcome_top.png", log_lines)
