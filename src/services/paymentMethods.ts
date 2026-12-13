@@ -18,7 +18,7 @@ export function getPaymentMethodEmoji(method?: string | null): string {
   const lower = clean.toLowerCase();
   if (/\b(?:upi|gpay|google pay|phonepe|paytm|bhim)\b/.test(lower)) return '📱';
   if (/\b(?:cash|notes|coins)\b/.test(lower)) return '💵';
-  if (/\b(?:forex|niyo|scapia|revolut|wise|multi-?currency)\b/.test(lower)) return '🌐';
+  if (/\b(?:forex|travel\s+card|niyo|scapia|revolut|wise|multi-?currency)\b/.test(lower)) return '🌐';
   if (/\b(?:bank|neft|imps|rtgs|wire|transfer|netbanking)\b/.test(lower)) return '🏦';
   return '💳';
 }

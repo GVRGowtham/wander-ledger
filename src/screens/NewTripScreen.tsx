@@ -574,10 +574,10 @@ export const NewTripScreen: React.FC<Props> = ({
 
       {/* Live Preview of Dynamic Destination Postcard */}
       <View style={styles.previewCard}>
-        <DestinationBanner vibe={vibe} height={94} />
+        <DestinationBanner vibe={vibe} height={74} />
         <LinearGradient
           colors={['rgba(15,23,42,0.02)', 'rgba(15,23,42,0.82)']}
-          style={styles.previewScrim}
+          style={[styles.previewScrim, { paddingTop: 12, paddingBottom: 8 }]}
         >
           <Text style={styles.previewLabel}>POSTCARD PREVIEW</Text>
           <Text style={styles.previewTitle} numberOfLines={1}>
@@ -592,13 +592,13 @@ export const NewTripScreen: React.FC<Props> = ({
           colors={['#F97316', '#F43F5E']}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 0 }}
-          style={styles.scanShortcut}
+          style={[styles.scanShortcut, { paddingVertical: 10 }]}
         >
-          <Text style={{ fontSize: 22 }}>📷</Text>
+          <Text style={{ fontSize: 20 }}>📷</Text>
           <View style={{ flex: 1 }}>
             <Text style={styles.scanTitle}>Have a Boarding Pass or Hotel PDF?</Text>
             <Text style={styles.scanSub}>
-              Scan it to auto-fill everything, or fill whatever you remember below!
+              Scan to auto-fill everything, or fill manually below.
             </Text>
           </View>
           <Text style={styles.scanArrow}>→</Text>
@@ -940,11 +940,26 @@ export const NewTripScreen: React.FC<Props> = ({
       </View>
 
       </ScrollView>
-      <View style={styles.stickyFooter}>
-        <TouchableOpacity onPress={handleCreate} style={styles.createBtn} activeOpacity={0.9}>
-          <Text style={styles.createBtnText}>Save Trip to Travelogue ✈️</Text>
-        </TouchableOpacity>
-      </View>
+      {(() => {
+        const canSave = Boolean(
+          destination.trim() ||
+            title.trim() ||
+            flightDraft.destInput.trim() ||
+            transportDraft.destination.trim() ||
+            flightDraft.flightNumber.trim()
+        );
+        return (
+          <View style={styles.stickyFooter}>
+            <TouchableOpacity
+              onPress={handleCreate}
+              style={[styles.createBtn, !canSave && { opacity: 0.48 }]}
+              activeOpacity={0.9}
+            >
+              <Text style={styles.createBtnText}>Save Trip</Text>
+            </TouchableOpacity>
+          </View>
+        );
+      })()}
     </View>
   );
 };
@@ -952,11 +967,11 @@ export const NewTripScreen: React.FC<Props> = ({
 const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: COLORS.canvas },
-    content: { padding: 16, paddingBottom: 24, gap: 14 },
+    content: { padding: 14, paddingBottom: 22, gap: 10 },
     stickyFooter: {
       paddingHorizontal: 16,
-      paddingTop: 10,
-      paddingBottom: 14,
+      paddingTop: 9,
+      paddingBottom: 12,
       backgroundColor: COLORS.canvas,
       borderTopWidth: 1,
       borderTopColor: COLORS.borderSoft,

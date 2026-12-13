@@ -119,6 +119,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
     profile && profile.displayName !== 'Wanderer' ? profile.displayName : ''
   );
   const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
+  const [howItWorksOpen, setHowItWorksOpen] = useState(isRevisit);
   const [loadingOffline, setLoadingOffline] = useState(false);
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<PendingGoogleRestore | null>(null);
@@ -501,29 +502,44 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
         </View>
       )}
 
-      {/* Quick Visual Overview: How to Use */}
+      {/* Quick Visual Overview: Clean Collapsible Disclosure (never clipped at bottom edge) */}
       <View style={styles.guideSection}>
-        <Text style={styles.sectionLabel}>✨ HOW IT WORKS</Text>
-        {HOW_IT_WORKS.map((item) => (
-          <View
-            key={item.title}
-            style={[
-              styles.guideCard,
-              {
-                backgroundColor: isDark ? item.darkBg : item.bg,
-                borderColor: isDark ? item.darkBorder : item.border,
-              },
-            ]}
-          >
-            <View style={styles.guideIconWrap}>
-              <Text style={styles.guideEmoji}>{item.emoji}</Text>
+        <TouchableOpacity
+          onPress={() => setHowItWorksOpen((v) => !v)}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            paddingVertical: 6,
+          }}
+          activeOpacity={0.78}
+        >
+          <Text style={styles.sectionLabel}>
+            {howItWorksOpen ? '✨ HOW IT WORKS ▴' : '✨ See how it works ▾'}
+          </Text>
+        </TouchableOpacity>
+        {howItWorksOpen &&
+          HOW_IT_WORKS.map((item) => (
+            <View
+              key={item.title}
+              style={[
+                styles.guideCard,
+                {
+                  backgroundColor: isDark ? item.darkBg : item.bg,
+                  borderColor: isDark ? item.darkBorder : item.border,
+                },
+              ]}
+            >
+              <View style={styles.guideIconWrap}>
+                <Text style={styles.guideEmoji}>{item.emoji}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.guideTitle}>{item.title}</Text>
+                <Text style={styles.guideDesc}>{item.desc}</Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.guideTitle}>{item.title}</Text>
-              <Text style={styles.guideDesc}>{item.desc}</Text>
-            </View>
-          </View>
-        ))}
+          ))}
       </View>
 
       {isRevisit && (
@@ -555,9 +571,11 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
         </TouchableOpacity>
       )}
 
-      <Text style={styles.footnote}>
-        Works 100% offline in airplane mode • Optional backups go strictly to your own hidden Google Drive app folder ✨
-      </Text>
+      {howItWorksOpen && (
+        <Text style={styles.footnote}>
+          Works 100% offline in airplane mode • Optional backups go strictly to your own hidden Google Drive app folder ✨
+        </Text>
+      )}
     </ScrollView>
     <HomeCurrencyPickerModal
       visible={currencyPickerOpen}
@@ -577,9 +595,9 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     },
     content: {
       padding: 16,
-      paddingTop: 12,
-      paddingBottom: 48,
-      gap: 12,
+      paddingTop: 10,
+      paddingBottom: 32,
+      gap: 10,
     },
     heroCard: {
       backgroundColor: COLORS.card,

@@ -7,6 +7,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 import { WorldMapSvg } from '../components/map/WorldMapSvg';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
@@ -295,13 +296,11 @@ export const WorldMapScreen: React.FC<Props> = ({
       ? selectedGeo.visitedCountries.length - 1
       : 0;
 
-  // Compact route legs strip for the selected trip postcard (chronological order)
+  // Compact route legs strip for the selected trip postcard (strict chronological order across flights & ground)
   const selectedRouteLegs = useMemo(() => {
     if (!selectedTrip) return [];
-    const items: Array<{ id: string; emoji: string; label: string; distLabel?: string; color: string }> = [];
-    const tripTransports = [...visibleTransports]
-      .filter((t) => t.tripId === selectedTrip.id)
-      .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+    const items: Array<{ id: string; sortKey: string; emoji: string; label: string; distLabel?: string; color: string }> = [];
+    const tripTransports = visibleTransports.filter((t) => t.tripId === selectedTrip.id);
     for (const leg of tripTransports) {
       const emoji =
         leg.mode === 'own_car' || leg.mode === 'rental_car'
@@ -325,24 +324,25 @@ export const WorldMapScreen: React.FC<Props> = ({
       if (!orig && !dest) continue;
       items.push({
         id: `t_${leg.id}`,
+        sortKey: (leg.startDate || '9999-99-99').slice(0, 16) + '_1',
         emoji,
         label: orig && dest ? `${orig} → ${dest}` : orig || dest,
         distLabel: km > 0 ? formatDistance(km, distanceUnit) : undefined,
         color,
       });
     }
-    const tripFlights = [...visibleFlights]
-      .filter((f) => f.tripId === selectedTrip.id)
-      .sort((a, b) => (a.departureTime || '').localeCompare(b.departureTime || ''));
+    const tripFlights = visibleFlights.filter((f) => f.tripId === selectedTrip.id);
     for (const f of tripFlights) {
       items.push({
         id: `f_${f.id}`,
+        sortKey: (f.departureTime || '9999-99-99').slice(0, 16) + '_0',
         emoji: '✈️',
         label: `${f.originIata} → ${f.destIata}`,
         distLabel: f.distanceMiles > 0 ? formatDistance(milesToKm(f.distanceMiles), distanceUnit) : undefined,
         color: '#F97316',
       });
     }
+    items.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
     return items.slice(0, 8);
   }, [selectedTrip, visibleTransports, visibleFlights, distanceUnit]);
 
@@ -387,9 +387,13 @@ export const WorldMapScreen: React.FC<Props> = ({
         onGestureActiveChange={setMapGestureActive}
       />
 
-      {/* Interactive Mode Filter Pills (auto-zooms tightly on ground modes!) */}
+      {/* Interactive Mode Filter Pills (single clean row — eliminates orphan wrapped chip) */}
       {hasAnyRoutes && (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingVertical: 2 }}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 7, paddingVertical: 2, paddingRight: 16 }}
+        >
           <TouchableOpacity
             onPress={() => handleSelectModeFilter('all')}
             style={[
@@ -519,7 +523,7 @@ export const WorldMapScreen: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
           )}
-        </View>
+        </ScrollView>
       )}
 
       {geography.transitHubs.length > 0 &&
@@ -684,7 +688,10 @@ export const WorldMapScreen: React.FC<Props> = ({
                 style={styles.focusChipBtn}
                 activeOpacity={0.82}
               >
-                <Text style={styles.focusChipText}>🎯 Center</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Ionicons name="locate-outline" size={13} color={colors.coralDark} />
+                  <Text style={styles.focusChipText}>Focus</Text>
+                </View>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => onOpenTrip(selectedTrip.id)}
@@ -769,7 +776,7 @@ export const WorldMapScreen: React.FC<Props> = ({
               style={styles.emptyDemoBtn}
               activeOpacity={0.85}
             >
-              <Text style={styles.emptyDemoText}>🌍 Try 2 Demo Trips</Text>
+              <Text style={styles.emptyDemoText}>🌍 Try 2 Sample Trips</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -805,7 +812,7 @@ export const WorldMapScreen: React.FC<Props> = ({
 const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolean) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: COLORS.canvas },
-    content: { padding: 16, paddingBottom: 36, gap: 12 },
+    content: { padding: 16, paddingBottom: 96, gap: 12 },
     headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
     title: { fontSize: 20, fontWeight: '900', color: COLORS.ink },
     subtitle: { fontSize: 12, color: COLORS.inkMuted, marginTop: 2 },

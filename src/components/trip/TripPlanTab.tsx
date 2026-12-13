@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { generateId, getTripDayProgress } from '../../db/database';
@@ -509,7 +510,7 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
               <Text style={styles.sectionTitle}>Pin spots, cafes & sights</Text>
               <Text style={styles.sectionSub}>
                 {places.length > 0
-                  ? `${visitedCount} of ${places.length} visited · Today’s stops appear in Today Mode`
+                  ? `${visitedCount} of ${places.length} visited · Today’s stops appear in your Today card`
                   : 'Group spots by Day # or Anytime — tap Maps to navigate offline.'}
               </Text>
             </View>
@@ -637,25 +638,44 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
                           onPress={() => handleOpenMaps(p)}
                           activeOpacity={0.82}
                         >
-                          <Text style={styles.mapsChipText}>🗺️ Maps</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <Ionicons name="navigate-outline" size={13} color={colors.emeraldText} />
+                            <Text style={styles.mapsChipText}>Maps</Text>
+                          </View>
                         </TouchableOpacity>
                         {canEdit && (
                           <>
                             <TouchableOpacity
-                              style={styles.actionGhost}
+                              style={[
+                                styles.actionGhost,
+                                {
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  backgroundColor: colors.surfaceMuted,
+                                  borderWidth: 1,
+                                  borderColor: colors.border,
+                                  borderRadius: 99,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 5,
+                                },
+                              ]}
                               onPress={() => openEditPlace(p)}
+                              activeOpacity={0.8}
                             >
-                              <Text style={styles.actionGhostText}>Edit</Text>
+                              <Ionicons name="create-outline" size={13} color={colors.ink} />
+                              <Text style={[styles.actionGhostText, { color: colors.ink }]}>Edit</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                               style={[
                                 styles.actionGhost,
                                 {
                                   marginLeft: 'auto',
-                                  backgroundColor: isDark ? 'rgba(244,63,94,0.14)' : '#FFF1F2',
-                                  borderRadius: 99,
-                                  paddingHorizontal: 10,
-                                  paddingVertical: 4,
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 5,
                                 },
                               ]}
                               onPress={() =>
@@ -668,9 +688,15 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
                                   },
                                 ])
                               }
+                              activeOpacity={0.75}
                             >
-                              <Text style={[styles.actionDeleteText, { color: isDark ? '#FDA4AF' : '#E11D48' }]}>
-                                🗑️ Remove
+                              <Ionicons
+                                name="trash-outline"
+                                size={14}
+                                color={isDark ? '#FDA4AF' : '#DC2626'}
+                              />
+                              <Text style={[styles.actionDeleteText, { color: isDark ? '#FDA4AF' : '#DC2626' }]}>
+                                Remove
                               </Text>
                             </TouchableOpacity>
                           </>

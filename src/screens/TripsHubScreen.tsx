@@ -252,20 +252,20 @@ export const TripsHubScreen: React.FC<Props> = ({
         </View>
       </View>
 
-      {/* Clear Labeled Quick Actions Strip (Currency Converter + Quick Spend) */}
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <TouchableOpacity
-          style={[styles.quickActionWide, { flex: 1 }]}
-          onPress={() => setFxModalOpen(true)}
-          activeOpacity={0.84}
-          accessibilityLabel="Pocket FX Converter"
-        >
-          <Ionicons name="swap-horizontal" size={15} color={colors.emeraldText} />
-          <Text style={[styles.quickActionWideText, { color: colors.ink }]} numberOfLines={1}>
-            Currency Converter
-          </Text>
-        </TouchableOpacity>
-        {trips.length > 0 && (
+      {/* Clear Labeled Quick Actions Strip (shown once user has trips so empty onboarding stays focused) */}
+      {trips.length > 0 && (
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity
+            style={[styles.quickActionWide, { flex: 1 }]}
+            onPress={() => setFxModalOpen(true)}
+            activeOpacity={0.84}
+            accessibilityLabel="Pocket FX Converter"
+          >
+            <Ionicons name="swap-horizontal" size={14} color={colors.emeraldText} />
+            <Text style={[styles.quickActionWideText, { color: colors.ink }]} numberOfLines={1}>
+              Currency Converter
+            </Text>
+          </TouchableOpacity>
           <TouchableOpacity
             style={[
               styles.quickActionWide,
@@ -282,26 +282,23 @@ export const TripsHubScreen: React.FC<Props> = ({
             activeOpacity={0.84}
             accessibilityLabel="Quick Add Expense"
           >
-            <Ionicons name="flash" size={15} color={colors.indigo} />
+            <Ionicons name="flash" size={14} color={colors.indigo} />
             <Text style={[styles.quickActionWideText, { color: colors.indigo }]} numberOfLines={1}>
               Quick Spend
             </Text>
           </TouchableOpacity>
-        )}
-      </View>
+        </View>
+      )}
 
-      {/* Dismissible Sample Trips Banner (strictly excluded from Google Drive backups) */}
+      {/* Sleek 1-Row Dismissible Sample Trips Banner (strictly excluded from Google Drive backups) */}
       {hasSampleTrips && (
-        <View style={styles.sampleBanner}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.sampleBannerTitle}>✨ Viewing Sample Trips</Text>
-            <Text style={styles.sampleBannerSub}>
-              Explore Today Mode, Day Plan, Road Trip Stats &amp; Currency — never backed up to Drive.
-            </Text>
-          </View>
+        <View style={[styles.sampleBanner, { paddingVertical: 8, paddingHorizontal: 12 }]}>
+          <Text style={[styles.sampleBannerSub, { flex: 1, fontWeight: '700' }]} numberOfLines={1}>
+            ✨ Sample trips · never backed up to Drive
+          </Text>
           <TouchableOpacity
             onPress={handleRemoveDemoTrips}
-            style={styles.sampleRemoveBtn}
+            style={[styles.sampleRemoveBtn, { paddingVertical: 4, paddingHorizontal: 10 }]}
             activeOpacity={0.82}
           >
             <Text style={styles.sampleRemoveText}>Remove</Text>
@@ -313,11 +310,11 @@ export const TripsHubScreen: React.FC<Props> = ({
       {trips.length > 0 && (
         <View style={styles.searchSection}>
           <View style={styles.searchBar}>
-            <Text style={styles.searchIcon}>🔍</Text>
+            <Ionicons name="search-outline" size={16} color={colors.inkSoft} />
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Search trips, bills, or tap ✨ Ask..."
+              placeholder="Search trips, bills, or ask offline..."
               placeholderTextColor={colors.inkSoft}
               style={styles.searchInput}
               returnKeyType="search"
@@ -342,7 +339,7 @@ export const TripsHubScreen: React.FC<Props> = ({
               activeOpacity={0.85}
               accessibilityLabel="Ask My Ledger"
             >
-              <Text style={styles.askEmbeddedPillText}>✨ Ask</Text>
+              <Text style={styles.askEmbeddedPillText}>✨ Ask Offline</Text>
             </TouchableOpacity>
           </View>
 
@@ -615,14 +612,14 @@ export const TripsHubScreen: React.FC<Props> = ({
                 activeOpacity={0.85}
               >
                 <Text style={styles.emptyDemoText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
-                  🌍 Explore Demo Trips (2 sample journeys)
+                  🌍 Try 2 Sample Trips
                 </Text>
               </TouchableOpacity>
             </View>
           )}
 
-          {/* UPCOMING ADVENTURES CAROUSEL */}
-          {trips.length > 0 && (
+          {/* UPCOMING ADVENTURES CAROUSEL (only shown when upcoming trips exist so past trips aren't buried) */}
+          {upcomingTrips.length > 0 && (
             <View style={styles.section}>
               <View style={styles.sectionHead}>
                 <Text style={styles.sectionTitle}>🎟️ Upcoming Adventures</Text>
@@ -868,7 +865,7 @@ const ActiveHeroCard: React.FC<{
   return (
     <TouchableOpacity onPress={onOpen} activeOpacity={0.92} style={styles.heroCard}>
       <View style={styles.bannerWrap}>
-        <DestinationBanner vibe={trip.vibe} coverPhotoUri={trip.coverPhotoUri} height={142} />
+        <DestinationBanner vibe={trip.vibe} coverPhotoUri={trip.coverPhotoUri} height={124} />
         <View style={styles.bannerTopBadges}>
           <View style={styles.dayPill}>
             <Text style={styles.dayPillText}>
@@ -946,11 +943,11 @@ const ActiveHeroCard: React.FC<{
           </View>
         </View>
 
-        {/* COMPACT "UP NEXT" + PINNED VAULT DOCS + FX STRIP */}
+        {/* COMPACT "TODAY" + PINNED VAULT DOCS + FX STRIP */}
         {(hasUpNextContent || todaySummary?.isInternational) && todaySummary && (
           <View style={styles.heroUpNextBox}>
             <View style={styles.heroUpNextHead}>
-              <Text style={styles.heroUpNextLabel}>⚡ UP NEXT</Text>
+              <Text style={styles.heroUpNextLabel}>⚡ TODAY · UP NEXT</Text>
               {todaySummary.isInternational && (
                 <TouchableOpacity
                   onPress={onOpenFx}
@@ -1029,25 +1026,7 @@ const ActiveHeroCard: React.FC<{
         )}
 
         <View style={styles.heroActions}>
-          <TouchableOpacity onPress={onScan} style={{ flex: 1 }} activeOpacity={0.9}>
-            <LinearGradient
-              colors={['#F97316', '#F43F5E']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.heroActionPrimary}
-            >
-              <Text
-                style={styles.heroActionPrimaryText}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.82}
-              >
-                📷 Scan Pass / Bill
-              </Text>
-            </LinearGradient>
-          </TouchableOpacity>
-
-          <TouchableOpacity onPress={onAddMemory} style={styles.heroActionSecondary} activeOpacity={0.85}>
+          <TouchableOpacity onPress={onAddMemory} style={[styles.heroActionSecondary, { flex: 1 }]} activeOpacity={0.85}>
             <Text
               style={styles.heroActionSecondaryText}
               numberOfLines={1}
@@ -1055,6 +1034,16 @@ const ActiveHeroCard: React.FC<{
               minimumFontScale={0.82}
             >
               📸 Add Memory
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onOpen} style={[styles.heroActionSecondary, { flex: 1, backgroundColor: colors.card, borderColor: colors.coralBorder }]} activeOpacity={0.85}>
+            <Text
+              style={[styles.heroActionSecondaryText, { color: colors.coralDark }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+            >
+              View Trip Details →
             </Text>
           </TouchableOpacity>
         </View>

@@ -517,9 +517,9 @@ export const StudioScreen: React.FC<Props> = ({
                       style={styles.igActionText}
                       numberOfLines={1}
                       adjustsFontSizeToFit
-                      minimumFontScale={0.82}
+                      minimumFontScale={0.78}
                     >
-                      🎨 IG Studio
+                      Instagram Studio
                     </Text>
                   </TouchableOpacity>
 
@@ -576,7 +576,7 @@ export const StudioScreen: React.FC<Props> = ({
               <View style={styles.emptyBulletRow}>
                 <Text style={styles.emptyBulletIcon}>🎨</Text>
                 <Text style={styles.emptyBullet}>
-                  <Text style={{ fontWeight: '800' }}>IG Studio</Text> — 1080p collages, carousels &amp; draft captions
+                  <Text style={{ fontWeight: '800' }}>Instagram Studio</Text> — 1080p collages, carousels &amp; draft captions
                 </Text>
               </View>
               <View style={styles.emptyBulletRow}>
@@ -611,7 +611,7 @@ export const StudioScreen: React.FC<Props> = ({
                 style={styles.emptyDemoBtn}
                 activeOpacity={0.85}
               >
-                <Text style={styles.emptyDemoText}>🌍 Try 2 Demo Trips</Text>
+                <Text style={styles.emptyDemoText}>🌍 Try 2 Sample Trips</Text>
               </TouchableOpacity>
             )}
           </View>

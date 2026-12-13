@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 import ViewShot, { ViewShotRef } from 'react-native-view-shot';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
 import { BoardingPassCard } from '../components/cards/BoardingPassCard';
@@ -451,6 +452,7 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [editingVaultDoc, setEditingVaultDoc] = useState<VaultDocument | null>(null);
   const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
   const [todayCollapsed, setTodayCollapsed] = useState(tab !== 'bookings');
+  const [stopsExpanded, setStopsExpanded] = useState(false);
 
   // Auto-collapse Today Mode into a sleek 1-line strip on Plan, Spend & Memories AND reset scroll to top so tab headers & CTAs are never clipped
   useEffect(() => {
@@ -2093,7 +2095,7 @@ export const TripDetailScreen: React.FC<Props> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* ACTIVE TRIP "TODAY / UP NEXT" MODE (expanded on Bookings, auto-collapsed 1-line strip on Plan/Spend/Memories) */}
+        {/* ACTIVE TRIP "TODAY / UP NEXT" CARD (expanded on Bookings, auto-collapsed 1-line strip on Plan/Spend/Memories) */}
         {todaySummary.shouldShow && (
           <View style={styles.todayCard}>
             <TouchableOpacity
@@ -2106,7 +2108,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                 <Text style={styles.todayBadgeText}>{todaySummary.badgeLabel}</Text>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                {todaySummary.isInternational && (
+                {todaySummary.isInternational && tab !== 'spend' && (
                   <TouchableOpacity
                     onPress={() => {
                       Haptics.selectionAsync().catch(() => {});
@@ -2115,24 +2117,32 @@ export const TripDetailScreen: React.FC<Props> = ({
                     style={[styles.todayQuickAddBtn, { backgroundColor: colors.emeraldSoft, borderColor: colors.emeraldBorder }]}
                     activeOpacity={0.85}
                   >
-                    <Text style={[styles.todayQuickAddText, { color: colors.emeraldText }]}>
-                      💱 Rates
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Ionicons name="swap-horizontal" size={12} color={colors.emeraldText} />
+                      <Text style={[styles.todayQuickAddText, { color: colors.emeraldText }]}>
+                        Rates
+                      </Text>
+                    </View>
                   </TouchableOpacity>
                 )}
-                {!isViewer && (
-                  <TouchableOpacity
-                    onPress={() => {
-                      setEditingVaultDoc(null);
-                      setVaultModalOpen(true);
-                    }}
-                    style={styles.todayQuickAddBtn}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.todayQuickAddText}>+ Vault Doc</Text>
-                  </TouchableOpacity>
-                )}
-                <Text style={styles.todayChevron}>{todayCollapsed ? '▸' : '▾'}</Text>
+                <View
+                  style={{
+                    width: 24,
+                    height: 24,
+                    borderRadius: 12,
+                    backgroundColor: colors.card,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons
+                    name={todayCollapsed ? 'chevron-down' : 'chevron-up'}
+                    size={14}
+                    color={colors.inkMuted}
+                  />
+                </View>
               </View>
             </TouchableOpacity>
 
@@ -2175,10 +2185,10 @@ export const TripDetailScreen: React.FC<Props> = ({
                     </Text>
                     <TouchableOpacity
                       onPress={() => setTab('bookings')}
-                      style={{ flex: 1 }}
+                      style={{ flex: 1, minWidth: 0 }}
                       activeOpacity={0.82}
                     >
-                      <Text style={styles.todayItemTitle} numberOfLines={1}>
+                      <Text style={styles.todayItemTitle} numberOfLines={2}>
                         {todaySummary.nextTransport.title} · {todaySummary.nextTransport.origin} →{' '}
                         {todaySummary.nextTransport.destination}
                       </Text>
@@ -2207,10 +2217,11 @@ export const TripDetailScreen: React.FC<Props> = ({
                             todaySummary.nextTransport!.origin
                           );
                         }}
-                        style={styles.todayMapsBtn}
+                        style={[styles.todayMapsBtn, { width: 34, height: 34, paddingHorizontal: 0, alignItems: 'center', justifyContent: 'center' }]}
                         activeOpacity={0.85}
+                        accessibilityLabel="Open boarding point in Google Maps"
                       >
-                        <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                        <Ionicons name="navigate-outline" size={16} color={colors.emeraldText} />
                       </TouchableOpacity>
                     ) : null}
                   </View>
@@ -2219,8 +2230,8 @@ export const TripDetailScreen: React.FC<Props> = ({
                 {todaySummary.todayStay && (
                   <View style={styles.todayItemRow}>
                     <Text style={styles.todayItemEmoji}>🏨</Text>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.todayItemTitle} numberOfLines={1}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.todayItemTitle} numberOfLines={2}>
                         {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
                       </Text>
                       <Text style={styles.todayItemSub} numberOfLines={1}>
@@ -2243,10 +2254,11 @@ export const TripDetailScreen: React.FC<Props> = ({
                           trip.destinationCity
                         );
                       }}
-                      style={styles.todayMapsBtn}
+                      style={[styles.todayMapsBtn, { width: 34, height: 34, paddingHorizontal: 0, alignItems: 'center', justifyContent: 'center' }]}
                       activeOpacity={0.85}
+                      accessibilityLabel="Open hotel in Google Maps"
                     >
-                      <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                      <Ionicons name="navigate-outline" size={16} color={colors.emeraldText} />
                     </TouchableOpacity>
                   </View>
                 )}
@@ -2262,12 +2274,14 @@ export const TripDetailScreen: React.FC<Props> = ({
                       {tab !== 'plan' && (
                         <TouchableOpacity onPress={() => setTab('plan')}>
                           <Text style={{ fontSize: 11, fontWeight: '800', color: colors.coral }}>
-                            Open Plan →
+                            {todaySummary.todayPlaces.length > 2
+                              ? `All ${todaySummary.todayPlaces.length} in Plan →`
+                              : 'Open Plan →'}
                           </Text>
                         </TouchableOpacity>
                       )}
                     </View>
-                    {todaySummary.todayPlaces.slice(0, 3).map((place) => {
+                    {todaySummary.todayPlaces.slice(0, 2).map((place) => {
                       const pMeta = PLAN_PLACE_CATEGORY_META[place.category] ?? PLAN_PLACE_CATEGORY_META.other;
                       return (
                         <View key={place.id} style={styles.todayItemRow}>
@@ -2292,7 +2306,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                               {place.visited ? '✓' : ''}
                             </Text>
                           </TouchableOpacity>
-                          <View style={{ flex: 1 }}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
                             <Text
                               style={[
                                 styles.todayItemTitle,
@@ -2321,10 +2335,11 @@ export const TripDetailScreen: React.FC<Props> = ({
                                 buildPlanPlaceMapsUrl(place, cityHint, countryHint)
                               ).catch(() => {});
                             }}
-                            style={styles.todayMapsBtn}
+                            style={[styles.todayMapsBtn, { width: 34, height: 34, paddingHorizontal: 0, alignItems: 'center', justifyContent: 'center' }]}
                             activeOpacity={0.85}
+                            accessibilityLabel={`Open ${place.title} in Google Maps`}
                           >
-                            <Text style={styles.todayMapsBtnText}>🗺️ Maps</Text>
+                            <Ionicons name="navigate-outline" size={16} color={colors.emeraldText} />
                           </TouchableOpacity>
                         </View>
                       );
@@ -2593,10 +2608,21 @@ export const TripDetailScreen: React.FC<Props> = ({
                           ) : null}
                           <TouchableOpacity
                             onPress={() => openEditMemoryModal(m)}
-                            style={styles.memEditPill}
+                            style={[
+                              styles.memEditPill,
+                              {
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                backgroundColor: colors.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                              },
+                            ]}
                             activeOpacity={0.8}
                           >
-                            <Text style={styles.editAction}>✏️ Edit</Text>
+                            <Ionicons name="create-outline" size={13} color={colors.ink} />
+                            <Text style={[styles.editAction, { color: colors.ink }]}>Edit</Text>
                           </TouchableOpacity>
                           {m.photoUri && (
                             <TouchableOpacity
@@ -2612,10 +2638,19 @@ export const TripDetailScreen: React.FC<Props> = ({
                           )}
                           <TouchableOpacity
                             onPress={() => handleDeleteMemory(m)}
-                            style={styles.memDeletePill}
-                            activeOpacity={0.8}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 8,
+                              paddingVertical: 5,
+                            }}
+                            activeOpacity={0.75}
                           >
-                            <Text style={styles.deleteAction}>🗑️ Delete</Text>
+                            <Ionicons name="trash-outline" size={14} color={isDark ? '#FDA4AF' : '#DC2626'} />
+                            <Text style={[styles.deleteAction, { color: isDark ? '#FDA4AF' : '#DC2626' }]}>
+                              Delete
+                            </Text>
                           </TouchableOpacity>
                         </View>
                       </View>
@@ -2630,14 +2665,22 @@ export const TripDetailScreen: React.FC<Props> = ({
         {/* TAB 2: MULTI-HOP STOPS & CHRONOLOGICAL JOURNEY TIMELINE */}
         {tab === 'bookings' && (
           <View style={styles.sectionGap}>
-            {/* Trip Stops / Multi-Hop Strip */}
-            <View style={styles.stopsCard}>
-              <View style={styles.rowBetween}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.stopsTitle}>🗺️ Trip Stops</Text>
-                  <Text style={styles.tinyNote}>
-                    Optional — tag multi-city stops &amp; auto-match memory photos by date
+            {/* Compact Collapsible Route & Trip Stops Strip (keeps Journey Timeline immediately visible above the fold) */}
+            <View style={[styles.stopsCard, { paddingVertical: 11, gap: stopsExpanded ? 10 : 6 }]}>
+              <TouchableOpacity
+                onPress={() => setStopsExpanded((v) => !v)}
+                style={styles.rowBetween}
+                activeOpacity={0.82}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
+                  <Text style={styles.stopsTitle} numberOfLines={1}>
+                    🗺️ Route &amp; Stops{stops.length > 0 ? ` (${stops.length})` : ''}
                   </Text>
+                  <Ionicons
+                    name={stopsExpanded ? 'chevron-up' : 'chevron-down'}
+                    size={15}
+                    color={colors.inkMuted}
+                  />
                 </View>
                 <TouchableOpacity
                   onPress={openAddStopModal}
@@ -2646,72 +2689,99 @@ export const TripDetailScreen: React.FC<Props> = ({
                 >
                   <Text style={styles.actionPillSoftText}>+ Stop</Text>
                 </TouchableOpacity>
-              </View>
+              </TouchableOpacity>
 
               {routeTrail ? (
-                <View style={styles.routeTrailBox}>
-                  <Text style={styles.routeTrailText}>{routeTrail}</Text>
+                <View
+                  style={[
+                    styles.routeTrailBox,
+                    { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
+                  ]}
+                >
+                  {routeTrail.split(' ▸ ').map((seg, idx, arr) => (
+                    <View
+                      key={`${seg}_${idx}`}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                    >
+                      <Text style={styles.routeTrailText}>{seg}</Text>
+                      {idx < arr.length - 1 && (
+                        <Text style={[styles.routeTrailText, { opacity: 0.55 }]}>▸</Text>
+                      )}
+                    </View>
+                  ))}
                 </View>
               ) : null}
 
-              {stops.length > 0 && (
-                <View style={styles.stopsChipsWrap}>
-                  {stops.map((s) => {
-                    const humanStopRange = formatHumanDateRange(s.startDate, s.endDate);
-                    const datePart = humanStopRange ? ` • ${humanStopRange}` : '';
-                    return (
-                      <View key={s.id} style={styles.stopChip}>
-                        <TouchableOpacity
-                          onPress={() => openEditStopModal(s)}
-                          onLongPress={() => handleDeleteStop(s.id, s.cityName)}
-                          activeOpacity={0.75}
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                        >
-                          <Text style={styles.stopChipText}>
-                            📍 {s.cityName}
-                            {datePart}
-                          </Text>
-                          <Text style={styles.stopChipX}>✏️</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => handleDeleteStop(s.id, s.cityName)}
-                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
-                          activeOpacity={0.7}
-                          accessibilityLabel={`Remove ${s.cityName} stop`}
-                        >
-                          <Text style={styles.stopChipX}>✕</Text>
-                        </TouchableOpacity>
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
+              {stopsExpanded && (
+                <>
+                  <Text style={styles.tinyNote}>
+                    Optional — tag multi-city stops &amp; auto-match memory photos by date
+                  </Text>
+                  {stops.length > 0 && (
+                    <View style={styles.stopsChipsWrap}>
+                      {stops.map((s) => {
+                        const humanStopRange = formatHumanDateRange(s.startDate, s.endDate);
+                        const datePart = humanStopRange ? ` • ${humanStopRange}` : '';
+                        return (
+                          <View key={s.id} style={[styles.stopChip, { gap: 10 }]}>
+                            <TouchableOpacity
+                              onPress={() => openEditStopModal(s)}
+                              onLongPress={() => handleDeleteStop(s.id, s.cityName)}
+                              activeOpacity={0.75}
+                              style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}
+                            >
+                              <Text style={styles.stopChipText}>
+                                📍 {s.cityName}
+                                {datePart}
+                              </Text>
+                              <Ionicons name="create-outline" size={13} color={colors.indigo} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => handleDeleteStop(s.id, s.cityName)}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
+                              activeOpacity={0.7}
+                              accessibilityLabel={`Remove ${s.cityName} stop`}
+                              style={{ paddingLeft: 4 }}
+                            >
+                              <Ionicons
+                                name="close-circle-outline"
+                                size={15}
+                                color={isDark ? '#FDA4AF' : '#DC2626'}
+                              />
+                            </TouchableOpacity>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
 
-              {suggestedStops.length > 0 && (
-                <View style={{ gap: 6 }}>
-                  <Text style={styles.suggestLabel}>✨ 1-TAP SUGGESTED STOPS FROM YOUR BOOKINGS</Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 6 }}
-                  >
-                    {suggestedStops.map((sug) => (
-                      <TouchableOpacity
-                        key={`${sug.cityName}-${sug.startDate || 'nodate'}`}
-                        onPress={() =>
-                          handleAcceptSuggestedStop(sug.cityName, sug.startDate, sug.endDate)
-                        }
-                        style={styles.suggestChip}
-                        activeOpacity={0.8}
+                  {suggestedStops.length > 0 && (
+                    <View style={{ gap: 6 }}>
+                      <Text style={styles.suggestLabel}>✨ 1-TAP SUGGESTED STOPS FROM YOUR BOOKINGS</Text>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={{ gap: 6, paddingRight: 14 }}
                       >
-                        <Text style={styles.suggestChipText}>
-                          + 📍 {sug.cityName}
-                          {sug.startDate ? ` • ${sug.startDate.slice(5)}` : ''}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
+                        {suggestedStops.map((sug) => (
+                          <TouchableOpacity
+                            key={`${sug.cityName}-${sug.startDate || 'nodate'}`}
+                            onPress={() =>
+                              handleAcceptSuggestedStop(sug.cityName, sug.startDate, sug.endDate)
+                            }
+                            style={styles.suggestChip}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.suggestChipText}>
+                              + 📍 {sug.cityName}
+                              {sug.startDate ? ` • ${sug.startDate.slice(5)}` : ''}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                    </View>
+                  )}
+                </>
               )}
             </View>
 
@@ -3197,19 +3267,40 @@ export const TripDetailScreen: React.FC<Props> = ({
                 </Text>
               )}
 
-              {/* Category Proportional Bar */}
-              <View style={styles.catBar}>
-                {Object.entries(catTotals).map(([cat, amt]) => {
-                  const meta = categoryMeta[cat as ExpenseCategory] ?? categoryMeta.other;
-                  const pct = Math.max(6, Math.round((amt / grandTotal) * 100));
-                  return (
-                    <View
-                      key={cat}
-                      style={{ width: `${pct}%`, backgroundColor: meta.color, height: '100%' }}
-                    />
-                  );
-                })}
-              </View>
+              {/* Budget-Scaled Category Bar (scales against budget when set so 34% spent shows 34% filled, never a misleading 100% bar) */}
+              {(() => {
+                const showBudgetScale =
+                  activeExpenseFilter === 'all' &&
+                  activePaymentFilter === 'all' &&
+                  convertedTripBudget > 0;
+                const barDenom = showBudgetScale
+                  ? Math.max(convertedTripBudget, grandTotal)
+                  : grandTotal;
+                const usedPct = showBudgetScale
+                  ? Math.min(999, Math.round((grandTotal / convertedTripBudget) * 100))
+                  : 100;
+                return (
+                  <View style={{ gap: 5 }}>
+                    {showBudgetScale && (
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.inkSoft }}>
+                        {usedPct}% of {formatMoney(convertedTripBudget, preferredCurrency)} budget used · by category
+                      </Text>
+                    )}
+                    <View style={styles.catBar}>
+                      {Object.entries(catTotals).map(([cat, amt]) => {
+                        const meta = categoryMeta[cat as ExpenseCategory] ?? categoryMeta.other;
+                        const pct = Math.max(2, (amt / Math.max(barDenom, 0.01)) * 100);
+                        return (
+                          <View
+                            key={cat}
+                            style={{ width: `${pct}%`, backgroundColor: meta.color, height: '100%' }}
+                          />
+                        );
+                      })}
+                    </View>
+                  </View>
+                );
+              })()}
 
               <View style={styles.catLegend}>
                 {Object.entries(catTotals).map(([cat, amt]) => {
@@ -3429,9 +3520,13 @@ export const TripDetailScreen: React.FC<Props> = ({
               </View>
             )}
 
-            {/* Payment Method Filter Strip (shown whenever any spend has a payment method) */}
+            {/* Payment Method Filter Strip (single clean row — eliminates orphan wrapped pill) */}
             {availablePaymentMethods.length > 0 && (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingVertical: 2 }}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 7, paddingVertical: 2, paddingRight: 16 }}
+              >
                 <TouchableOpacity
                   onPress={() => setPaymentMethodFilter('all')}
                   style={[
@@ -3464,7 +3559,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                     </TouchableOpacity>
                   );
                 })}
-              </View>
+              </ScrollView>
             )}
 
             <View style={styles.sectionHeaderRow}>
@@ -3539,7 +3634,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                           <Text style={styles.expMerchant} numberOfLines={1}>
                             {item.title}
                           </Text>
-                          <Text style={styles.expSub} numberOfLines={1}>
+                          <Text style={styles.expSub} numberOfLines={2}>
                             {formatHumanDateRange(item.date, item.date) || item.date}
                             {isFxConverted
                               ? ` • Paid ${formatMoney(item.originalAmount, item.originalCurrency)}`
@@ -3549,7 +3644,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                           </Text>
                         </View>
                       </View>
-                      <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
+                      <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
                         <Text style={styles.expHome}>
                           {formatMoney(item.convertedAmount, preferredCurrency)}
                         </Text>
@@ -3573,10 +3668,20 @@ export const TripDetailScreen: React.FC<Props> = ({
                                   if (found) openEditExpenseModal(found);
                                 }
                               }}
-                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                               accessibilityLabel={`Edit ${item.title}`}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 14,
+                                backgroundColor: colors.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
                             >
-                              <Text style={styles.coverAction}>✏️</Text>
+                              <Ionicons name="create-outline" size={14} color={colors.ink} />
                             </TouchableOpacity>
                           )}
                           <TouchableOpacity
@@ -3589,9 +3694,21 @@ export const TripDetailScreen: React.FC<Props> = ({
                                 handleDeleteExpense(item.id, item.title);
                               }
                             }}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                            accessibilityLabel={`Delete ${item.title}`}
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: 14,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
                           >
-                            <Text style={styles.deleteAction}>🗑️</Text>
+                            <Ionicons
+                              name="trash-outline"
+                              size={15}
+                              color={isDark ? '#FDA4AF' : '#DC2626'}
+                            />
                           </TouchableOpacity>
                         </View>
                       </View>

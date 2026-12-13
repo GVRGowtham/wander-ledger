@@ -1288,9 +1288,7 @@ export const PassportScreen: React.FC<Props> = ({
         <Text style={styles.cardTitle}>⚙️ Travel Preferences</Text>
 
         {/* Appearance: System / Light / Dark */}
-        <Text style={styles.prefSub}>
-          Appearance 🌗 (switch between Sunlit Postcard &amp; Midnight Passport)
-        </Text>
+        <Text style={styles.prefSub}>Appearance</Text>
         <View style={styles.themeRow}>
           {APPEARANCE_OPTIONS.map((opt) => {
             const active = themePref === opt.id;
@@ -1342,7 +1340,7 @@ export const PassportScreen: React.FC<Props> = ({
           </TouchableOpacity>
         </View>
 
-        <Text style={styles.prefSub}>Distance Unit 📏 (applies to trips, map, transport & IG Studio)</Text>
+        <Text style={styles.prefSub}>Distance Unit (applies to trips, map, transport &amp; Studio)</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           {(
             [

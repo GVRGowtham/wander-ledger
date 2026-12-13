@@ -308,12 +308,12 @@ def main() -> int:
             screencap(out_dir, "08_passport_settings.png", log_lines)
             tap_match(log_lines, text="Passport & Vault", wait_s=1.2)
 
-    # 9. Go back to Trips -> Load 2 Demo Trips to explore populated app!
+    # 9. Go back to Trips -> Load 2 Sample Trips to explore populated app!
     tap_match(log_lines, text="Trips", min_y=1850, wait_s=1.8)
-    if not tap_match(log_lines, text="Explore Demo Trips", scroll_attempts=2, wait_s=3.5):
-        # Fallback via Map's Try 2 Demo Trips CTA
+    if not tap_match(log_lines, text="Sample Trips", scroll_attempts=2, wait_s=3.5):
+        # Fallback via Map's Try 2 Sample Trips CTA
         tap_match(log_lines, text="Map", min_y=1850, wait_s=1.6)
-        tap_match(log_lines, text="Try 2 Demo Trips", scroll_attempts=1, wait_s=3.5)
+        tap_match(log_lines, text="Sample Trips", scroll_attempts=1, wait_s=3.5)
         tap_match(log_lines, text="Trips", min_y=1850, wait_s=1.8)
 
     time.sleep(2.0)

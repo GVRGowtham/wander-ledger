@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Svg, {
   Circle,
   Defs,
@@ -690,7 +691,10 @@ export const WorldMapSvg: React.FC<Props> = ({
             onPress={handleReset}
             activeOpacity={0.82}
           >
-            <Text style={[styles.ctrlPillText, isDark && styles.ctrlPillTextDark]}>🌍 World</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Ionicons name="globe-outline" size={13} color={isDark ? '#E2E8F0' : '#334155'} />
+              <Text style={[styles.ctrlPillText, isDark && styles.ctrlPillTextDark]}>Fit All</Text>
+            </View>
           </TouchableOpacity>
         )}
         {canFocusSelectedTrip && onFocusSelectedTrip && (
@@ -699,7 +703,10 @@ export const WorldMapSvg: React.FC<Props> = ({
             onPress={onFocusSelectedTrip}
             activeOpacity={0.82}
           >
-            <Text style={styles.ctrlFocusText}>🎯 Fit</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Ionicons name="scan-outline" size={13} color="#FFFFFF" />
+              <Text style={styles.ctrlFocusText}>Fit Trip</Text>
+            </View>
           </TouchableOpacity>
         )}
         <View style={styles.zoomBtnPair}>

@@ -55,10 +55,10 @@ const JapanSvg = () => (
       </LinearGradient>
     </Defs>
     <Rect width="320" height="120" fill="url(#skyJp)" />
-    <Circle cx="250" cy="36" r="22" fill="#FFF7ED" opacity={0.92} />
+    <Circle cx="215" cy="34" r="21" fill="#FFF7ED" opacity={0.92} />
     <Ellipse cx="68" cy="28" rx="26" ry="8" fill="#FFFFFF" opacity={0.55} />
     <Ellipse cx="88" cy="24" rx="18" ry="7" fill="#FFFFFF" opacity={0.65} />
-    <Ellipse cx="195" cy="22" rx="22" ry="6" fill="#FFFFFF" opacity={0.45} />
+    <Ellipse cx="180" cy="22" rx="22" ry="6" fill="#FFFFFF" opacity={0.45} />
     {/* Mt. Fuji */}
     <Path d="M88 120 L168 38 L248 120 Z" fill="#4338CA" opacity={0.85} />
     <Path d="M168 38 L146 60 L158 56 L168 64 L178 56 L190 60 Z" fill="#FFFFFF" />
@@ -117,7 +117,7 @@ const AlpineSvg = () => (
       </LinearGradient>
     </Defs>
     <Rect width="320" height="120" fill="url(#skyAlp)" />
-    <Circle cx="255" cy="30" r="16" fill="#FEF9C3" opacity={0.95} />
+    <Circle cx="144" cy="30" r="16" fill="#FEF9C3" opacity={0.95} />
     {/* Peaks */}
     <Polygon points="10,120 90,34 170,120" fill="#312E81" opacity={0.85} />
     <Polygon points="90,34 72,58 84,54 92,62 102,55 110,59" fill="#FFFFFF" />
@@ -141,9 +141,9 @@ const ForestSvg = () => (
       </LinearGradient>
     </Defs>
     <Rect width="320" height="120" fill="url(#skyForest)" />
-    <Circle cx="242" cy="34" r="19" fill="#FEF9C3" opacity={0.9} />
-    <Ellipse cx="82" cy="30" rx="30" ry="7" fill="#ECFDF5" opacity={0.45} />
-    <Ellipse cx="110" cy="27" rx="20" ry="6" fill="#ECFDF5" opacity={0.55} />
+    <Circle cx="152" cy="32" r="18" fill="#FEF9C3" opacity={0.9} />
+    <Ellipse cx="68" cy="30" rx="28" ry="7" fill="#ECFDF5" opacity={0.45} />
+    <Ellipse cx="96" cy="27" rx="18" ry="6" fill="#ECFDF5" opacity={0.55} />
     {/* Misty emerald hills */}
     <Path d="M0 120 Q85 44 185 88 T320 68 L320 120 Z" fill="#047857" opacity={0.85} />
     <Path d="M0 120 Q95 72 200 100 T320 84 L320 120 Z" fill="#065F46" />
@@ -219,7 +219,7 @@ const CitySvg = () => (
       </LinearGradient>
     </Defs>
     <Rect width="320" height="120" fill="url(#skyCity)" />
-    <Circle cx="268" cy="28" r="14" fill="#FEF9C3" opacity={0.9} />
+    <Circle cx="188" cy="28" r="14" fill="#FEF9C3" opacity={0.9} />
     <Circle cx="46" cy="24" r="1.8" fill="#FFFFFF" />
     <Circle cx="94" cy="18" r="1.5" fill="#FFFFFF" />
     <Circle cx="182" cy="22" r="2" fill="#FFFFFF" />
