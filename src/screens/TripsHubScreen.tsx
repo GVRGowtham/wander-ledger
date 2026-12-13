@@ -341,14 +341,14 @@ export const TripsHubScreen: React.FC<Props> = ({
                 styles.askEmbeddedPill,
                 {
                   paddingVertical: 10,
-                  paddingHorizontal: 12,
+                  paddingHorizontal: 13,
                   borderRadius: 14,
                 },
               ]}
               activeOpacity={0.85}
               accessibilityLabel="Ask My Ledger"
             >
-              <Text style={styles.askEmbeddedPillText}>✨ Ask Offline</Text>
+              <Text style={styles.askEmbeddedPillText}>✨ Ask</Text>
             </TouchableOpacity>
           </View>
 
@@ -365,7 +365,7 @@ export const TripsHubScreen: React.FC<Props> = ({
             </TouchableOpacity>
           )}
 
-          {tripYears.length > 0 && (
+          {tripYears.length >= 2 && (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -646,17 +646,13 @@ export const TripsHubScreen: React.FC<Props> = ({
                       flex: 1,
                       alignItems: 'center',
                       gap: 4,
-                      backgroundColor: colors.card,
-                      borderWidth: 1,
-                      borderColor: colors.borderSoft,
-                      borderRadius: 12,
-                      paddingVertical: 8,
+                      paddingVertical: 4,
                       paddingHorizontal: 4,
                     }}
                   >
-                    <Ionicons name={feat.icon} size={16} color={colors.coralDark} />
+                    <Ionicons name={feat.icon} size={16} color={colors.inkMuted} />
                     <Text
-                      style={{ fontSize: 10.5, fontWeight: '700', color: colors.inkMuted, textAlign: 'center' }}
+                      style={{ fontSize: 10.5, fontWeight: '700', color: colors.inkSoft, textAlign: 'center' }}
                       numberOfLines={1}
                     >
                       {feat.label}
@@ -737,13 +733,13 @@ export const TripsHubScreen: React.FC<Props> = ({
             </View>
           )}
 
-          {/* PAST MEMORY SHELF */}
+          {/* PAST TRIPS */}
           {pastTrips.length > 0 && (
             <View style={styles.section}>
               <View style={styles.sectionHead}>
-                <Text style={styles.sectionTitle}>📖 Memory Shelf (Past)</Text>
+                <Text style={styles.sectionTitle}>📖 Past Trips</Text>
                 <Text style={styles.sectionMeta}>
-                  {pastTrips.length} {pastTrips.length === 1 ? 'story' : 'stories'}
+                  {pastTrips.length} {pastTrips.length === 1 ? 'trip' : 'trips'}
                 </Text>
               </View>
 
@@ -771,38 +767,41 @@ export const TripsHubScreen: React.FC<Props> = ({
                       style={[
                         styles.pastCard,
                         pastTrips.length === 1 && { width: '100%' },
-                        { backgroundColor: bgTint, borderColor: borderTint },
+                        { backgroundColor: bgTint, borderColor: borderTint, overflow: 'hidden', padding: 0 },
                       ]}
                       activeOpacity={0.85}
                     >
-                      <View style={styles.pastTopRow}>
-                        <View style={styles.flagRow}>
-                          <Text style={styles.flagCompact} numberOfLines={1}>
-                            {compactFlags.flagsText}
-                          </Text>
-                          {compactFlags.overflowCount > 0 && (
-                            <View style={styles.flagMorePill}>
-                              <Text style={styles.flagMoreText}>
-                                +{compactFlags.overflowCount}
-                              </Text>
-                            </View>
-                          )}
+                      <DestinationBanner vibe={trip.vibe} coverPhotoUri={trip.coverPhotoUri} height={54} />
+                      <View style={{ padding: 12, gap: 4 }}>
+                        <View style={styles.pastTopRow}>
+                          <View style={styles.flagRow}>
+                            <Text style={styles.flagCompact} numberOfLines={1}>
+                              {compactFlags.flagsText}
+                            </Text>
+                            {compactFlags.overflowCount > 0 && (
+                              <View style={styles.flagMorePill}>
+                                <Text style={styles.flagMoreText}>
+                                  +{compactFlags.overflowCount}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                          <View style={styles.photoCountBadge}>
+                            <Text style={styles.photoCountText} numberOfLines={1}>
+                              {trip.isSample ? 'SAMPLE' : `${stats.memoriesCount} 📸`}
+                            </Text>
+                          </View>
                         </View>
-                        <View style={styles.photoCountBadge}>
-                          <Text style={styles.photoCountText} numberOfLines={1}>
-                            {trip.isSample ? 'SAMPLE' : `${stats.memoriesCount} 📸`}
-                          </Text>
-                        </View>
+                        <Text style={styles.pastTitle} numberOfLines={1}>
+                          {trip.title}
+                        </Text>
+                        <Text style={styles.pastSub} numberOfLines={1}>
+                          {formatHumanMonthYear(trip.startDate)} • {formatMoney(stats.totalSpentHome, preferredCurrency)}
+                        </Text>
+                        <Text style={styles.pastMiles}>
+                          🧭 {formatDistance(stats.totalDistanceKm, distanceUnit)}
+                        </Text>
                       </View>
-                      <Text style={styles.pastTitle} numberOfLines={1}>
-                        {trip.title}
-                      </Text>
-                      <Text style={styles.pastSub} numberOfLines={1}>
-                        {formatHumanMonthYear(trip.startDate)} • {formatMoney(stats.totalSpentHome, preferredCurrency)}
-                      </Text>
-                      <Text style={styles.pastMiles}>
-                        🧭 {formatDistance(stats.totalDistanceKm, distanceUnit)}
-                      </Text>
                     </TouchableOpacity>
                   );
                 })}
@@ -1032,7 +1031,7 @@ const ActiveHeroCard: React.FC<{
               </Text>
             )}
             {todaySummary.todayStay && (
-              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+              <Text style={styles.heroUpNextLine} numberOfLines={2}>
                 🏨 {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
                 {todaySummary.todayStay.confirmationCode
                   ? ` (#${todaySummary.todayStay.confirmationCode})`

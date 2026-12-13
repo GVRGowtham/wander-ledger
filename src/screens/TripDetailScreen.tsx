@@ -2025,13 +2025,17 @@ export const TripDetailScreen: React.FC<Props> = ({
             <TouchableOpacity
               onPress={handleSharePostcard}
               disabled={sharingPostcard}
-              style={[styles.shareGlassBtn, sharingPostcard && { opacity: 0.72 }]}
+              style={[styles.glassBtn, sharingPostcard && { opacity: 0.72 }]}
               activeOpacity={0.85}
+              accessibilityLabel="Share trip postcard"
             >
               {sharingPostcard ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color={colors.ink} />
               ) : (
-                <Text style={styles.shareGlassText}>📮 Postcard</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Ionicons name="share-outline" size={14} color={colors.ink} />
+                  <Text style={styles.glassBtnText}>Share</Text>
+                </View>
               )}
             </TouchableOpacity>
             {!isViewer && (
@@ -2041,7 +2045,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                 activeOpacity={0.85}
                 accessibilityLabel="Edit trip details"
               >
-                <Text style={styles.glassBtnText}>✏️</Text>
+                <Ionicons name="create-outline" size={15} color={colors.ink} />
               </TouchableOpacity>
             )}
           </View>
@@ -2900,10 +2904,21 @@ export const TripDetailScreen: React.FC<Props> = ({
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                             <TouchableOpacity
                               onPress={() => openEditFlightModal(f)}
-                              style={styles.flightEditPill}
+                              style={[
+                                styles.flightEditPill,
+                                {
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  backgroundColor: colors.surfaceMuted,
+                                  borderWidth: 1,
+                                  borderColor: colors.border,
+                                },
+                              ]}
                               activeOpacity={0.8}
                             >
-                              <Text style={styles.flightEditPillText}>✏️ Edit</Text>
+                              <Ionicons name="create-outline" size={13} color={colors.ink} />
+                              <Text style={[styles.flightEditPillText, { color: colors.ink }]}>Edit</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                               onPress={() => handleRefreshFlightInfo(f)}
@@ -2914,16 +2929,33 @@ export const TripDetailScreen: React.FC<Props> = ({
                               {refreshingFlightId === f.id ? (
                                 <ActivityIndicator size="small" color={colors.emeraldText} />
                               ) : (
-                                <Text style={styles.flightRefreshPillText}>↻ Gate / Status</Text>
+                                <Text style={styles.flightRefreshPillText}>↻ Check Status</Text>
                               )}
                             </TouchableOpacity>
                           </View>
                           <TouchableOpacity
-                            onPress={() => handleDeleteFlight(f.id, f.flightNumber)}
-                            style={styles.subtleRemoveRow}
+                            onPress={() =>
+                              Alert.alert(f.flightNumber, 'Manage this flight', [
+                                { text: 'Edit', onPress: () => openEditFlightModal(f) },
+                                {
+                                  text: 'Delete',
+                                  style: 'destructive',
+                                  onPress: () => handleDeleteFlight(f.id, f.flightNumber),
+                                },
+                                { text: 'Cancel', style: 'cancel' },
+                              ])
+                            }
+                            style={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: 15,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
                             activeOpacity={0.75}
+                            accessibilityLabel={`More actions for ${f.flightNumber}`}
                           >
-                            <Text style={styles.subtleRemoveText}>🗑️ Remove</Text>
+                            <Ionicons name="ellipsis-horizontal" size={17} color={colors.inkSoft} />
                           </TouchableOpacity>
                         </View>
                       )}
@@ -2956,7 +2988,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                       <View style={styles.timelineDateHeader}>
                         <View style={[styles.timelineDot, { backgroundColor: meta.color }]} />
                         <Text style={styles.timelineDateText}>
-                          {item.dateLabel} • {meta.label.toUpperCase()}
+                          {(formatHumanDateRange(item.dateLabel, item.dateLabel, true) || item.dateLabel).toUpperCase()} • {meta.label.toUpperCase()}
                         </Text>
                       </View>
                       <TransportCard
@@ -2971,27 +3003,52 @@ export const TripDetailScreen: React.FC<Props> = ({
                         <View
                           style={{
                             flexDirection: 'row',
-                            justifyContent: 'flex-end',
+                            justifyContent: 'space-between',
                             alignItems: 'center',
-                            gap: 14,
-                            paddingRight: 4,
+                            paddingHorizontal: 2,
                           }}
                         >
                           <TouchableOpacity
                             onPress={() => openEditTransportModal(t)}
-                            style={styles.subtleRemoveRow}
-                            activeOpacity={0.75}
+                            style={[
+                              styles.flightEditPill,
+                              {
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                backgroundColor: colors.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                              },
+                            ]}
+                            activeOpacity={0.8}
                           >
-                            <Text style={[styles.subtleRemoveText, { color: colors.indigo }]}>
-                              ✏️ Edit booking
-                            </Text>
+                            <Ionicons name="create-outline" size={13} color={colors.ink} />
+                            <Text style={[styles.flightEditPillText, { color: colors.ink }]}>Edit</Text>
                           </TouchableOpacity>
                           <TouchableOpacity
-                            onPress={() => handleDeleteTransport(t.id, t.title)}
-                            style={styles.subtleRemoveRow}
+                            onPress={() =>
+                              Alert.alert(t.title, 'Manage this booking', [
+                                { text: 'Edit', onPress: () => openEditTransportModal(t) },
+                                {
+                                  text: 'Delete',
+                                  style: 'destructive',
+                                  onPress: () => handleDeleteTransport(t.id, t.title),
+                                },
+                                { text: 'Cancel', style: 'cancel' },
+                              ])
+                            }
+                            style={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: 15,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
                             activeOpacity={0.75}
+                            accessibilityLabel={`More actions for ${t.title}`}
                           >
-                            <Text style={styles.subtleRemoveText}>🗑️ Remove</Text>
+                            <Ionicons name="ellipsis-horizontal" size={17} color={colors.inkSoft} />
                           </TouchableOpacity>
                         </View>
                       )}
@@ -3004,11 +3061,19 @@ export const TripDetailScreen: React.FC<Props> = ({
                   s.pointsRedeemed > 0 && s.cashValueEstimate
                     ? (((s.cashValueEstimate - s.costCash) / s.pointsRedeemed) * 100).toFixed(2)
                     : null;
+                const stayHomeConverted =
+                  s.costCash > 0 && s.currency !== preferredCurrency
+                    ? convertCurrency(s.costCash, s.currency, preferredCurrency, fxRates).converted
+                    : null;
+                const checkInHuman = formatHumanDateRange(s.checkIn, s.checkIn) || s.checkIn;
+                const checkOutHuman = formatHumanDateRange(s.checkOut, s.checkOut) || s.checkOut;
                 return (
                   <View key={`tl_s_${s.id}`} style={{ gap: 6 }}>
                     <View style={styles.timelineDateHeader}>
                       <View style={[styles.timelineDot, { backgroundColor: colors.indigo }]} />
-                      <Text style={styles.timelineDateText}>{item.dateLabel} • STAY CHECK-IN</Text>
+                      <Text style={styles.timelineDateText}>
+                        {(formatHumanDateRange(item.dateLabel, item.dateLabel, true) || item.dateLabel).toUpperCase()} • STAY CHECK-IN
+                      </Text>
                     </View>
                     <View style={styles.stayCard}>
                       <View style={styles.rowBetween}>
@@ -3022,26 +3087,54 @@ export const TripDetailScreen: React.FC<Props> = ({
                           {!isViewer && (
                             <TouchableOpacity
                               onPress={() => openEditStayModal(s)}
-                              style={styles.memActionPill}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 14,
+                                backgroundColor: colors.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
                               accessibilityLabel={`Edit ${s.name}`}
                             >
-                              <Text style={styles.coverAction}>✏️</Text>
+                              <Ionicons name="create-outline" size={14} color={colors.ink} />
                             </TouchableOpacity>
                           )}
                           {!isViewer && (
                             <TouchableOpacity
-                              onPress={() => handleDeleteStay(s.id, s.name)}
-                              style={styles.memDeletePill}
-                              accessibilityLabel={`Delete ${s.name}`}
+                              onPress={() =>
+                                Alert.alert(s.name, 'Manage this stay', [
+                                  { text: 'Edit', onPress: () => openEditStayModal(s) },
+                                  {
+                                    text: 'Delete',
+                                    style: 'destructive',
+                                    onPress: () => handleDeleteStay(s.id, s.name),
+                                  },
+                                  { text: 'Cancel', style: 'cancel' },
+                                ])
+                              }
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 14,
+                                backgroundColor: colors.surfaceMuted,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                              accessibilityLabel={`More actions for ${s.name}`}
                             >
-                              <Text style={styles.deleteAction}>🗑️</Text>
+                              <Ionicons name="ellipsis-horizontal" size={15} color={colors.inkMuted} />
                             </TouchableOpacity>
                           )}
                         </View>
                       </View>
                       <Text style={styles.stayName}>{s.name}</Text>
                       <Text style={styles.stayDates}>
-                        Check-in {s.checkIn} → Check-out {s.checkOut}
+                        Check-in {checkInHuman} → Check-out {checkOutHuman}
                       </Text>
                       <View style={styles.stayLocationRow}>
                         {s.address ? (
@@ -3058,7 +3151,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                           </TouchableOpacity>
                         ) : (
                           <Text style={[styles.stayAddr, { flex: 1, fontStyle: 'italic' }]}>
-                            📍 Tap Maps for directions{!isViewer ? ' or ✏️ to add location' : ''}
+                            📍 Tap Maps for directions{!isViewer ? ' or Edit to add location' : ''}
                           </Text>
                         )}
                         <TouchableOpacity
@@ -3069,7 +3162,10 @@ export const TripDetailScreen: React.FC<Props> = ({
                           style={styles.stayMapsPill}
                           activeOpacity={0.82}
                         >
-                          <Text style={styles.stayMapsPillText}>🗺️ Maps</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <Ionicons name="location-outline" size={13} color={colors.emeraldText} />
+                            <Text style={styles.stayMapsPillText}>Maps</Text>
+                          </View>
                         </TouchableOpacity>
                       </View>
                       <View style={styles.stayCostBox}>
@@ -3077,6 +3173,9 @@ export const TripDetailScreen: React.FC<Props> = ({
                           {s.pointsRedeemed > 0
                             ? `${(s.pointsRedeemed / 1000).toFixed(0)}k pts + ${formatMoney(s.costCash, s.currency)}`
                             : formatMoney(s.costCash, s.currency)}
+                          {stayHomeConverted !== null
+                            ? `  ≈ ${formatMoney(stayHomeConverted, preferredCurrency)}`
+                            : ''}
                         </Text>
                         {cpp && <Text style={styles.cppText}>{cpp}¢/pt value 🔥</Text>}
                       </View>
@@ -3858,7 +3957,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                             >
                               {item.rateSource === 'live_pending'
                                 ? '⏳ Live rate (pay later)'
-                                : `💱 Rate ${formatShortRateDate(item.fxDate || item.date)}`}
+                                : `💱 FX · ${formatShortRateDate(item.fxDate || item.date)}`}
                             </Text>
                           </TouchableOpacity>
                         )}

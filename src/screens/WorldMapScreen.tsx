@@ -370,7 +370,7 @@ export const WorldMapScreen: React.FC<Props> = ({
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           {Number(earthLaps) > 0 && (
             <View style={styles.orbitBadge}>
-              <Text style={styles.orbitText}>{earthLaps}× Earth</Text>
+              <Text style={styles.orbitText}>{earthLaps}× around Earth</Text>
             </View>
           )}
           {onOpenSettings && (

@@ -190,11 +190,11 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
             />
             <Text style={styles.freshnessText} numberOfLines={1}>
               {!bothEcbLive
-                ? `Reference rate (non-ECB) · offline ready`
+                ? `Reference rate · offline ready`
                 : fxSource === 'live' && formattedUpdated
-                  ? `ECB Live · Updated ${formattedUpdated}`
+                  ? `Cached rates · Updated ${formattedUpdated}`
                   : fxSource === 'live'
-                    ? 'ECB Live rates · cached offline'
+                    ? 'Cached rates · works offline'
                     : 'Offline bundled rates · tap refresh online'}
             </Text>
           </View>

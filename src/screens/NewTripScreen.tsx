@@ -104,8 +104,8 @@ export const NewTripScreen: React.FC<Props> = ({
   const [stopsInput, setStopsInput] = useState('');
   const [selectedCountryCodes, setSelectedCountryCodes] = useState<string[]>([]);
   const [manualCountries, setManualCountries] = useState(false);
-  const [startDate, setStartDate] = useState(fmt(0));
-  const [endDate, setEndDate] = useState(fmt(5));
+  const [startDate, setStartDate] = useState(fmt(14));
+  const [endDate, setEndDate] = useState(fmt(21));
   const [budget, setBudget] = useState('');
   const [vibe, setVibe] = useState<TripVibe>('coastal');
   const [coTraveler, setCoTraveler] = useState('');
@@ -115,7 +115,7 @@ export const NewTripScreen: React.FC<Props> = ({
   const [showFlightSection, setShowFlightSection] = useState(false);
   const [travelTab, setTravelTab] = useState<'flight' | 'transport'>('flight');
   const [flightDraft, setFlightDraft] = useState<ManualFlightDraft>(() =>
-    createEmptyFlightDraft(fmt(0), fmt(5), homeCurrency)
+    createEmptyFlightDraft(fmt(14), fmt(21), homeCurrency)
   );
   const [transportDraft, setTransportDraft] = useState<TransportDraft>({
     mode: 'train',
@@ -123,8 +123,8 @@ export const NewTripScreen: React.FC<Props> = ({
     operatorName: '',
     origin: '',
     destination: '',
-    startDate: fmt(0),
-    endDate: fmt(5),
+    startDate: fmt(14),
+    endDate: fmt(21),
     referenceCode: '',
     seatOrVehicle: '',
     distanceInput: '',

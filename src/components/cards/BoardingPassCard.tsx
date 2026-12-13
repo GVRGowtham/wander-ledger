@@ -42,7 +42,7 @@ export const BoardingPassCard: React.FC<Props> = ({ flight, distanceUnit = 'km' 
     ? 'LIVE STATUS'
     : flight.rawBarcode
     ? 'BOARDING PASS'
-    : 'SAVED';
+    : 'CONFIRMED';
 
   return (
     <View style={styles.card}>

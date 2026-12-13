@@ -1120,7 +1120,7 @@ export const PassportScreen: React.FC<Props> = ({
               {trips.length === 1 ? 'trip' : 'trips'} •{' '}
               {allFlights.length + allTransports.length} travel legs • {allMemories.length}{' '}
               memories). Sign in with Google to back up your trips, compressed photos &amp; receipts
-              to your own hidden Google Drive app folder.
+              to a private app folder in your Google Drive.
             </Text>
 
             <TouchableOpacity
@@ -1313,7 +1313,7 @@ export const PassportScreen: React.FC<Props> = ({
 
         <Text style={styles.prefSub}>
           Home Currency ({CURRENCY_BY_CODE[profile?.homeCurrency || 'USD']?.flag ?? '🌐'}{' '}
-          {profile?.homeCurrency || 'USD'} · Rates: {fxSource === 'live' ? 'Live ECB ✓' : 'Offline'})
+          {profile?.homeCurrency || 'USD'} · Rates: {fxSource === 'live' ? 'Cached ✓' : 'Offline'})
         </Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 2 }}>
           {(QUICK_CURRENCIES.includes(profile?.homeCurrency || 'USD')

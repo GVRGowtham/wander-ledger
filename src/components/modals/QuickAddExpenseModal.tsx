@@ -96,7 +96,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
   const [naturalText, setNaturalText] = useState('');
   const [parsing, setParsing] = useState(false);
   const [parsedPreview, setParsedPreview] = useState<ParsedQuickExpense | null>(null);
-  const [showFullEditor, setShowFullEditor] = useState(false);
+  const [showFullEditor, setShowFullEditor] = useState(true);
 
   // Editable fields (hydrated from parsedPreview or manual entry)
   const [merchant, setMerchant] = useState('');
@@ -163,7 +163,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
       hasPrefill ? `${initialAmount}${prefillCurr ? ` ${prefillCurr}` : ''} ` : ''
     );
     setParsedPreview(null);
-    setShowFullEditor(hasPrefill);
+    setShowFullEditor(true);
     setMerchant('');
     setAmount(hasPrefill ? String(initialAmount) : '');
     setCurrency(prefillCurr);
