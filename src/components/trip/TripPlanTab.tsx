@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { generateId, getTripDayProgress } from '../../db/database';
@@ -521,52 +522,61 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
             )}
           </View>
 
-          {/* Day Filter Chips */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.dayChipRow}
-          >
-            <TouchableOpacity
-              onPress={() => setSelectedDayFilter('all')}
-              style={[styles.dayChip, selectedDayFilter === 'all' && styles.dayChipActive]}
+          {/* Day Filter Chips with subtle right-edge scroll fade */}
+          <View style={{ position: 'relative' }}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={[styles.dayChipRow, { paddingRight: 28 }]}
             >
-              <Text
-                style={[styles.dayChipText, selectedDayFilter === 'all' && styles.dayChipTextActive]}
+              <TouchableOpacity
+                onPress={() => setSelectedDayFilter('all')}
+                style={[styles.dayChip, selectedDayFilter === 'all' && styles.dayChipActive]}
               >
-                All ({places.length})
-              </Text>
-            </TouchableOpacity>
-            {dayNumbers.map((d) => {
-              const count = places.filter((p) => p.dayNumber === d).length;
-              const active = selectedDayFilter === d;
-              return (
-                <TouchableOpacity
-                  key={d}
-                  onPress={() => setSelectedDayFilter(d)}
-                  style={[styles.dayChip, active && styles.dayChipActive]}
+                <Text
+                  style={[styles.dayChipText, selectedDayFilter === 'all' && styles.dayChipTextActive]}
                 >
-                  <Text style={[styles.dayChipText, active && styles.dayChipTextActive]}>
-                    Day {d}
-                    {count > 0 ? ` (${count})` : ''}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-            <TouchableOpacity
-              onPress={() => setSelectedDayFilter('anytime')}
-              style={[styles.dayChip, selectedDayFilter === 'anytime' && styles.dayChipActive]}
-            >
-              <Text
-                style={[
-                  styles.dayChipText,
-                  selectedDayFilter === 'anytime' && styles.dayChipTextActive,
-                ]}
+                  All ({places.length})
+                </Text>
+              </TouchableOpacity>
+              {dayNumbers.map((d) => {
+                const count = places.filter((p) => p.dayNumber === d).length;
+                const active = selectedDayFilter === d;
+                return (
+                  <TouchableOpacity
+                    key={d}
+                    onPress={() => setSelectedDayFilter(d)}
+                    style={[styles.dayChip, active && styles.dayChipActive]}
+                  >
+                    <Text style={[styles.dayChipText, active && styles.dayChipTextActive]}>
+                      Day {d}
+                      {count > 0 ? ` (${count})` : ''}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                onPress={() => setSelectedDayFilter('anytime')}
+                style={[styles.dayChip, selectedDayFilter === 'anytime' && styles.dayChipActive]}
               >
-                Anytime ({places.filter((p) => !p.dayNumber).length})
-              </Text>
-            </TouchableOpacity>
-          </ScrollView>
+                <Text
+                  style={[
+                    styles.dayChipText,
+                    selectedDayFilter === 'anytime' && styles.dayChipTextActive,
+                  ]}
+                >
+                  Anytime ({places.filter((p) => !p.dayNumber).length})
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
+            <LinearGradient
+              pointerEvents="none"
+              colors={['rgba(255,249,242,0)', colors.canvas]}
+              start={{ x: 0, y: 0.5 }}
+              end={{ x: 1, y: 0.5 }}
+              style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 22 }}
+            />
+          </View>
 
           {/* Places List */}
           {filteredPlaces.length === 0 ? (
@@ -639,7 +649,7 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
                           activeOpacity={0.82}
                         >
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                            <Ionicons name="navigate-outline" size={13} color={colors.emeraldText} />
+                            <Ionicons name="location-outline" size={13} color={colors.emeraldText} />
                             <Text style={styles.mapsChipText}>Maps</Text>
                           </View>
                         </TouchableOpacity>
@@ -667,37 +677,29 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
                               <Text style={[styles.actionGhostText, { color: colors.ink }]}>Edit</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
-                              style={[
-                                styles.actionGhost,
-                                {
-                                  marginLeft: 'auto',
-                                  flexDirection: 'row',
-                                  alignItems: 'center',
-                                  gap: 4,
-                                  paddingHorizontal: 8,
-                                  paddingVertical: 5,
-                                },
-                              ]}
+                              style={{
+                                marginLeft: 'auto',
+                                width: 30,
+                                height: 30,
+                                borderRadius: 15,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
                               onPress={() =>
-                                Alert.alert('Remove place?', `Remove "${p.title}" from your plan?`, [
-                                  { text: 'Cancel', style: 'cancel' },
+                                Alert.alert(p.title, 'Manage this planned stop', [
+                                  { text: 'Edit', onPress: () => openEditPlace(p) },
                                   {
-                                    text: 'Remove',
+                                    text: 'Delete',
                                     style: 'destructive',
                                     onPress: () => removePlanPlace(p.id),
                                   },
+                                  { text: 'Cancel', style: 'cancel' },
                                 ])
                               }
                               activeOpacity={0.75}
+                              accessibilityLabel={`More actions for ${p.title}`}
                             >
-                              <Ionicons
-                                name="trash-outline"
-                                size={14}
-                                color={isDark ? '#FDA4AF' : '#DC2626'}
-                              />
-                              <Text style={[styles.actionDeleteText, { color: isDark ? '#FDA4AF' : '#DC2626' }]}>
-                                Remove
-                              </Text>
+                              <Ionicons name="ellipsis-horizontal" size={17} color={colors.inkSoft} />
                             </TouchableOpacity>
                           </>
                         )}

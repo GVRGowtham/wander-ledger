@@ -282,11 +282,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
               />
             </View>
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 6, marginTop: 10, paddingRight: 12 }}
-            >
+            <View style={{ flexDirection: 'row', gap: 5, marginTop: 10 }}>
               {getQuickAmountsForCurrency(fromCurrency).map((amt) => {
                 const sym = fromMeta?.symbol || '';
                 const chipText =
@@ -302,6 +298,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
                     }}
                     style={[
                       styles.quickAmtChip,
+                      { flex: 1, paddingHorizontal: 4, alignItems: 'center' },
                       amountText === String(amt) && styles.quickAmtChipActive,
                     ]}
                     activeOpacity={0.8}
@@ -309,15 +306,19 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
                     <Text
                       style={[
                         styles.quickAmtText,
+                        { fontSize: 11.5 },
                         amountText === String(amt) && styles.quickAmtTextActive,
                       ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
                     >
                       {chipText}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
-            </ScrollView>
+            </View>
           </View>
 
           {/* Swap Divider */}
@@ -358,14 +359,10 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
             </Text>
           </View>
 
-          {/* Quick Currencies Strip (single row — eliminates orphan wrapped pill) */}
+          {/* Quick Currencies Strip (5 balanced pills on 1 clean row — zero clipping) */}
           <Text style={styles.stripLabel}>Quick switch source currency</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 6, marginBottom: 10, paddingRight: 12 }}
-          >
-            {quickCurrencies.slice(0, 6).map((code) => {
+          <View style={{ flexDirection: 'row', gap: 5, marginBottom: 10 }}>
+            {quickCurrencies.slice(0, 5).map((code) => {
               const info = CURRENCY_BY_CODE[code];
               const active = code === fromCurrency;
               return (
@@ -376,16 +373,25 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
                     if (code === toCurrency) setToCurrency(fromCurrency);
                     setFromCurrency(code);
                   }}
-                  style={[styles.quickCurrPill, active && styles.quickCurrPillActive]}
+                  style={[
+                    styles.quickCurrPill,
+                    { flex: 1, paddingHorizontal: 4, alignItems: 'center' },
+                    active && styles.quickCurrPillActive,
+                  ]}
                   activeOpacity={0.8}
                 >
-                  <Text style={[styles.quickCurrText, active && styles.quickCurrTextActive]}>
+                  <Text
+                    style={[styles.quickCurrText, { fontSize: 11.5 }, active && styles.quickCurrTextActive]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
                     {info?.flag || ''} {code}
                   </Text>
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
 
           {/* 1-Tap Log as Expense Handoff */}
           {onLogExpense && numericAmount > 0 && (

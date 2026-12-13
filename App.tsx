@@ -354,6 +354,13 @@ const MainShell: React.FC = () => {
       );
     }
 
+    const openSettingsFromTab = () => {
+      setPassportSection('settings');
+      setPassportSectionNonce((n) => n + 1);
+      setOverlay({ name: 'none' });
+      setActiveTab('passport');
+    };
+
     switch (activeTab) {
       case 'map':
         return (
@@ -361,6 +368,7 @@ const MainShell: React.FC = () => {
             onOpenTrip={openTrip}
             onNewTrip={openNewTrip}
             onOpenScanner={() => openScanner()}
+            onOpenSettings={openSettingsFromTab}
           />
         );
       case 'shared':
@@ -372,6 +380,7 @@ const MainShell: React.FC = () => {
             onOpenIgStudio={openIgStudioFromHub}
             onOpenWrapped={openWrapped}
             onNewTrip={openNewTrip}
+            onOpenSettings={openSettingsFromTab}
           />
         );
       case 'studio':
@@ -381,6 +390,7 @@ const MainShell: React.FC = () => {
             onOpenIgStudio={openIgStudioFromHub}
             onOpenWrapped={openWrapped}
             onNewTrip={openNewTrip}
+            onOpenSettings={openSettingsFromTab}
           />
         );
       case 'passport':
@@ -412,12 +422,7 @@ const MainShell: React.FC = () => {
               setOverlay({ name: 'none' });
               setActiveTab('passport');
             }}
-            onOpenSettings={() => {
-              setPassportSection('settings');
-              setPassportSectionNonce((n) => n + 1);
-              setOverlay({ name: 'none' });
-              setActiveTab('passport');
-            }}
+            onOpenSettings={openSettingsFromTab}
           />
         );
     }
@@ -489,7 +494,7 @@ const MainShell: React.FC = () => {
                 end={{ x: 1, y: 1 }}
                 style={styles.fab}
               >
-                <Ionicons name="camera" size={24} color="#FFFFFF" />
+                <Ionicons name="camera" size={21} color="#FFFFFF" />
               </LinearGradient>
               <Text style={styles.fabLabel} numberOfLines={1}>
                 Scan
@@ -525,8 +530,8 @@ const MainShell: React.FC = () => {
             />
           )}
           <NavButton
-            iconName="id-card-outline"
-            activeIconName="id-card"
+            iconName="book-outline"
+            activeIconName="book"
             label="Passport"
             active={isTabHighlighted('passport')}
             colors={colors}
@@ -672,7 +677,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     fabSlot: {
       flex: 1,
       alignItems: 'center',
-      marginTop: -22,
+      marginTop: -10,
     },
     fabTouch: {
       alignItems: 'center',
@@ -680,12 +685,12 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       gap: 2,
     },
     fab: {
-      width: 52,
-      height: 52,
-      borderRadius: 19,
+      width: 46,
+      height: 46,
+      borderRadius: 16,
       alignItems: 'center',
       justifyContent: 'center',
-      borderWidth: 3,
+      borderWidth: 2.5,
       borderColor: COLORS.navBg,
       ...SHADOWS.fab,
     },

@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { WorldMapSvg } from '../components/map/WorldMapSvg';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
@@ -33,6 +34,7 @@ interface Props {
   onOpenTrip: (tripId: string) => void;
   onNewTrip?: () => void;
   onOpenScanner?: () => void;
+  onOpenSettings?: () => void;
 }
 
 type MapModeFilter = 'all' | 'flight' | 'rail_bus' | 'road' | 'ferry';
@@ -41,6 +43,7 @@ export const WorldMapScreen: React.FC<Props> = ({
   onOpenTrip,
   onNewTrip,
   onOpenScanner,
+  onOpenSettings,
 }) => {
   const {
     profile,
@@ -357,18 +360,39 @@ export const WorldMapScreen: React.FC<Props> = ({
     >
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.title}>🌍 Your World Map</Text>
+          <Text style={styles.title}>Your World Map</Text>
           <Text style={styles.subtitle}>
             {activeYear
               ? `${activeYear} scratch-map · pinch to zoom or tap a mode`
               : 'Visited countries glow · pinch to zoom or focus any trip'}
           </Text>
         </View>
-        {Number(earthLaps) > 0 && (
-          <View style={styles.orbitBadge}>
-            <Text style={styles.orbitText}>🌍 {earthLaps}× around Earth</Text>
-          </View>
-        )}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {Number(earthLaps) > 0 && (
+            <View style={styles.orbitBadge}>
+              <Text style={styles.orbitText}>{earthLaps}× Earth</Text>
+            </View>
+          )}
+          {onOpenSettings && (
+            <TouchableOpacity
+              onPress={onOpenSettings}
+              activeOpacity={0.82}
+              accessibilityLabel="Settings & Backup"
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.border,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="settings-outline" size={17} color={colors.ink} />
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       <WorldMapSvg
@@ -387,143 +411,157 @@ export const WorldMapScreen: React.FC<Props> = ({
         onGestureActiveChange={setMapGestureActive}
       />
 
-      {/* Interactive Mode Filter Pills (single clean row — eliminates orphan wrapped chip) */}
+      {/* Interactive Mode Filter Pills (single clean scrollable row with soft right-edge fade) */}
       {hasAnyRoutes && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 7, paddingVertical: 2, paddingRight: 16 }}
-        >
-          <TouchableOpacity
-            onPress={() => handleSelectModeFilter('all')}
-            style={[
-              styles.modePill,
-              effectiveModeFilter === 'all' && styles.modePillActive,
-            ]}
-            activeOpacity={0.82}
+        <View style={{ position: 'relative' }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6, paddingVertical: 2, paddingRight: 26 }}
           >
-            <Text
-              style={[
-                styles.modePillText,
-                effectiveModeFilter === 'all' && styles.modePillTextActive,
-              ]}
-            >
-              🌍 All Routes
-            </Text>
-          </TouchableOpacity>
-          {flightCount > 0 && (
             <TouchableOpacity
-              onPress={() => handleSelectModeFilter('flight')}
+              onPress={() => handleSelectModeFilter('all')}
               style={[
                 styles.modePill,
-                effectiveModeFilter === 'flight' && {
-                  backgroundColor: '#F97316',
-                  borderColor: '#EA580C',
-                },
+                { paddingHorizontal: 10 },
+                effectiveModeFilter === 'all' && styles.modePillActive,
               ]}
               activeOpacity={0.82}
             >
-              <View
-                style={[
-                  styles.modeDot,
-                  { backgroundColor: effectiveModeFilter === 'flight' ? '#FFFFFF' : '#F97316' },
-                ]}
-              />
               <Text
                 style={[
                   styles.modePillText,
-                  effectiveModeFilter === 'flight' && styles.modePillTextActive,
+                  effectiveModeFilter === 'all' && styles.modePillTextActive,
                 ]}
               >
-                ✈️ Flights ({flightCount})
+                All Routes
               </Text>
             </TouchableOpacity>
-          )}
-          {railBusCount > 0 && (
-            <TouchableOpacity
-              onPress={() => handleSelectModeFilter('rail_bus')}
-              style={[
-                styles.modePill,
-                effectiveModeFilter === 'rail_bus' && {
-                  backgroundColor: '#0D9488',
-                  borderColor: '#0F766E',
-                },
-              ]}
-              activeOpacity={0.82}
-            >
-              <View
+            {flightCount > 0 && (
+              <TouchableOpacity
+                onPress={() => handleSelectModeFilter('flight')}
                 style={[
-                  styles.modeDot,
-                  { backgroundColor: effectiveModeFilter === 'rail_bus' ? '#FFFFFF' : '#0D9488' },
+                  styles.modePill,
+                  { paddingHorizontal: 10 },
+                  effectiveModeFilter === 'flight' && {
+                    backgroundColor: '#F97316',
+                    borderColor: '#EA580C',
+                  },
                 ]}
-              />
-              <Text
-                style={[
-                  styles.modePillText,
-                  effectiveModeFilter === 'rail_bus' && styles.modePillTextActive,
-                ]}
+                activeOpacity={0.82}
               >
-                🚆 Rail / Bus ({railBusCount})
-              </Text>
-            </TouchableOpacity>
-          )}
-          {roadCount > 0 && (
-            <TouchableOpacity
-              onPress={() => handleSelectModeFilter('road')}
-              style={[
-                styles.modePill,
-                effectiveModeFilter === 'road' && {
-                  backgroundColor: '#D97706',
-                  borderColor: '#B45309',
-                },
-              ]}
-              activeOpacity={0.82}
-            >
-              <View
+                <View
+                  style={[
+                    styles.modeDot,
+                    { backgroundColor: effectiveModeFilter === 'flight' ? '#FFFFFF' : '#F97316' },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.modePillText,
+                    effectiveModeFilter === 'flight' && styles.modePillTextActive,
+                  ]}
+                >
+                  Flights ({flightCount})
+                </Text>
+              </TouchableOpacity>
+            )}
+            {railBusCount > 0 && (
+              <TouchableOpacity
+                onPress={() => handleSelectModeFilter('rail_bus')}
                 style={[
-                  styles.modeDot,
-                  { backgroundColor: effectiveModeFilter === 'road' ? '#FFFFFF' : '#D97706' },
+                  styles.modePill,
+                  { paddingHorizontal: 10 },
+                  effectiveModeFilter === 'rail_bus' && {
+                    backgroundColor: '#0D9488',
+                    borderColor: '#0F766E',
+                  },
                 ]}
-              />
-              <Text
-                style={[
-                  styles.modePillText,
-                  effectiveModeFilter === 'road' && styles.modePillTextActive,
-                ]}
+                activeOpacity={0.82}
               >
-                🚗 Road Trips ({roadCount})
-              </Text>
-            </TouchableOpacity>
-          )}
-          {ferryCount > 0 && (
-            <TouchableOpacity
-              onPress={() => handleSelectModeFilter('ferry')}
-              style={[
-                styles.modePill,
-                effectiveModeFilter === 'ferry' && {
-                  backgroundColor: '#0284C7',
-                  borderColor: '#0369A1',
-                },
-              ]}
-              activeOpacity={0.82}
-            >
-              <View
+                <View
+                  style={[
+                    styles.modeDot,
+                    { backgroundColor: effectiveModeFilter === 'rail_bus' ? '#FFFFFF' : '#0D9488' },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.modePillText,
+                    effectiveModeFilter === 'rail_bus' && styles.modePillTextActive,
+                  ]}
+                >
+                  Rail &amp; Bus ({railBusCount})
+                </Text>
+              </TouchableOpacity>
+            )}
+            {roadCount > 0 && (
+              <TouchableOpacity
+                onPress={() => handleSelectModeFilter('road')}
                 style={[
-                  styles.modeDot,
-                  { backgroundColor: effectiveModeFilter === 'ferry' ? '#FFFFFF' : '#0284C7' },
+                  styles.modePill,
+                  { paddingHorizontal: 10 },
+                  effectiveModeFilter === 'road' && {
+                    backgroundColor: '#7C3AED',
+                    borderColor: '#6D28D9',
+                  },
                 ]}
-              />
-              <Text
-                style={[
-                  styles.modePillText,
-                  effectiveModeFilter === 'ferry' && styles.modePillTextActive,
-                ]}
+                activeOpacity={0.82}
               >
-                ⛴️ Ferries ({ferryCount})
-              </Text>
-            </TouchableOpacity>
-          )}
-        </ScrollView>
+                <View
+                  style={[
+                    styles.modeDot,
+                    { backgroundColor: effectiveModeFilter === 'road' ? '#FFFFFF' : '#7C3AED' },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.modePillText,
+                    effectiveModeFilter === 'road' && styles.modePillTextActive,
+                  ]}
+                >
+                  Road ({roadCount})
+                </Text>
+              </TouchableOpacity>
+            )}
+            {ferryCount > 0 && (
+              <TouchableOpacity
+                onPress={() => handleSelectModeFilter('ferry')}
+                style={[
+                  styles.modePill,
+                  { paddingHorizontal: 10 },
+                  effectiveModeFilter === 'ferry' && {
+                    backgroundColor: '#0284C7',
+                    borderColor: '#0369A1',
+                  },
+                ]}
+                activeOpacity={0.82}
+              >
+                <View
+                  style={[
+                    styles.modeDot,
+                    { backgroundColor: effectiveModeFilter === 'ferry' ? '#FFFFFF' : '#0284C7' },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.modePillText,
+                    effectiveModeFilter === 'ferry' && styles.modePillTextActive,
+                  ]}
+                >
+                  Ferries ({ferryCount})
+                </Text>
+              </TouchableOpacity>
+            )}
+          </ScrollView>
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(255,249,242,0)', colors.canvas]}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 22 }}
+          />
+        </View>
       )}
 
       {geography.transitHubs.length > 0 &&
@@ -576,83 +614,56 @@ export const WorldMapScreen: React.FC<Props> = ({
         </ScrollView>
       )}
 
-      {/* Compact Trip Selector Chips (wrap cleanly when <=3 trips so none clip mid-word) */}
-      {visibleTrips.length <= 3 ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 2 }}>
-          {visibleTrips.map((t) => {
-            const active = t.id === selectedTrip?.id;
-            const tGeo = geography.byTripId[t.id];
-            const primaryFlag = tGeo?.visitedCountries[0]?.flag || t.flagEmoji || '🌍';
-            const extraCountries =
-              tGeo && tGeo.visitedCountries.length > 1
-                ? tGeo.visitedCountries.length - 1
-                : 0;
-            const chipLabel = (t.title || t.destinationCity || 'Trip').trim();
-            return (
-              <TouchableOpacity
-                key={t.id}
-                onPress={() => setSelectedId(t.id)}
-                style={[styles.chip, active && styles.chipActive]}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.chipFlag}>{primaryFlag}</Text>
-                {extraCountries > 0 && (
-                  <View style={[styles.chipPlusBadge, active && styles.chipPlusBadgeActive]}>
-                    <Text style={[styles.chipPlusText, active && styles.chipPlusTextActive]}>
-                      +{extraCountries}
-                    </Text>
-                  </View>
-                )}
-                <Text
-                  style={[styles.chipText, active && styles.chipTextActive]}
-                  numberOfLines={1}
+      {/* Single-Row Horizontally Scrollable Trip Selector Chips (scales cleanly from 2 to 50+ trips) */}
+      {visibleTrips.length > 0 && (
+        <View style={{ position: 'relative' }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={[styles.chipsRow, { paddingRight: 28 }]}
+          >
+            {visibleTrips.map((t) => {
+              const active = t.id === selectedTrip?.id;
+              const tGeo = geography.byTripId[t.id];
+              const primaryFlag = tGeo?.visitedCountries[0]?.flag || t.flagEmoji || '🌍';
+              const extraCountries =
+                tGeo && tGeo.visitedCountries.length > 1
+                  ? tGeo.visitedCountries.length - 1
+                  : 0;
+              const chipLabel = (t.title || t.destinationCity || 'Trip').trim();
+              return (
+                <TouchableOpacity
+                  key={t.id}
+                  onPress={() => setSelectedId(t.id)}
+                  style={[styles.chip, active && styles.chipActive]}
+                  activeOpacity={0.8}
                 >
-                  {chipLabel}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+                  <Text style={styles.chipFlag}>{primaryFlag}</Text>
+                  {extraCountries > 0 && (
+                    <View style={[styles.chipPlusBadge, active && styles.chipPlusBadgeActive]}>
+                      <Text style={[styles.chipPlusText, active && styles.chipPlusTextActive]}>
+                        +{extraCountries}
+                      </Text>
+                    </View>
+                  )}
+                  <Text
+                    style={[styles.chipText, active && styles.chipTextActive]}
+                    numberOfLines={1}
+                  >
+                    {chipLabel}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(255,249,242,0)', colors.canvas]}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 22 }}
+          />
         </View>
-      ) : (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipsRow}
-        >
-          {visibleTrips.map((t) => {
-            const active = t.id === selectedTrip?.id;
-            const tGeo = geography.byTripId[t.id];
-            const primaryFlag = tGeo?.visitedCountries[0]?.flag || t.flagEmoji || '🌍';
-            const extraCountries =
-              tGeo && tGeo.visitedCountries.length > 1
-                ? tGeo.visitedCountries.length - 1
-                : 0;
-            const chipLabel = (t.title || t.destinationCity || 'Trip').trim();
-            return (
-              <TouchableOpacity
-                key={t.id}
-                onPress={() => setSelectedId(t.id)}
-                style={[styles.chip, active && styles.chipActive]}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.chipFlag}>{primaryFlag}</Text>
-                {extraCountries > 0 && (
-                  <View style={[styles.chipPlusBadge, active && styles.chipPlusBadgeActive]}>
-                    <Text style={[styles.chipPlusText, active && styles.chipPlusTextActive]}>
-                      +{extraCountries}
-                    </Text>
-                  </View>
-                )}
-                <Text
-                  style={[styles.chipText, active && styles.chipTextActive]}
-                  numberOfLines={1}
-                >
-                  {chipLabel}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
       )}
 
       {/* Selected Pin Mini Postcard or Empty Map Prompt */}
@@ -683,16 +694,6 @@ export const WorldMapScreen: React.FC<Props> = ({
             </View>
 
             <View style={styles.postcardActions}>
-              <TouchableOpacity
-                onPress={handleFocusSelectedTrip}
-                style={styles.focusChipBtn}
-                activeOpacity={0.82}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <Ionicons name="locate-outline" size={13} color={colors.coralDark} />
-                  <Text style={styles.focusChipText}>Focus</Text>
-                </View>
-              </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => onOpenTrip(selectedTrip.id)}
                 style={styles.openBtn}

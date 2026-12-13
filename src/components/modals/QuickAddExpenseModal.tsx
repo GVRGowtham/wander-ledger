@@ -147,7 +147,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
   }, [activeTrip, getFlightsForTrip, getTransportsForTrip, getStopsForTrip]);
 
   const defaultCurrency =
-    tripCurrencies.length === 1 ? tripCurrencies[0] : preferredCurrency;
+    tripCurrencies[0] || preferredCurrency;
 
   useEffect(() => {
     if (!visible) return;
@@ -428,7 +428,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
                       !naturalText.trim() && { color: colors.inkMuted },
                     ]}
                   >
-                    Auto-fill
+                    Fill Form
                   </Text>
                 )}
               </TouchableOpacity>

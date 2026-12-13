@@ -13,8 +13,10 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 import ViewShot, { ViewShotRef } from 'react-native-view-shot';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
+import { InstagramIcon } from '../components/icons/InstagramIcon';
 import {
   CanvasImageLoadScope,
   IgSingleCanvas,
@@ -49,6 +51,7 @@ interface Props {
   onOpenIgStudio: (tripId: string) => void;
   onOpenWrapped: () => void;
   onNewTrip: () => void;
+  onOpenSettings?: () => void;
 }
 
 interface PostcardJob {
@@ -80,6 +83,7 @@ export const StudioScreen: React.FC<Props> = ({
   onOpenIgStudio,
   onOpenWrapped,
   onNewTrip,
+  onOpenSettings,
 }) => {
   const {
     profile,
@@ -352,11 +356,32 @@ export const StudioScreen: React.FC<Props> = ({
         showsVerticalScrollIndicator={false}
       >
         {/* Header */}
-        <View>
-          <Text style={styles.title}>🎨 Studio</Text>
-          <Text style={styles.subtitle}>
-            Craft &amp; share private travel keepsakes — zero prices shown.
-          </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>Studio</Text>
+            <Text style={styles.subtitle}>
+              Craft &amp; share private travel keepsakes — zero prices shown.
+            </Text>
+          </View>
+          {onOpenSettings && (
+            <TouchableOpacity
+              onPress={onOpenSettings}
+              activeOpacity={0.82}
+              accessibilityLabel="Settings & Backup"
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.border,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="settings-outline" size={18} color={colors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Privacy Promise Pill */}
@@ -506,21 +531,24 @@ export const StudioScreen: React.FC<Props> = ({
                   </View>
                 </TouchableOpacity>
 
-                {/* 3 Crisp 1-Tap Keepsake Actions */}
+                {/* 3 Crisp 1-Tap Keepsake Actions with uniform vector icons */}
                 <View style={styles.actionRow}>
                   <TouchableOpacity
                     onPress={() => onOpenIgStudio(trip.id)}
                     style={[styles.studioActionBtn, styles.igActionBtn]}
                     activeOpacity={0.85}
                   >
-                    <Text
-                      style={styles.igActionText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.78}
-                    >
-                      Instagram Studio
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <InstagramIcon size={13} variant="white" />
+                      <Text
+                        style={styles.igActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.76}
+                      >
+                        Instagram
+                      </Text>
+                    </View>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -528,14 +556,17 @@ export const StudioScreen: React.FC<Props> = ({
                     style={[styles.studioActionBtn, styles.pdfActionBtn]}
                     activeOpacity={0.85}
                   >
-                    <Text
-                      style={styles.pdfActionText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.82}
-                    >
-                      📄 PDF Book
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <Ionicons name="document-text-outline" size={14} color={colors.indigo} />
+                      <Text
+                        style={styles.pdfActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                      >
+                        PDF Book
+                      </Text>
+                    </View>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -551,14 +582,17 @@ export const StudioScreen: React.FC<Props> = ({
                     {isSharingThisPostcard ? (
                       <ActivityIndicator size="small" color={colors.coralDark} />
                     ) : (
-                      <Text
-                        style={styles.postcardActionText}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.82}
-                      >
-                        📮 Postcard
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        <Ionicons name="mail-outline" size={14} color={colors.coralDark} />
+                        <Text
+                          style={styles.postcardActionText}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.82}
+                        >
+                          Postcard
+                        </Text>
+                      </View>
                     )}
                   </TouchableOpacity>
                 </View>

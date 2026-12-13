@@ -306,36 +306,45 @@ export const TripsHubScreen: React.FC<Props> = ({
         </View>
       )}
 
-      {/* Search & Ask Hybrid Bar + Year Filter Strip */}
+      {/* Local Search Bar + Distinct Standalone Ask Offline Pill */}
       {trips.length > 0 && (
         <View style={styles.searchSection}>
-          <View style={styles.searchBar}>
-            <Ionicons name="search-outline" size={16} color={colors.inkSoft} />
-            <TextInput
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="Search trips, bills, or ask offline..."
-              placeholderTextColor={colors.inkSoft}
-              style={styles.searchInput}
-              returnKeyType="search"
-              onSubmitEditing={() => {
-                if (isLikelyLedgerQuestion(searchQuery)) {
-                  openAskLedger(searchQuery);
-                }
-              }}
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity
-                onPress={() => setSearchQuery('')}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={styles.searchClearBtn}
-              >
-                <Text style={styles.searchClearText}>✕</Text>
-              </TouchableOpacity>
-            )}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={[styles.searchBar, { flex: 1 }]}>
+              <Ionicons name="search-outline" size={16} color={colors.inkSoft} />
+              <TextInput
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Search trips & bills..."
+                placeholderTextColor={colors.inkSoft}
+                style={styles.searchInput}
+                returnKeyType="search"
+                onSubmitEditing={() => {
+                  if (isLikelyLedgerQuestion(searchQuery)) {
+                    openAskLedger(searchQuery);
+                  }
+                }}
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setSearchQuery('')}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={styles.searchClearBtn}
+                >
+                  <Text style={styles.searchClearText}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
             <TouchableOpacity
               onPress={() => openAskLedger(searchQuery)}
-              style={styles.askEmbeddedPill}
+              style={[
+                styles.askEmbeddedPill,
+                {
+                  paddingVertical: 10,
+                  paddingHorizontal: 12,
+                  borderRadius: 14,
+                },
+              ]}
               activeOpacity={0.85}
               accessibilityLabel="Ask My Ledger"
             >
@@ -615,6 +624,46 @@ export const TripsHubScreen: React.FC<Props> = ({
                   🌍 Try 2 Sample Trips
                 </Text>
               </TouchableOpacity>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  gap: 8,
+                  width: '100%',
+                  marginTop: 10,
+                  paddingTop: 12,
+                  borderTopWidth: 1,
+                  borderTopColor: colors.borderSoft,
+                }}
+              >
+                {[
+                  { icon: 'airplane-outline' as const, label: 'Offline Passes' },
+                  { icon: 'receipt-outline' as const, label: 'Trip Spend' },
+                  { icon: 'map-outline' as const, label: 'Scratch-Map' },
+                ].map((feat) => (
+                  <View
+                    key={feat.label}
+                    style={{
+                      flex: 1,
+                      alignItems: 'center',
+                      gap: 4,
+                      backgroundColor: colors.card,
+                      borderWidth: 1,
+                      borderColor: colors.borderSoft,
+                      borderRadius: 12,
+                      paddingVertical: 8,
+                      paddingHorizontal: 4,
+                    }}
+                  >
+                    <Ionicons name={feat.icon} size={16} color={colors.coralDark} />
+                    <Text
+                      style={{ fontSize: 10.5, fontWeight: '700', color: colors.inkMuted, textAlign: 'center' }}
+                      numberOfLines={1}
+                    >
+                      {feat.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             </View>
           )}
 
@@ -933,12 +982,12 @@ const ActiveHeroCard: React.FC<{
               },
             ]}
           >
-            <Text style={styles.metricLabel}>Distance &amp; Pts</Text>
+            <Text style={styles.metricLabel}>Distance &amp; Flyer Pts</Text>
             <Text style={[styles.metricValue, { color: isDark ? '#7DD3FC' : '#0369A1' }]}>
               {formatDistance(summary.totalDistanceKm, distanceUnit)}
             </Text>
             <Text style={styles.metricSub}>
-              +{summary.totalPointsEarned.toLocaleString()} pts ✨
+              +{summary.totalPointsEarned.toLocaleString()} flyer pts
             </Text>
           </View>
         </View>
@@ -955,21 +1004,20 @@ const ActiveHeroCard: React.FC<{
                   activeOpacity={0.82}
                 >
                   <Text style={styles.heroFxPillText}>
-                    💱 {todaySummary.suggestedForeignCurrency} ↔ {preferredCurrency}
+                    {todaySummary.suggestedForeignCurrency} ↔ {preferredCurrency}
                   </Text>
                 </TouchableOpacity>
               )}
             </View>
             {todaySummary.nextFlight && (
-              <Text style={styles.heroUpNextLine} numberOfLines={2}>
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
                 ✈️ {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
                 {todaySummary.nextFlight.destIata}
-                {todaySummary.nextFlight.pnr ? ` · Ref ${todaySummary.nextFlight.pnr}` : ''}
                 {todaySummary.nextFlight.seat ? ` · Seat ${todaySummary.nextFlight.seat}` : ''}
               </Text>
             )}
             {todaySummary.nextTransport && (
-              <Text style={styles.heroUpNextLine} numberOfLines={2}>
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
                 {todaySummary.nextTransport.mode === 'bus'
                   ? '🚌'
                   : todaySummary.nextTransport.mode === 'own_car' ||
@@ -981,24 +1029,13 @@ const ActiveHeroCard: React.FC<{
                 {todaySummary.nextTransport.platformOrGate
                   ? ` · ${todaySummary.nextTransport.platformOrGate}`
                   : ''}
-                {todaySummary.nextTransport.seatOrVehicle
-                  ? ` · ${todaySummary.nextTransport.seatOrVehicle}`
-                  : ''}
               </Text>
             )}
             {todaySummary.todayStay && (
-              <Text style={styles.heroUpNextLine} numberOfLines={2}>
+              <Text style={styles.heroUpNextLine} numberOfLines={1}>
                 🏨 {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
                 {todaySummary.todayStay.confirmationCode
                   ? ` (#${todaySummary.todayStay.confirmationCode})`
-                  : ''}
-              </Text>
-            )}
-            {todaySummary.todayPlaces.length > 0 && (
-              <Text style={styles.heroUpNextLine} numberOfLines={2}>
-                📍 Today’s Plan: {todaySummary.todayPlaces.filter((p) => !p.visited)[0]?.title ?? todaySummary.todayPlaces[0].title}
-                {todaySummary.todayPlaces.length > 1
-                  ? ` (+${todaySummary.todayPlaces.length - 1} more)`
                   : ''}
               </Text>
             )}
@@ -1027,24 +1064,17 @@ const ActiveHeroCard: React.FC<{
 
         <View style={styles.heroActions}>
           <TouchableOpacity onPress={onAddMemory} style={[styles.heroActionSecondary, { flex: 1 }]} activeOpacity={0.85}>
-            <Text
-              style={styles.heroActionSecondaryText}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.82}
-            >
-              📸 Add Memory
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onOpen} style={[styles.heroActionSecondary, { flex: 1, backgroundColor: colors.card, borderColor: colors.coralBorder }]} activeOpacity={0.85}>
-            <Text
-              style={[styles.heroActionSecondaryText, { color: colors.coralDark }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.82}
-            >
-              View Trip Details →
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+              <Ionicons name="camera-outline" size={15} color={colors.coralDark} />
+              <Text
+                style={styles.heroActionSecondaryText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                Add Memory
+              </Text>
+            </View>
           </TouchableOpacity>
         </View>
       </View>

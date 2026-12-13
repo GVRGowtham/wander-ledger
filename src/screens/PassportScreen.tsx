@@ -784,7 +784,7 @@ export const PassportScreen: React.FC<Props> = ({
                   ? `${(totalPoints / 1000).toFixed(1)}k`
                   : totalPoints.toLocaleString()}
               </Text>
-              <Text style={styles.statLbl} numberOfLines={1}>Loyalty Pts</Text>
+              <Text style={styles.statLbl} numberOfLines={1}>Flyer &amp; Hotel Pts</Text>
             </View>
           </View>
 
@@ -1732,7 +1732,7 @@ export const PassportScreen: React.FC<Props> = ({
 const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolean) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: COLORS.canvas },
-    content: { padding: 16, paddingBottom: 48, gap: 14 },
+    content: { padding: 16, paddingBottom: 96, gap: 14 },
     passportCover: {
       borderRadius: 24,
       padding: 18,

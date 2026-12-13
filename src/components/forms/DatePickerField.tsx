@@ -10,7 +10,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useThemedStyles } from '../../context/ThemeContext';
+import { Ionicons } from '@expo/vector-icons';
+import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { ThemeColors, ThemeShadows } from '../../theme/tokens';
 
 const MONTH_NAMES = [
@@ -89,6 +90,7 @@ export const DatePickerField: React.FC<Props> = ({
   compact = false,
   backgroundColor,
 }) => {
+  const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
@@ -175,7 +177,7 @@ export const DatePickerField: React.FC<Props> = ({
           backgroundColor ? { backgroundColor } : null,
         ]}
       >
-        <Text style={styles.calEmoji}>📅</Text>
+        <Ionicons name="calendar-outline" size={compact ? 14 : 16} color={colors.coralDark} />
         <Text
           style={[
             styles.fieldText,

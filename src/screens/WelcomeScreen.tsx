@@ -494,16 +494,16 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
             {loadingDemo ? (
               <ActivityIndicator color={colors.coral} size="small" />
             ) : (
-              <Text style={styles.secondaryGhostBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.84}>
-                🌍 Explore with 2 Sample Trips (No Account)
+              <Text style={styles.secondaryGhostBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82}>
+                🌍 Try 2 Sample Trips (Removable Anytime)
               </Text>
             )}
           </TouchableOpacity>
         </View>
       )}
 
-      {/* Quick Visual Overview: Clean Collapsible Disclosure (never clipped at bottom edge) */}
-      <View style={styles.guideSection}>
+      {/* Quick Visual Overview: Clean Collapsible Disclosure with comfortable gesture-bar clearance */}
+      <View style={[styles.guideSection, { marginTop: 2, marginBottom: 14 }]}>
         <TouchableOpacity
           onPress={() => setHowItWorksOpen((v) => !v)}
           style={{
@@ -511,7 +511,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
             alignItems: 'center',
             justifyContent: 'center',
             gap: 6,
-            paddingVertical: 6,
+            paddingVertical: 10,
           }}
           activeOpacity={0.78}
         >
@@ -595,9 +595,9 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     },
     content: {
       padding: 16,
-      paddingTop: 10,
-      paddingBottom: 32,
-      gap: 10,
+      paddingTop: 8,
+      paddingBottom: 40,
+      gap: 9,
     },
     heroCard: {
       backgroundColor: COLORS.card,

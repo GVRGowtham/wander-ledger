@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
 import { CountryMultiPicker } from '../components/forms/CountryMultiPicker';
 import { DatePickerField } from '../components/forms/DatePickerField';
@@ -568,7 +569,7 @@ export const NewTripScreen: React.FC<Props> = ({
         <TouchableOpacity onPress={onBack} style={styles.backBtn}>
           <Text style={styles.backBtnText}>← Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>✨ Add a Trip</Text>
+        <Text style={styles.headerTitle}>Add a Trip</Text>
         <View style={{ width: 56 }} />
       </View>
 
@@ -576,8 +577,8 @@ export const NewTripScreen: React.FC<Props> = ({
       <View style={styles.previewCard}>
         <DestinationBanner vibe={vibe} height={74} />
         <LinearGradient
-          colors={['rgba(15,23,42,0.02)', 'rgba(15,23,42,0.82)']}
-          style={[styles.previewScrim, { paddingTop: 12, paddingBottom: 8 }]}
+          colors={['rgba(15,23,42,0.08)', 'rgba(15,23,42,0.58)', 'rgba(15,23,42,0.92)']}
+          style={[styles.previewScrim, { paddingTop: 14, paddingBottom: 8 }]}
         >
           <Text style={styles.previewLabel}>POSTCARD PREVIEW</Text>
           <Text style={styles.previewTitle} numberOfLines={1}>
@@ -594,22 +595,41 @@ export const NewTripScreen: React.FC<Props> = ({
           end={{ x: 1, y: 0 }}
           style={[styles.scanShortcut, { paddingVertical: 10 }]}
         >
-          <Text style={{ fontSize: 20 }}>📷</Text>
+          <View
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 11,
+              backgroundColor: 'rgba(255,255,255,0.2)',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons name="camera-outline" size={20} color="#FFFFFF" />
+          </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.scanTitle}>Have a Boarding Pass or Hotel PDF?</Text>
             <Text style={styles.scanSub}>
               Scan to auto-fill everything, or fill manually below.
             </Text>
           </View>
-          <Text style={styles.scanArrow}>→</Text>
+          <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
         </LinearGradient>
       </TouchableOpacity>
 
       {/* Core Trip Details */}
       <View style={styles.formCard}>
-        <Text style={styles.sectionHead}>🗺️ Trip Basics</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+          <Ionicons name="map-outline" size={17} color={colors.coralDark} />
+          <Text style={styles.sectionHead}>Trip Basics</Text>
+        </View>
 
-        <Text style={styles.label}>Destination (City or Region)</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={styles.label}>
+            Destination (City or Region) <Text style={{ color: colors.coral }}>*</Text>
+          </Text>
+          <Text style={{ fontSize: 11, fontWeight: '700', color: colors.coral }}>Required</Text>
+        </View>
         <TextInput
           value={destination}
           onChangeText={handleDestinationChange}
@@ -662,25 +682,46 @@ export const NewTripScreen: React.FC<Props> = ({
                 onPress={() => applyDatePreset(0, 5)}
                 style={[styles.presetChip, timingState === 'active' && styles.presetChipActive]}
               >
-                <Text style={[styles.presetText, timingState === 'active' && styles.presetTextActive]}>
-                  ☀️ Active Now
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Ionicons
+                    name="sunny-outline"
+                    size={13}
+                    color={timingState === 'active' ? '#FFFFFF' : colors.coralDark}
+                  />
+                  <Text style={[styles.presetText, timingState === 'active' && styles.presetTextActive]}>
+                    Active Now
+                  </Text>
+                </View>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => applyDatePreset(14, 21)}
                 style={[styles.presetChip, timingState === 'upcoming' && styles.presetChipActive]}
               >
-                <Text style={[styles.presetText, timingState === 'upcoming' && styles.presetTextActive]}>
-                  🎟️ Upcoming
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Ionicons
+                    name="calendar-outline"
+                    size={13}
+                    color={timingState === 'upcoming' ? '#FFFFFF' : colors.inkMuted}
+                  />
+                  <Text style={[styles.presetText, timingState === 'upcoming' && styles.presetTextActive]}>
+                    Upcoming
+                  </Text>
+                </View>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => applyDatePreset(-35, -30)}
                 style={[styles.presetChip, timingState === 'past' && styles.presetChipActive]}
               >
-                <Text style={[styles.presetText, timingState === 'past' && styles.presetTextActive]}>
-                  📖 Past Trip
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Ionicons
+                    name="time-outline"
+                    size={13}
+                    color={timingState === 'past' ? '#FFFFFF' : colors.inkMuted}
+                  />
+                  <Text style={[styles.presetText, timingState === 'past' && styles.presetTextActive]}>
+                    Past Trip
+                  </Text>
+                </View>
               </TouchableOpacity>
             </View>
           );
