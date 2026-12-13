@@ -49,11 +49,11 @@ export function isLiveEcbCurrency(code: string): boolean {
  */
 export const DEFAULT_USD_RATES: FxRatesMap = {
   USD: 1.0,
-  EUR: 0.92,
+  EUR: 0.95,
   GBP: 0.79,
   JPY: 149.2,
-  INR: 84.1,
-  CHF: 0.88,
+  INR: 85.4,
+  CHF: 0.858,
   PLN: 3.98,
   AUD: 1.52,
   CAD: 1.38,

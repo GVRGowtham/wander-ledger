@@ -133,6 +133,48 @@ function dayDiffIso(a?: string, b?: string): number {
   return Math.abs(Math.round((ma - mb) / 86400000));
 }
 
+const STOP_CITY_ALIASES: Record<string, string> = {
+  luzern: 'lucerne',
+  zurich: 'zurich',
+  zürich: 'zurich',
+  milano: 'milan',
+  firenze: 'florence',
+  roma: 'rome',
+  venezia: 'venice',
+  napoli: 'naples',
+  torino: 'turin',
+  münchen: 'munich',
+  muenchen: 'munich',
+  köln: 'cologne',
+  koeln: 'cologne',
+  wien: 'vienna',
+  genève: 'geneva',
+  geneve: 'geneva',
+  genf: 'geneva',
+  basel: 'basel',
+  bâle: 'basel',
+  praha: 'prague',
+  lisboa: 'lisbon',
+  sevilla: 'seville',
+  athina: 'athens',
+  bengaluru: 'bangalore',
+  bangalore: 'bangalore',
+  bombay: 'mumbai',
+  madras: 'chennai',
+  calcutta: 'kolkata',
+  mysore: 'mysuru',
+};
+
+export function canonicalizeStopCityKey(rawCity: string): string {
+  const normalized = (rawCity || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+  return STOP_CITY_ALIASES[normalized] ?? normalized;
+}
+
 export function suggestStopsFromBookings(
   flights: Flight[],
   transports: TransportLeg[],
@@ -140,7 +182,7 @@ export function suggestStopsFromBookings(
   existingStops: TripStop[]
 ): SuggestedStop[] {
   const existingKeys = new Set(
-    existingStops.map((s) => s.cityName.trim().toLowerCase())
+    existingStops.map((s) => canonicalizeStopCityKey(s.cityName))
   );
   // Keep separate visits for the same city when separated by >= 2 days
   // (e.g., outbound AUH layover on Oct 31 vs. return AUH stopover on Nov 10).
@@ -149,8 +191,8 @@ export function suggestStopsFromBookings(
   const register = (rawCity: string | undefined, startDate?: string, endDate?: string, sourceLabel = '') => {
     const clean = (rawCity || '').trim();
     if (!clean || clean.length < 2) return;
-    const key = clean.toLowerCase();
-    if (existingKeys.has(key)) return;
+    const key = canonicalizeStopCityKey(clean);
+    if (!key || existingKeys.has(key)) return;
     const sd = startDate?.slice(0, 10);
     const ed = endDate?.slice(0, 10);
 

@@ -332,12 +332,10 @@ def main() -> int:
 
     screencap(out_dir, "14_trip_detail_default.png", log_lines)
 
-    # 15. Trip Detail -> Bookings tab (and scrolled view)
-    if tap_match(log_lines, text="Bookings", max_y=900, wait_s=1.8):
-        screencap(out_dir, "15_trip_bookings.png", log_lines)
-        swipe(540, 1750, 540, 800, dur_ms=420, wait_s=1.3)
-        screencap(out_dir, "16_trip_bookings_scrolled.png", log_lines)
-        swipe(540, 800, 540, 1800, dur_ms=420, wait_s=1.2)
+    # 15. Trip Detail -> Bookings scrolled view (default already lands on Bookings for active trip)
+    swipe(540, 1750, 540, 800, dur_ms=420, wait_s=1.3)
+    screencap(out_dir, "15_trip_bookings_scrolled.png", log_lines)
+    swipe(540, 800, 540, 1800, dur_ms=420, wait_s=1.2)
 
     # 16. Trip Detail -> Plan tab (Places & Packing)
     if tap_match(log_lines, text="Plan", max_y=900, wait_s=1.8):

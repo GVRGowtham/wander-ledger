@@ -2332,11 +2332,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                 )}
 
                 {todaySummary.pinnedDocs.length > 0 && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.todayPinnedRow}
-                  >
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                     {todaySummary.pinnedDocs.map((doc) => {
                       const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
                       return (
@@ -2353,7 +2349,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                         </TouchableOpacity>
                       );
                     })}
-                  </ScrollView>
+                  </View>
                 )}
 
                 {!todaySummary.nextFlight &&
@@ -2617,9 +2613,9 @@ export const TripDetailScreen: React.FC<Props> = ({
             <View style={styles.stopsCard}>
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.stopsTitle}>🗺️ Trip Stops / Hops</Text>
+                  <Text style={styles.stopsTitle}>🗺️ Trip Stops</Text>
                   <Text style={styles.tinyNote}>
-                    Optional — tag multi-city hops & auto-match memory photos by date
+                    Optional — tag multi-city stops &amp; auto-match memory photos by date
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -2640,12 +2636,8 @@ export const TripDetailScreen: React.FC<Props> = ({
               {stops.length > 0 && (
                 <View style={styles.stopsChipsWrap}>
                   {stops.map((s) => {
-                    const datePart =
-                      s.startDate && s.endDate && s.endDate !== s.startDate
-                        ? ` • ${s.startDate.slice(5)} → ${s.endDate.slice(5)}`
-                        : s.startDate
-                          ? ` • ${s.startDate.slice(5)}`
-                          : '';
+                    const humanStopRange = formatHumanDateRange(s.startDate, s.endDate);
+                    const datePart = humanStopRange ? ` • ${humanStopRange}` : '';
                     return (
                       <View key={s.id} style={styles.stopChip}>
                         <TouchableOpacity
@@ -3418,11 +3410,7 @@ export const TripDetailScreen: React.FC<Props> = ({
 
             {/* Payment Method Filter Strip (shown whenever any spend has a payment method) */}
             {availablePaymentMethods.length > 0 && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.pmFilterRow}
-              >
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingVertical: 2 }}>
                 <TouchableOpacity
                   onPress={() => setPaymentMethodFilter('all')}
                   style={[
@@ -3455,7 +3443,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
             )}
 
             <View style={styles.sectionHeaderRow}>
@@ -3522,144 +3510,25 @@ export const TripDetailScreen: React.FC<Props> = ({
                     style={styles.expenseCard}
                   >
                     <View style={styles.rowBetween}>
-                      <View style={styles.expLeft}>
+                      <View style={[styles.expLeft, { minWidth: 0, marginRight: 10 }]}>
                         <View style={[styles.expIconBox, { backgroundColor: meta.bg }]}>
                           <Text style={{ fontSize: 16 }}>{meta.emoji}</Text>
                         </View>
-                        <View style={{ flex: 1 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.expMerchant} numberOfLines={1}>
                             {item.title}
                           </Text>
                           <Text style={styles.expSub} numberOfLines={1}>
-                            {item.date}
+                            {formatHumanDateRange(item.date, item.date) || item.date}
                             {isFxConverted
                               ? ` • Paid ${formatMoney(item.originalAmount, item.originalCurrency)}`
                               : ` • ${formatMoney(item.originalAmount, item.originalCurrency)}`}
                             {item.subtitle ? ` • ${item.subtitle}` : ''}
                             {hasReceipt ? ' • 🧾' : ''}
                           </Text>
-                          {(showExpenseFilter ||
-                            item.source !== 'expense' ||
-                            isFxConverted ||
-                            hasSplitBadge ||
-                            Boolean(item.paymentMethod)) && (
-                            <View style={styles.expBadgeRow}>
-                              {hasSplitBadge && matchedExpense ? (
-                                <View style={styles.expSplitBadge}>
-                                  <Text style={styles.expSplitBadgeText}>
-                                    👥 Split ÷ {matchedExpense.splitWays} · Bill{' '}
-                                    {formatMoney(
-                                      matchedExpense.billTotalLocal!,
-                                      matchedExpense.localCurrency
-                                    )}
-                                  </Text>
-                                </View>
-                              ) : null}
-                              {item.paymentMethod ? (
-                                <View style={styles.expPmBadge}>
-                                  <Text style={styles.expPmBadgeText}>
-                                    {formatPaymentMethodBadge(item.paymentMethod)}
-                                  </Text>
-                                </View>
-                              ) : null}
-                              {item.source === 'transport' ? (
-                                <View
-                                  style={[
-                                    styles.expVisBadge,
-                                    { backgroundColor: isDark ? '#2B1B46' : '#EDE9FE' },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.expVisBadgeText,
-                                      { color: isDark ? '#D8B4FE' : '#5B21B6' },
-                                    ]}
-                                  >
-                                    🚆 From Bookings
-                                  </Text>
-                                </View>
-                              ) : item.source === 'stay' ? (
-                                <View
-                                  style={[
-                                    styles.expVisBadge,
-                                    { backgroundColor: colors.amberSoft },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.expVisBadgeText,
-                                      { color: colors.amberText },
-                                    ]}
-                                  >
-                                    🏨 From Bookings
-                                  </Text>
-                                </View>
-                              ) : showExpenseFilter ? (
-                                <>
-                                  <View
-                                    style={[
-                                      styles.expVisBadge,
-                                      item.isShared && styles.expVisBadgeShared,
-                                    ]}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.expVisBadgeText,
-                                        item.isShared && styles.expVisBadgeTextShared,
-                                      ]}
-                                    >
-                                      {item.isShared ? '🤝 Shared' : '🔒 Personal'}
-                                    </Text>
-                                  </View>
-                                  {item.isShared && item.authorName ? (
-                                    <Text style={styles.expAuthorText} numberOfLines={1}>
-                                      by {item.authorName}
-                                    </Text>
-                                  ) : null}
-                                </>
-                              ) : null}
-                              {isFxConverted && (
-                                <TouchableOpacity
-                                  onPress={() => openFxRateModal(item)}
-                                  activeOpacity={0.75}
-                                  style={[
-                                    styles.expVisBadge,
-                                    {
-                                      backgroundColor:
-                                        item.rateSource === 'live_pending'
-                                          ? isDark
-                                            ? colors.coralSoft
-                                            : '#FFF7ED'
-                                          : colors.skySoft,
-                                    },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.expVisBadgeText,
-                                      {
-                                        color:
-                                          item.rateSource === 'live_pending'
-                                            ? isDark
-                                              ? colors.coralDark
-                                              : '#C2410C'
-                                            : isDark
-                                              ? '#7DD3FC'
-                                              : '#0369A1',
-                                      },
-                                    ]}
-                                  >
-                                    {item.rateSource === 'live_pending'
-                                      ? '⏳ Live rate (pay later)'
-                                      : `💱 Rate ${formatShortRateDate(item.fxDate || item.date)}`}
-                                  </Text>
-                                </TouchableOpacity>
-                              )}
-                            </View>
-                          )}
                         </View>
                       </View>
-                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                      <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
                         <Text style={styles.expHome}>
                           {formatMoney(item.convertedAmount, preferredCurrency)}
                         </Text>
@@ -3706,6 +3575,125 @@ export const TripDetailScreen: React.FC<Props> = ({
                         </View>
                       </View>
                     </View>
+                    {(showExpenseFilter ||
+                      item.source !== 'expense' ||
+                      isFxConverted ||
+                      hasSplitBadge ||
+                      Boolean(item.paymentMethod)) && (
+                      <View style={[styles.expBadgeRow, { paddingLeft: 48, marginTop: 7 }]}>
+                        {hasSplitBadge && matchedExpense ? (
+                          <View style={styles.expSplitBadge}>
+                            <Text style={styles.expSplitBadgeText}>
+                              👥 Split ÷ {matchedExpense.splitWays} · Bill{' '}
+                              {formatMoney(
+                                matchedExpense.billTotalLocal!,
+                                matchedExpense.localCurrency
+                              )}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {item.paymentMethod ? (
+                          <View style={styles.expPmBadge}>
+                            <Text style={styles.expPmBadgeText}>
+                              {formatPaymentMethodBadge(item.paymentMethod)}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {item.source === 'transport' ? (
+                          <View
+                            style={[
+                              styles.expVisBadge,
+                              { backgroundColor: isDark ? '#2B1B46' : '#EDE9FE' },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.expVisBadgeText,
+                                { color: isDark ? '#D8B4FE' : '#5B21B6' },
+                              ]}
+                            >
+                              🚆 From Bookings
+                            </Text>
+                          </View>
+                        ) : item.source === 'stay' ? (
+                          <View
+                            style={[
+                              styles.expVisBadge,
+                              { backgroundColor: colors.amberSoft },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.expVisBadgeText,
+                                { color: colors.amberText },
+                              ]}
+                            >
+                              🏨 From Bookings
+                            </Text>
+                          </View>
+                        ) : showExpenseFilter ? (
+                          <>
+                            <View
+                              style={[
+                                styles.expVisBadge,
+                                item.isShared && styles.expVisBadgeShared,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.expVisBadgeText,
+                                  item.isShared && styles.expVisBadgeTextShared,
+                                ]}
+                              >
+                                {item.isShared ? '🤝 Shared' : '🔒 Personal'}
+                              </Text>
+                            </View>
+                            {item.isShared && item.authorName ? (
+                              <Text style={styles.expAuthorText} numberOfLines={1}>
+                                by {item.authorName}
+                              </Text>
+                            ) : null}
+                          </>
+                        ) : null}
+                        {isFxConverted && (
+                          <TouchableOpacity
+                            onPress={() => openFxRateModal(item)}
+                            activeOpacity={0.75}
+                            style={[
+                              styles.expVisBadge,
+                              {
+                                backgroundColor:
+                                  item.rateSource === 'live_pending'
+                                    ? isDark
+                                      ? colors.coralSoft
+                                      : '#FFF7ED'
+                                    : colors.skySoft,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.expVisBadgeText,
+                                {
+                                  color:
+                                    item.rateSource === 'live_pending'
+                                      ? isDark
+                                        ? colors.coralDark
+                                        : '#C2410C'
+                                      : isDark
+                                        ? '#7DD3FC'
+                                        : '#0369A1',
+                                },
+                              ]}
+                            >
+                              {item.rateSource === 'live_pending'
+                                ? '⏳ Live rate (pay later)'
+                                : `💱 Rate ${formatShortRateDate(item.fxDate || item.date)}`}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    )}
 
                     {isOpen && (
                       <View style={styles.receiptDrawer}>

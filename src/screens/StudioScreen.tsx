@@ -355,14 +355,14 @@ export const StudioScreen: React.FC<Props> = ({
         <View>
           <Text style={styles.title}>🎨 Studio</Text>
           <Text style={styles.subtitle}>
-            Craft &amp; share spend-free travel keepsakes in 1 tap.
+            Craft &amp; share private travel keepsakes — zero prices shown.
           </Text>
         </View>
 
         {/* Privacy Promise Pill */}
         <View style={styles.privacyBanner}>
           <Text style={styles.privacyBannerText}>
-            🔒 100% spend-free — ticket prices, hotel bills &amp; receipts are never included in Studio exports.
+            🔒 100% private exports — ticket prices, hotel bills &amp; receipts are never included in Studio graphics.
           </Text>
         </View>
 
@@ -571,15 +571,24 @@ export const StudioScreen: React.FC<Props> = ({
               Once you log a trip, turn your memories and routes into share-ready creations offline:
             </Text>
             <View style={styles.emptyList}>
-              <Text style={styles.emptyBullet}>
-                • <Text style={{ fontWeight: '800' }}>🎨 Instagram Studio</Text> — 1080p collages, carousels &amp; draft captions
-              </Text>
-              <Text style={styles.emptyBullet}>
-                • <Text style={{ fontWeight: '800' }}>📄 Keepsake PDF Book</Text> — Printable A4 magazine journal
-              </Text>
-              <Text style={styles.emptyBullet}>
-                • <Text style={{ fontWeight: '800' }}>📮 Family Postcard</Text> — 1-tap photo &amp; route card for WhatsApp
-              </Text>
+              <View style={styles.emptyBulletRow}>
+                <Text style={styles.emptyBulletIcon}>🎨</Text>
+                <Text style={styles.emptyBullet}>
+                  <Text style={{ fontWeight: '800' }}>IG Studio</Text> — 1080p collages, carousels &amp; draft captions
+                </Text>
+              </View>
+              <View style={styles.emptyBulletRow}>
+                <Text style={styles.emptyBulletIcon}>📄</Text>
+                <Text style={styles.emptyBullet}>
+                  <Text style={{ fontWeight: '800' }}>PDF Book</Text> — Printable A4 magazine travelogue
+                </Text>
+              </View>
+              <View style={styles.emptyBulletRow}>
+                <Text style={styles.emptyBulletIcon}>📮</Text>
+                <Text style={styles.emptyBullet}>
+                  <Text style={{ fontWeight: '800' }}>Postcard</Text> — 1-tap photo &amp; route card for WhatsApp
+                </Text>
+              </View>
             </View>
             <TouchableOpacity onPress={onNewTrip} activeOpacity={0.9} style={{ width: '100%' }}>
               <LinearGradient
@@ -846,13 +855,25 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderWidth: 1,
       borderColor: COLORS.borderSoft,
       padding: 12,
-      gap: 6,
+      gap: 8,
       marginVertical: 4,
     },
+    emptyBulletRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 8,
+    },
+    emptyBulletIcon: {
+      fontSize: 14,
+      lineHeight: 18,
+      width: 20,
+      textAlign: 'center',
+    },
     emptyBullet: {
+      flex: 1,
       fontSize: 12,
       color: COLORS.ink,
-      lineHeight: 17,
+      lineHeight: 17.5,
     },
     emptyCta: {
       borderRadius: 16,

@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Notifications from 'expo-notifications';
 import { useIncomingShare } from 'expo-sharing';
@@ -450,9 +451,11 @@ const MainShell: React.FC = () => {
       {showBottomBar && (
         <View style={styles.bottomNav}>
           <NavButton
-            emoji="🧳"
+            iconName="briefcase-outline"
+            activeIconName="briefcase"
             label="Trips"
             active={isTabHighlighted('trips')}
+            colors={colors}
             styles={styles}
             onPress={() => {
               setOverlay({ name: 'none' });
@@ -460,9 +463,11 @@ const MainShell: React.FC = () => {
             }}
           />
           <NavButton
-            emoji="🗺️"
+            iconName="map-outline"
+            activeIconName="map"
             label="Map"
             active={isTabHighlighted('map')}
+            colors={colors}
             styles={styles}
             onPress={() => {
               setOverlay({ name: 'none' });
@@ -484,7 +489,7 @@ const MainShell: React.FC = () => {
                 end={{ x: 1, y: 1 }}
                 style={styles.fab}
               >
-                <Text style={styles.fabIcon}>📷</Text>
+                <Ionicons name="camera" size={24} color="#FFFFFF" />
               </LinearGradient>
               <Text style={styles.fabLabel} numberOfLines={1}>
                 Scan
@@ -494,9 +499,11 @@ const MainShell: React.FC = () => {
 
           {FEATURE_FLAGS.CLOUD_COLLAB_ENABLED ? (
             <NavButton
-              emoji="💌"
+              iconName="people-outline"
+              activeIconName="people"
               label="Shared"
               active={isTabHighlighted('shared')}
+              colors={colors}
               styles={styles}
               onPress={() => {
                 setOverlay({ name: 'none' });
@@ -505,9 +512,11 @@ const MainShell: React.FC = () => {
             />
           ) : (
             <NavButton
-              emoji="🎨"
+              iconName="color-palette-outline"
+              activeIconName="color-palette"
               label="Studio"
               active={isTabHighlighted('studio')}
+              colors={colors}
               styles={styles}
               onPress={() => {
                 setOverlay({ name: 'none' });
@@ -516,9 +525,11 @@ const MainShell: React.FC = () => {
             />
           )}
           <NavButton
-            emoji="🛂"
+            iconName="id-card-outline"
+            activeIconName="id-card"
             label="Passport"
             active={isTabHighlighted('passport')}
+            colors={colors}
             styles={styles}
             onPress={() => {
               setPassportSection('passport');
@@ -536,15 +547,19 @@ const MainShell: React.FC = () => {
 type AppStyles = ReturnType<typeof createStyles>;
 
 const NavButton = ({
-  emoji,
+  iconName,
+  activeIconName,
   label,
   active,
+  colors,
   styles,
   onPress,
 }: {
-  emoji: string;
+  iconName: React.ComponentProps<typeof Ionicons>['name'];
+  activeIconName: React.ComponentProps<typeof Ionicons>['name'];
   label: string;
   active: boolean;
+  colors: ThemeColors;
   styles: AppStyles;
   onPress: () => void;
 }) => (
@@ -555,7 +570,11 @@ const NavButton = ({
     accessibilityRole="tab"
     accessibilityState={{ selected: active }}
   >
-    <Text style={styles.navEmoji}>{emoji}</Text>
+    <Ionicons
+      name={active ? activeIconName : iconName}
+      size={21}
+      color={active ? colors.coralDark : colors.inkSoft}
+    />
     <Text
       style={[styles.navLabel, active && styles.navLabelActive]}
       numberOfLines={1}

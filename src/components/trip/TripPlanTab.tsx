@@ -94,7 +94,7 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
     savePackingTemplate,
     removePackingTemplate,
   } = useApp();
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
 
   const [subMode, setSubMode] = useState<'places' | 'packing'>('places');
@@ -648,7 +648,16 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
                               <Text style={styles.actionGhostText}>Edit</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
-                              style={styles.actionGhost}
+                              style={[
+                                styles.actionGhost,
+                                {
+                                  marginLeft: 'auto',
+                                  backgroundColor: isDark ? 'rgba(244,63,94,0.14)' : '#FFF1F2',
+                                  borderRadius: 99,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 4,
+                                },
+                              ]}
                               onPress={() =>
                                 Alert.alert('Remove place?', `Remove "${p.title}" from your plan?`, [
                                   { text: 'Cancel', style: 'cancel' },
@@ -660,7 +669,9 @@ export const TripPlanTab: React.FC<TripPlanTabProps> = ({
                                 ])
                               }
                             >
-                              <Text style={styles.actionDeleteText}>Delete</Text>
+                              <Text style={[styles.actionDeleteText, { color: isDark ? '#FDA4AF' : '#E11D48' }]}>
+                                🗑️ Remove
+                              </Text>
                             </TouchableOpacity>
                           </>
                         )}

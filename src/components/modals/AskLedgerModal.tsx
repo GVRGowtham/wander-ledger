@@ -9,6 +9,7 @@ import {
   NativeSyntheticEvent,
   Platform,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -22,6 +23,7 @@ import { useApp } from '../../context/AppContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { generateId } from '../../db/database';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import { getQuickAddExamplesForCurrency } from '../../services/flightTimingUtils';
 import {
   EMPTY_CONVERSATION_CONTEXT,
   LedgerConversationContext,
@@ -1113,15 +1115,17 @@ export const AskLedgerModal: React.FC<Props> = ({
     .reverse()
     .find((m) => m.role === 'assistant')?.id;
 
+  const askSampleExpense = `Add ${getQuickAddExamplesForCurrency(homeCurrency).examples[0]}`;
+
   return (
     <Modal
       visible={visible}
       animationType="slide"
       presentationStyle="fullScreen"
-      statusBarTranslucent
-      navigationBarTranslucent
+      statusBarTranslucent={false}
       onRequestClose={onClose}
     >
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       <View
         onLayout={(e) => {
           const h = e.nativeEvent.layout.height;
@@ -1135,7 +1139,7 @@ export const AskLedgerModal: React.FC<Props> = ({
         style={[
           styles.root,
           {
-            paddingTop: Math.max(insets.top, 14) + 6,
+            paddingTop: Platform.OS === 'android' ? 12 : Math.max(insets.top, 14) + 6,
             paddingBottom: effectiveBottomPad,
           },
         ]}
@@ -1259,7 +1263,7 @@ export const AskLedgerModal: React.FC<Props> = ({
                 </Text>
                 <Text style={styles.welcomeBody}>
                   Query spends, hotels, flights, road trips &amp; receipt items — or type actions like
-                  &ldquo;Add ₹450 coffee on UPI&rdquo;, &ldquo;Add passport to packing&rdquo;, or
+                  &ldquo;{askSampleExpense}&rdquo;, &ldquo;Add passport to packing&rdquo;, or
                   &ldquo;Add sunset point to Day 2&rdquo; — 100% offline.
                 </Text>
               </View>
@@ -1272,7 +1276,7 @@ export const AskLedgerModal: React.FC<Props> = ({
                       ...suggestions.slice(0, 4),
                       scopedTrip
                         ? `Add power bank to ${scopedTrip.title} packing list`
-                        : 'Add 450 coffee on UPI',
+                        : askSampleExpense,
                     ].map((q) => (
                       <TouchableOpacity
                         key={q}
@@ -2297,7 +2301,7 @@ export const AskLedgerModal: React.FC<Props> = ({
               placeholder={
                 messages.length > 0
                   ? 'Ask a follow-up, or add an expense / place / item…'
-                  : 'Ask a question, or type "Add ₹450 coffee on UPI"…'
+                  : `Ask a question, or type "${askSampleExpense}"…`
               }
               placeholderTextColor={colors.inkSoft}
               style={styles.input}

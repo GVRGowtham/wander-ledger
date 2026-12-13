@@ -14,6 +14,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as FileSystem from 'expo-file-system/legacy';
+import { GoogleLogoSvg } from '../components/icons/GoogleLogoSvg';
 import { BottomSheetModal } from '../components/layout/BottomSheetModal';
 import { AddVaultDocModal } from '../components/modals/AddVaultDocModal';
 import { HomeCurrencyPickerModal } from '../components/modals/HomeCurrencyPickerModal';
@@ -123,6 +124,7 @@ export const PassportScreen: React.FC<Props> = ({
     allStays,
     allExpenses,
     allMemories,
+    allVaultDocs,
     loyaltyAccounts,
     saveLoyaltyAccount,
     removeLoyaltyAccount,
@@ -175,6 +177,7 @@ export const PassportScreen: React.FC<Props> = ({
   }, [initialSection, sectionNonce]);
 
   const personalVaultDocs = getPersonalVaultDocs();
+  const tripVaultDocs = allVaultDocs.filter((d) => Boolean(d.tripId));
 
   const openAddLoyaltyModal = () => {
     setEditingLoyalty(null);
@@ -943,6 +946,52 @@ export const PassportScreen: React.FC<Props> = ({
                 })}
               </View>
             )}
+
+            {tripVaultDocs.length > 0 && (
+              <View style={{ gap: 8, marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.borderSoft }}>
+                <Text style={[styles.walletSub, { fontWeight: '800', color: colors.inkMuted }]}>
+                  TRIP VAULT DOCS ({tripVaultDocs.length})
+                </Text>
+                {tripVaultDocs.map((doc) => {
+                  const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
+                  const parentTrip = trips.find((t) => t.id === doc.tripId);
+                  return (
+                    <TouchableOpacity
+                      key={doc.id}
+                      onPress={() => handleOpenPersonalDoc(doc)}
+                      style={styles.walletDocRow}
+                      activeOpacity={0.84}
+                    >
+                      <View
+                        style={[
+                          styles.walletDocIcon,
+                          { backgroundColor: `${meta.color}18`, borderColor: `${meta.color}40` },
+                        ]}
+                      >
+                        <Text style={{ fontSize: 19 }}>{meta.emoji}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <Text style={styles.walletDocTitle} numberOfLines={1}>
+                            {doc.title}
+                          </Text>
+                          {doc.isProtected && <Text style={{ fontSize: 12 }}>🔒</Text>}
+                        </View>
+                        <Text style={styles.walletDocMeta} numberOfLines={1}>
+                          {[
+                            parentTrip ? parentTrip.title : meta.label,
+                            doc.referenceCode ? `#${doc.referenceCode}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                      </View>
+                      <Text style={styles.walletDocArrow}>→</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
           </View>
 
           {/* Loyalty Programs (Airlines, Hotels, Rail & Cards — manual CRUD + 1-tap Copy #) */}
@@ -1082,7 +1131,7 @@ export const PassportScreen: React.FC<Props> = ({
               ) : (
                 <View style={styles.googleConnectRow}>
                   <View style={styles.googleGBadge}>
-                    <Text style={styles.googleGBadgeText}>G</Text>
+                    <GoogleLogoSvg size={18} />
                   </View>
                   <Text style={styles.googleConnectBtnText}>Sign in with Google</Text>
                 </View>
@@ -1261,15 +1310,10 @@ export const PassportScreen: React.FC<Props> = ({
           })}
         </View>
 
-        <View style={styles.rowBetween}>
-          <Text style={styles.prefSub}>
-            Home Currency ({CURRENCY_BY_CODE[profile?.homeCurrency || 'USD']?.flag ?? '🌐'}{' '}
-            {profile?.homeCurrency || 'USD'} · FX: {fxSource === 'live' ? 'Live ECB ✓' : 'Offline'})
-          </Text>
-          <TouchableOpacity onPress={() => setCurrencyPickerOpen(true)} activeOpacity={0.8}>
-            <Text style={styles.allCurrLink}>All 44 ▾</Text>
-          </TouchableOpacity>
-        </View>
+        <Text style={styles.prefSub}>
+          Home Currency ({CURRENCY_BY_CODE[profile?.homeCurrency || 'USD']?.flag ?? '🌐'}{' '}
+          {profile?.homeCurrency || 'USD'} · Rates: {fxSource === 'live' ? 'Live ECB ✓' : 'Offline'})
+        </Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 2 }}>
           {(QUICK_CURRENCIES.includes(profile?.homeCurrency || 'USD')
             ? QUICK_CURRENCIES

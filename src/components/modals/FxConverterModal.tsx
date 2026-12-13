@@ -170,7 +170,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
   return (
     <BottomSheetModal
       visible={visible}
-      title="💱 Pocket FX Converter"
+      title="💱 Currency Converter"
       onClose={onClose}
     >
       {/* Rate Freshness Bar + 1-Tap Manual Refresh */}
@@ -282,36 +282,38 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
               />
             </View>
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.quickAmtRow}
-            >
-              {getQuickAmountsForCurrency(fromCurrency).map((amt) => (
-                <TouchableOpacity
-                  key={amt}
-                  onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
-                    setAmountText(String(amt));
-                  }}
-                  style={[
-                    styles.quickAmtChip,
-                    amountText === String(amt) && styles.quickAmtChipActive,
-                  ]}
-                  activeOpacity={0.8}
-                >
-                  <Text
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+              {getQuickAmountsForCurrency(fromCurrency).map((amt) => {
+                const sym = fromMeta?.symbol || '';
+                const chipText =
+                  sym.length > 1
+                    ? `${sym} ${formatCompactQuickChip(amt)}`
+                    : `${sym}${formatCompactQuickChip(amt)}`;
+                return (
+                  <TouchableOpacity
+                    key={amt}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setAmountText(String(amt));
+                    }}
                     style={[
-                      styles.quickAmtText,
-                      amountText === String(amt) && styles.quickAmtTextActive,
+                      styles.quickAmtChip,
+                      amountText === String(amt) && styles.quickAmtChipActive,
                     ]}
+                    activeOpacity={0.8}
                   >
-                    {fromMeta?.symbol || ''}
-                    {formatCompactQuickChip(amt)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+                    <Text
+                      style={[
+                        styles.quickAmtText,
+                        amountText === String(amt) && styles.quickAmtTextActive,
+                      ]}
+                    >
+                      {chipText}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
 
           {/* Swap Divider */}
@@ -352,14 +354,10 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
             </Text>
           </View>
 
-          {/* Quick Currencies Strip */}
+          {/* Quick Currencies Grid */}
           <Text style={styles.stripLabel}>Quick switch source currency</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.quickCurrRow}
-          >
-            {quickCurrencies.map((code) => {
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+            {quickCurrencies.slice(0, 6).map((code) => {
               const info = CURRENCY_BY_CODE[code];
               const active = code === fromCurrency;
               return (
@@ -379,7 +377,7 @@ export const FxConverterModal: React.FC<FxConverterModalProps> = ({
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
 
           {/* 1-Tap Log as Expense Handoff */}
           {onLogExpense && numericAmount > 0 && (

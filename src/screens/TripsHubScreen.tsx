@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
@@ -241,18 +242,8 @@ export const TripsHubScreen: React.FC<Props> = ({
             activeOpacity={0.82}
             accessibilityLabel="Pocket FX Converter"
           >
-            <Text style={styles.headerIconText}>💱</Text>
+            <Ionicons name="swap-horizontal" size={18} color={colors.ink} />
           </TouchableOpacity>
-          {onOpenSettings && (
-            <TouchableOpacity
-              style={styles.headerIconBtn}
-              onPress={onOpenSettings}
-              activeOpacity={0.82}
-              accessibilityLabel="Settings & Backup"
-            >
-              <Text style={styles.headerIconText}>⚙️</Text>
-            </TouchableOpacity>
-          )}
           {trips.length > 0 && (
             <TouchableOpacity
               style={styles.quickAddPill}
@@ -263,7 +254,10 @@ export const TripsHubScreen: React.FC<Props> = ({
               activeOpacity={0.82}
               accessibilityLabel="Quick Add Expense"
             >
-              <Text style={styles.quickAddPillText}>⚡ Spend</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                <Ionicons name="flash" size={13} color={colors.indigo} />
+                <Text style={styles.quickAddPillText}>Spend</Text>
+              </View>
             </TouchableOpacity>
           )}
           <TouchableOpacity style={styles.newTripPill} onPress={onNewTrip} activeOpacity={0.8}>
@@ -706,6 +700,7 @@ export const TripsHubScreen: React.FC<Props> = ({
                       onPress={() => onOpenTrip(trip.id)}
                       style={[
                         styles.pastCard,
+                        pastTrips.length === 1 && { width: '100%' },
                         { backgroundColor: bgTint, borderColor: borderTint },
                       ]}
                       activeOpacity={0.85}
@@ -945,7 +940,7 @@ const ActiveHeroCard: React.FC<{
               )}
             </View>
             {todaySummary.nextFlight && (
-              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+              <Text style={styles.heroUpNextLine} numberOfLines={2}>
                 ✈️ {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
                 {todaySummary.nextFlight.destIata}
                 {todaySummary.nextFlight.pnr ? ` · Ref ${todaySummary.nextFlight.pnr}` : ''}
@@ -953,7 +948,7 @@ const ActiveHeroCard: React.FC<{
               </Text>
             )}
             {todaySummary.nextTransport && (
-              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+              <Text style={styles.heroUpNextLine} numberOfLines={2}>
                 {todaySummary.nextTransport.mode === 'bus'
                   ? '🚌'
                   : todaySummary.nextTransport.mode === 'own_car' ||
@@ -971,7 +966,7 @@ const ActiveHeroCard: React.FC<{
               </Text>
             )}
             {todaySummary.todayStay && (
-              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+              <Text style={styles.heroUpNextLine} numberOfLines={2}>
                 🏨 {todaySummary.stayStatusLabel}: {todaySummary.todayStay.name}
                 {todaySummary.todayStay.confirmationCode
                   ? ` (#${todaySummary.todayStay.confirmationCode})`
@@ -979,7 +974,7 @@ const ActiveHeroCard: React.FC<{
               </Text>
             )}
             {todaySummary.todayPlaces.length > 0 && (
-              <Text style={styles.heroUpNextLine} numberOfLines={1}>
+              <Text style={styles.heroUpNextLine} numberOfLines={2}>
                 📍 Today’s Plan: {todaySummary.todayPlaces.filter((p) => !p.visited)[0]?.title ?? todaySummary.todayPlaces[0].title}
                 {todaySummary.todayPlaces.length > 1
                   ? ` (+${todaySummary.todayPlaces.length - 1} more)`
@@ -987,11 +982,7 @@ const ActiveHeroCard: React.FC<{
               </Text>
             )}
             {todaySummary.pinnedDocs.length > 0 && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.heroVaultRow}
-              >
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                 {todaySummary.pinnedDocs.map((doc) => {
                   const meta = VAULT_CATEGORY_META[doc.category] ?? VAULT_CATEGORY_META.other;
                   return (
@@ -1008,7 +999,7 @@ const ActiveHeroCard: React.FC<{
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
             )}
           </View>
         )}

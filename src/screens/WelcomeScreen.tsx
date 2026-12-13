@@ -13,6 +13,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { DestinationBanner } from '../components/banners/DestinationBanner';
+import { GoogleLogoSvg } from '../components/icons/GoogleLogoSvg';
 import {
   detectLocaleDefaultPreferences,
   HomeCurrencyPickerModal,
@@ -25,7 +26,7 @@ import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers
 import { ThemeColors, ThemeShadows } from '../theme/tokens';
 import { DistanceUnit, UserProfile } from '../types/models';
 
-const QUICK_CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD'];
+const QUICK_CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY'];
 
 const HOW_IT_WORKS = [
   {
@@ -349,6 +350,9 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
           <Text style={styles.tagline}>
             Your sunlit pocket travelogue — every flight, train, road trip, hotel bill &amp; Polaroid memory in one happy place.
           </Text>
+          <Text style={styles.heroPillars} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+            Scan Docs Offline  ·  World Scratch-Map  ·  100% Private
+          </Text>
         </View>
       </View>
 
@@ -368,7 +372,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
 
         <View style={styles.fieldLabelRow}>
           <Text style={styles.fieldLabel}>
-            Home Currency 💱 ({selectedCurrencyMeta?.flag ?? '🌐'} {homeCurrency})
+            Home Currency ({selectedCurrencyMeta?.flag ?? '🌐'} {homeCurrency})
           </Text>
           <TouchableOpacity
             onPress={() => setCurrencyPickerOpen(true)}
@@ -393,7 +397,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
           })}
         </View>
 
-        <Text style={styles.fieldLabel}>Distance Unit 📏</Text>
+        <Text style={styles.fieldLabel}>Distance Unit</Text>
         <View style={styles.currencyWrap}>
           {(
             [
@@ -435,7 +439,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
             ) : (
               <View style={styles.googleBtnRow}>
                 <View style={styles.googleG}>
-                  <Text style={styles.googleGText}>G</Text>
+                  <GoogleLogoSvg size={20} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.googleBtnTitle}>Continue with Google</Text>
@@ -621,6 +625,14 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       textAlign: 'center',
       lineHeight: 17.5,
       marginTop: 4,
+    },
+    heroPillars: {
+      fontSize: 11,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+      textAlign: 'center',
+      marginTop: 6,
+      letterSpacing: 0.2,
     },
 
     authChoiceCard: {

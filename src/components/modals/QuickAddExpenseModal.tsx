@@ -348,32 +348,56 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
               style={styles.tripSearchInput}
             />
           )}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={styles.tripChipsRow}
-          >
-            {visibleTrips.map((t) => {
-              const active = activeTrip?.id === t.id;
-              return (
-                <TouchableOpacity
-                  key={t.id}
-                  onPress={() => handleSelectTrip(t.id)}
-                  style={[styles.tripChip, active && styles.tripChipActive]}
-                  activeOpacity={0.82}
-                >
-                  <Text style={styles.tripFlag}>{t.flagEmoji || '🌍'}</Text>
-                  <Text
-                    style={[styles.tripChipText, active && styles.tripChipTextActive]}
-                    numberOfLines={1}
+          {visibleTrips.length <= 4 ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingVertical: 2 }}>
+              {visibleTrips.map((t) => {
+                const active = activeTrip?.id === t.id;
+                return (
+                  <TouchableOpacity
+                    key={t.id}
+                    onPress={() => handleSelectTrip(t.id)}
+                    style={[styles.tripChip, active && styles.tripChipActive]}
+                    activeOpacity={0.82}
                   >
-                    {t.title}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+                    <Text style={styles.tripFlag}>{t.flagEmoji || '🌍'}</Text>
+                    <Text
+                      style={[styles.tripChipText, active && styles.tripChipTextActive]}
+                      numberOfLines={1}
+                    >
+                      {t.title}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ) : (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.tripChipsRow}
+            >
+              {visibleTrips.map((t) => {
+                const active = activeTrip?.id === t.id;
+                return (
+                  <TouchableOpacity
+                    key={t.id}
+                    onPress={() => handleSelectTrip(t.id)}
+                    style={[styles.tripChip, active && styles.tripChipActive]}
+                    activeOpacity={0.82}
+                  >
+                    <Text style={styles.tripFlag}>{t.flagEmoji || '🌍'}</Text>
+                    <Text
+                      style={[styles.tripChipText, active && styles.tripChipTextActive]}
+                      numberOfLines={1}
+                    >
+                      {t.title}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
         </View>
       )}
 
@@ -406,19 +430,21 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
                 {parsing ? (
                   <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.parseBtnText}>Auto-fill</Text>
+                  <Text
+                    style={[
+                      styles.parseBtnText,
+                      !naturalText.trim() && { color: colors.inkMuted },
+                    ]}
+                  >
+                    Auto-fill
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>
 
             {!parsedPreview && !showFullEditor && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={styles.examplesRow}
-              >
-                {localeExamples.examples.map((ex) => (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {localeExamples.examples.slice(0, 3).map((ex) => (
                   <TouchableOpacity
                     key={ex}
                     onPress={() => handleParse(ex)}
@@ -427,7 +453,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
                     <Text style={styles.exampleChipText}>&ldquo;{ex}&rdquo;</Text>
                   </TouchableOpacity>
                 ))}
-              </ScrollView>
+              </View>
             )}
           </View>
         );

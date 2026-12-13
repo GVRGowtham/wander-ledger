@@ -295,11 +295,13 @@ export const WorldMapScreen: React.FC<Props> = ({
       ? selectedGeo.visitedCountries.length - 1
       : 0;
 
-  // Compact route legs strip for the selected trip postcard
+  // Compact route legs strip for the selected trip postcard (chronological order)
   const selectedRouteLegs = useMemo(() => {
     if (!selectedTrip) return [];
     const items: Array<{ id: string; emoji: string; label: string; distLabel?: string; color: string }> = [];
-    const tripTransports = visibleTransports.filter((t) => t.tripId === selectedTrip.id);
+    const tripTransports = [...visibleTransports]
+      .filter((t) => t.tripId === selectedTrip.id)
+      .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
     for (const leg of tripTransports) {
       const emoji =
         leg.mode === 'own_car' || leg.mode === 'rental_car'
@@ -329,7 +331,9 @@ export const WorldMapScreen: React.FC<Props> = ({
         color,
       });
     }
-    const tripFlights = visibleFlights.filter((f) => f.tripId === selectedTrip.id);
+    const tripFlights = [...visibleFlights]
+      .filter((f) => f.tripId === selectedTrip.id)
+      .sort((a, b) => (a.departureTime || '').localeCompare(b.departureTime || ''));
     for (const f of tripFlights) {
       items.push({
         id: `f_${f.id}`,
@@ -360,11 +364,11 @@ export const WorldMapScreen: React.FC<Props> = ({
               : 'Visited countries glow · pinch to zoom or focus any trip'}
           </Text>
         </View>
-        <View style={styles.orbitBadge}>
-          <Text style={styles.orbitText}>
-            {Number(earthLaps) > 0 ? `🌍 ${earthLaps}× around Earth` : '🌍 Scratch-Map'}
-          </Text>
-        </View>
+        {Number(earthLaps) > 0 && (
+          <View style={styles.orbitBadge}>
+            <Text style={styles.orbitText}>🌍 {earthLaps}× around Earth</Text>
+          </View>
+        )}
       </View>
 
       <WorldMapSvg
@@ -385,11 +389,7 @@ export const WorldMapScreen: React.FC<Props> = ({
 
       {/* Interactive Mode Filter Pills (auto-zooms tightly on ground modes!) */}
       {hasAnyRoutes && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.modeFilterRow}
-        >
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingVertical: 2 }}>
           <TouchableOpacity
             onPress={() => handleSelectModeFilter('all')}
             style={[
@@ -519,7 +519,7 @@ export const WorldMapScreen: React.FC<Props> = ({
               </Text>
             </TouchableOpacity>
           )}
-        </ScrollView>
+        </View>
       )}
 
       {geography.transitHubs.length > 0 &&
@@ -572,46 +572,84 @@ export const WorldMapScreen: React.FC<Props> = ({
         </ScrollView>
       )}
 
-      {/* Compact Trip Selector Chips (1 flag + N for multi-country trips) */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipsRow}
-      >
-        {visibleTrips.map((t) => {
-          const active = t.id === selectedTrip?.id;
-          const tGeo = geography.byTripId[t.id];
-          const primaryFlag = tGeo?.visitedCountries[0]?.flag || t.flagEmoji || '🌍';
-          const extraCountries =
-            tGeo && tGeo.visitedCountries.length > 1
-              ? tGeo.visitedCountries.length - 1
-              : 0;
-          const chipLabel = (t.title || t.destinationCity || 'Trip').trim();
-          return (
-            <TouchableOpacity
-              key={t.id}
-              onPress={() => setSelectedId(t.id)}
-              style={[styles.chip, active && styles.chipActive]}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.chipFlag}>{primaryFlag}</Text>
-              {extraCountries > 0 && (
-                <View style={[styles.chipPlusBadge, active && styles.chipPlusBadgeActive]}>
-                  <Text style={[styles.chipPlusText, active && styles.chipPlusTextActive]}>
-                    +{extraCountries}
-                  </Text>
-                </View>
-              )}
-              <Text
-                style={[styles.chipText, active && styles.chipTextActive]}
-                numberOfLines={1}
+      {/* Compact Trip Selector Chips (wrap cleanly when <=3 trips so none clip mid-word) */}
+      {visibleTrips.length <= 3 ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 2 }}>
+          {visibleTrips.map((t) => {
+            const active = t.id === selectedTrip?.id;
+            const tGeo = geography.byTripId[t.id];
+            const primaryFlag = tGeo?.visitedCountries[0]?.flag || t.flagEmoji || '🌍';
+            const extraCountries =
+              tGeo && tGeo.visitedCountries.length > 1
+                ? tGeo.visitedCountries.length - 1
+                : 0;
+            const chipLabel = (t.title || t.destinationCity || 'Trip').trim();
+            return (
+              <TouchableOpacity
+                key={t.id}
+                onPress={() => setSelectedId(t.id)}
+                style={[styles.chip, active && styles.chipActive]}
+                activeOpacity={0.8}
               >
-                {chipLabel}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
+                <Text style={styles.chipFlag}>{primaryFlag}</Text>
+                {extraCountries > 0 && (
+                  <View style={[styles.chipPlusBadge, active && styles.chipPlusBadgeActive]}>
+                    <Text style={[styles.chipPlusText, active && styles.chipPlusTextActive]}>
+                      +{extraCountries}
+                    </Text>
+                  </View>
+                )}
+                <Text
+                  style={[styles.chipText, active && styles.chipTextActive]}
+                  numberOfLines={1}
+                >
+                  {chipLabel}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipsRow}
+        >
+          {visibleTrips.map((t) => {
+            const active = t.id === selectedTrip?.id;
+            const tGeo = geography.byTripId[t.id];
+            const primaryFlag = tGeo?.visitedCountries[0]?.flag || t.flagEmoji || '🌍';
+            const extraCountries =
+              tGeo && tGeo.visitedCountries.length > 1
+                ? tGeo.visitedCountries.length - 1
+                : 0;
+            const chipLabel = (t.title || t.destinationCity || 'Trip').trim();
+            return (
+              <TouchableOpacity
+                key={t.id}
+                onPress={() => setSelectedId(t.id)}
+                style={[styles.chip, active && styles.chipActive]}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.chipFlag}>{primaryFlag}</Text>
+                {extraCountries > 0 && (
+                  <View style={[styles.chipPlusBadge, active && styles.chipPlusBadgeActive]}>
+                    <Text style={[styles.chipPlusText, active && styles.chipPlusTextActive]}>
+                      +{extraCountries}
+                    </Text>
+                  </View>
+                )}
+                <Text
+                  style={[styles.chipText, active && styles.chipTextActive]}
+                  numberOfLines={1}
+                >
+                  {chipLabel}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
 
       {/* Selected Pin Mini Postcard or Empty Map Prompt */}
       {selectedTrip && selectedSummary ? (
@@ -627,7 +665,7 @@ export const WorldMapScreen: React.FC<Props> = ({
                 )}
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.cityTitle} numberOfLines={1}>
+                <Text style={styles.cityTitle} numberOfLines={2}>
                   {selectedTrip.title}
                 </Text>
                 <Text style={styles.dateSub}>
@@ -646,7 +684,7 @@ export const WorldMapScreen: React.FC<Props> = ({
                 style={styles.focusChipBtn}
                 activeOpacity={0.82}
               >
-                <Text style={styles.focusChipText}>📍 Show</Text>
+                <Text style={styles.focusChipText}>🎯 Center</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => onOpenTrip(selectedTrip.id)}
@@ -658,13 +696,9 @@ export const WorldMapScreen: React.FC<Props> = ({
             </View>
           </View>
 
-          {/* Compact Route Legs Strip (makes domestic road/rail legs immediately readable!) */}
+          {/* Compact Route Legs Strip (wraps cleanly when <=4 legs, chronological order) */}
           {selectedRouteLegs.length > 0 && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.routeLegsRow}
-            >
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 1 }}>
               {selectedRouteLegs.map((leg) => (
                 <View
                   key={leg.id}
@@ -676,7 +710,7 @@ export const WorldMapScreen: React.FC<Props> = ({
                   </Text>
                 </View>
               ))}
-            </ScrollView>
+            </View>
           )}
 
           {selectedHighlight && (

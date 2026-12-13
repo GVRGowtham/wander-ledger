@@ -125,6 +125,20 @@ describe('v0.15.1 Zero-Context UX Polish', () => {
       expect(cityNames).toEqual(['Luzern']);
       expect(cityNames.some((s) => s.includes('Schweizerhofquai'))).toBe(false);
       expect(cityNames.some((s) => /\d/.test(s))).toBe(false);
+
+      // Should NOT duplicate Luzern when English alias Lucerne is already a Trip Stop
+      const deduped = suggestStopsFromBookings([], [], [stay], [
+        {
+          id: 'stop_lucerne',
+          tripId: 't1',
+          cityName: 'Lucerne',
+          startDate: '2026-12-13',
+          endDate: '2026-12-15',
+          sortOrder: 0,
+          createdAt: '2026-12-12T00:00:00Z',
+        },
+      ]);
+      expect(deduped).toHaveLength(0);
     });
   });
 

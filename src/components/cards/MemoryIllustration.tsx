@@ -91,7 +91,28 @@ export const MemoryIllustration: React.FC<Props> = ({
           <Circle cx="154" cy="82" r="5" fill="#FFFBEB" />
         </Svg>
       )}
-      {(illustrationKey === 'beach' || illustrationKey === 'coast' || illustrationKey === 'alpine') && (
+      {illustrationKey === 'alpine' && (
+        <Svg viewBox="0 0 240 120" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+          <Defs>
+            <LinearGradient id="mAlpine" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0%" stopColor="#4F46E5" />
+              <Stop offset="55%" stopColor="#F472B6" />
+              <Stop offset="100%" stopColor="#FDE68A" />
+            </LinearGradient>
+          </Defs>
+          <Rect width="240" height="120" fill="url(#mAlpine)" />
+          <Circle cx="188" cy="30" r="15" fill="#FFFBEB" opacity={0.92} />
+          <Polygon points="-10,120 68,36 142,120" fill="#312E81" />
+          <Polygon points="68,36 52,58 64,53 72,60 84,56" fill="#F8FAFC" />
+          <Polygon points="76,120 156,28 248,120" fill="#4338CA" />
+          <Polygon points="156,28 138,52 152,48 164,56 176,50" fill="#FFFFFF" />
+          <Rect x="0" y="96" width="240" height="24" fill="#1E3A8A" opacity={0.42} />
+          <Polygon points="18,120 30,86 42,120" fill="#065F46" />
+          <Polygon points="44,120 58,80 72,120" fill="#047857" />
+          <Polygon points="194,120 208,82 222,120" fill="#065F46" />
+        </Svg>
+      )}
+      {(illustrationKey === 'beach' || illustrationKey === 'coast') && (
         <Svg viewBox="0 0 240 120" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
           <Defs>
             <LinearGradient id="mBeach" x1="0" y1="0" x2="0" y2="1">

@@ -554,8 +554,9 @@ export const NewTripScreen: React.FC<Props> = ({
   };
 
   return (
+    <View style={styles.root}>
     <ScrollView
-      style={styles.root}
+      style={{ flex: 1 }}
       contentContainerStyle={[
         styles.content,
         keyboardHeight > 0 && { paddingBottom: keyboardHeight + 64 },
@@ -575,12 +576,12 @@ export const NewTripScreen: React.FC<Props> = ({
       <View style={styles.previewCard}>
         <DestinationBanner vibe={vibe} height={116} />
         <LinearGradient
-          colors={['rgba(15,23,42,0.02)', 'rgba(15,23,42,0.78)']}
+          colors={['rgba(15,23,42,0.02)', 'rgba(15,23,42,0.82)']}
           style={styles.previewScrim}
         >
           <Text style={styles.previewLabel}>POSTCARD PREVIEW</Text>
           <Text style={styles.previewTitle} numberOfLines={1}>
-            {title.trim() || destination.trim() || flightDraft.destInput.trim() || 'Your Adventure'} ✈️
+            {title.trim() || destination.trim() || flightDraft.destInput.trim() || 'Your Adventure'}
           </Text>
         </LinearGradient>
       </View>
@@ -632,7 +633,7 @@ export const NewTripScreen: React.FC<Props> = ({
           autoDetected={!manualCountries && selectedCountryCodes.length > 0}
         />
 
-        <Text style={styles.label}>Multi-City Stops / Hops (Optional, comma-separated)</Text>
+        <Text style={styles.label}>Multi-City Stops (Optional, comma-separated)</Text>
         <TextInput
           value={stopsInput}
           onChangeText={handleStopsChange}
@@ -935,17 +936,28 @@ export const NewTripScreen: React.FC<Props> = ({
         />
       </View>
 
-      <TouchableOpacity onPress={handleCreate} style={styles.createBtn} activeOpacity={0.9}>
-        <Text style={styles.createBtnText}>Save Trip to Travelogue ✈️</Text>
-      </TouchableOpacity>
-    </ScrollView>
+      </ScrollView>
+      <View style={styles.stickyFooter}>
+        <TouchableOpacity onPress={handleCreate} style={styles.createBtn} activeOpacity={0.9}>
+          <Text style={styles.createBtnText}>Save Trip to Travelogue ✈️</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
   );
 };
 
 const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: COLORS.canvas },
-    content: { padding: 16, paddingBottom: 56, gap: 14 },
+    content: { padding: 16, paddingBottom: 24, gap: 14 },
+    stickyFooter: {
+      paddingHorizontal: 16,
+      paddingTop: 10,
+      paddingBottom: 14,
+      backgroundColor: COLORS.canvas,
+      borderTopWidth: 1,
+      borderTopColor: COLORS.borderSoft,
+    },
     topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
     backBtn: {
       backgroundColor: COLORS.card,
