@@ -132,6 +132,9 @@ def tap_match(
     for attempt in range(scroll_attempts + 1):
         root = dump_ui()
         hit = find_node(root, text_contains=text, desc_contains=desc, min_y=min_y, max_y=max_y)
+        if not hit and dismiss_any_system_dialog(log_lines):
+            root = dump_ui()
+            hit = find_node(root, text_contains=text, desc_contains=desc, min_y=min_y, max_y=max_y)
         if hit:
             cx, cy, matched = hit
             log(f"TAP ({cx},{cy}) matched {matched}", log_lines)
@@ -143,18 +146,42 @@ def tap_match(
     return False
 
 
-def dismiss_any_system_dialog(log_lines: List[str]) -> None:
-    for needle in ("Allow", "While using the app", "Wait", "OK"):
+def dismiss_any_system_dialog(log_lines: List[str]) -> bool:
+    dismissed = False
+    for _ in range(3):
         root = dump_ui()
-        hit = find_node(root, text_contains=needle)
-        if hit and ("Allow" in hit[2] or "While using" in hit[2]):
-            tap(hit[0], hit[1], wait_s=1.0)
-            log(f"Dismissed permission dialog via {hit[2]}", log_lines)
+        if root is None:
+            break
+        # Handle Android emulator "Pixel Launcher isn't responding" / "System UI isn't responding"
+        anr = find_node(root, text_contains="isn't responding") or find_node(
+            root, text_contains="keeps stopping"
+        )
+        if anr:
+            btn = find_node(root, text_contains="Close app") or find_node(root, text_contains="Wait")
+            if btn:
+                tap(btn[0], btn[1], wait_s=1.4)
+                log(f"Dismissed Android ANR dialog via {btn[2]}", log_lines)
+                dismissed = True
+                continue
+        # Handle Android runtime permission dialogs
+        hit = None
+        for needle in ("While using the app", "Allow", "Got it"):
+            hit = find_node(root, text_contains=needle)
+            if hit:
+                break
+        if hit:
+            tap(hit[0], hit[1], wait_s=1.2)
+            log(f"Dismissed system dialog via {hit[2]}", log_lines)
+            dismissed = True
+            continue
+        break
+    return dismissed
 
 
-def wait_for_app_ready(log_lines: List[str], timeout_s: int = 45) -> bool:
+def wait_for_app_ready(log_lines: List[str], timeout_s: int = 55) -> bool:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
+        dismiss_any_system_dialog(log_lines)
         root = dump_ui()
         if root is not None:
             for needle in ("Quick Setup", "Continue Offline", "Sample Trips", "Wanderer"):
@@ -175,17 +202,18 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     log_lines: List[str] = []
 
-    # Clean app state so this is 100% genuine fresh-install first launch
-    adb("shell", "pm", "clear", PKG, check=False)
-    time.sleep(1.5)
-
-    # Pre-grant standard runtime permissions? NO — let's keep fresh install realistic,
-    # only disable heads-up notifications & stay awake so screenshots aren't blocked.
+    # Let fresh Android emulator finish boot settle & suppress background ANR popups
     adb("shell", "svc", "power", "stayon", "true", check=False)
+    adb("shell", "settings", "put", "secure", "anr_show_background", "0", check=False)
+    adb("shell", "pm", "clear", PKG, check=False)
+    time.sleep(3.0)
+    dismiss_any_system_dialog(log_lines)
+
     adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", check=True)
     log("Launched Wanderer's Ledger fresh install", log_lines)
 
-    wait_for_app_ready(log_lines, timeout_s=50)
+    wait_for_app_ready(log_lines, timeout_s=55)
+    dismiss_any_system_dialog(log_lines)
     time.sleep(2.0)
 
     # 1. Cold-launch Welcome Screen (above the fold)
