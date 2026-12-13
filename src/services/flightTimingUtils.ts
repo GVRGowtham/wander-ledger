@@ -221,3 +221,228 @@ export function computeSplitShare(
     billTotalLocal: Math.round(safeBill * 100) / 100,
   };
 }
+
+/**
+ * Normalizes a flight terminal value into a clean compact badge (e.g. "T1", "T2A").
+ * Prevents double-T bugs like "TT1" when stored terminal already starts with "T" or "Terminal".
+ */
+export function formatTerminalBadge(terminal?: string | null): string | null {
+  const raw = (terminal ?? '').trim();
+  if (!raw) return null;
+  const stripped = raw.replace(/^terminal\s*/i, '').replace(/^t(?=\d)/i, '').trim();
+  if (!stripped) return null;
+  return `T${stripped.toUpperCase()}`;
+}
+
+/**
+ * Formats a compact, human-readable date range ("Dec 12 – Dec 17, 2026" or "Dec 12 – 17")
+ * from ISO YYYY-MM-DD strings. Falls back gracefully if dates are missing/invalid.
+ */
+export function formatHumanDateRange(
+  startYmd?: string | null,
+  endYmd?: string | null,
+  includeYear = false
+): string {
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const parse = (ymd?: string | null) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((ymd || '').trim());
+    if (!m) return null;
+    const year = Number(m[1]);
+    const month = Number(m[2]) - 1;
+    const day = Number(m[3]);
+    if (month < 0 || month > 11 || day < 1 || day > 31) return null;
+    return { year, month, day, monthLabel: MONTHS[month] };
+  };
+  const s = parse(startYmd);
+  const e = parse(endYmd);
+  if (!s && !e) return '';
+  if (s && !e) return `${s.monthLabel} ${s.day}${includeYear ? `, ${s.year}` : ''}`;
+  if (!s && e) return `${e.monthLabel} ${e.day}${includeYear ? `, ${e.year}` : ''}`;
+  if (!s || !e) return '';
+
+  if (s.year === e.year && s.month === e.month && s.day === e.day) {
+    return `${s.monthLabel} ${s.day}${includeYear ? `, ${s.year}` : ''}`;
+  }
+  if (s.year === e.year && s.month === e.month) {
+    return `${s.monthLabel} ${s.day} – ${e.day}${includeYear ? `, ${s.year}` : ''}`;
+  }
+  if (s.year === e.year) {
+    return `${s.monthLabel} ${s.day} – ${e.monthLabel} ${e.day}${includeYear ? `, ${s.year}` : ''}`;
+  }
+  return `${s.monthLabel} ${s.day}, ${s.year} – ${e.monthLabel} ${e.day}, ${e.year}`;
+}
+
+export function formatHumanMonthYear(ymd?: string | null): string {
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const m = /^(\d{4})-(\d{2})/.exec((ymd || '').trim());
+  if (!m) return (ymd || '').slice(0, 7);
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return (ymd || '').slice(0, 7);
+  return `${MONTHS[monthIdx]} ${m[1]}`;
+}
+
+export interface QuickAddLocaleExamples {
+  placeholder: string;
+  merchantPlaceholder: string;
+  examples: string[];
+}
+
+/**
+ * Returns currency- and locale-appropriate natural-language Quick Add examples
+ * so USD/EUR/GBP/JPY travelers never see hardcoded Indian UPI/petrol samples.
+ */
+export function getQuickAddExamplesForCurrency(currencyCode?: string): QuickAddLocaleExamples {
+  const code = (currencyCode || 'USD').toUpperCase();
+  switch (code) {
+    case 'INR':
+      return {
+        placeholder: 'e.g. 450 coffee at Blue Tokai on UPI',
+        merchantPlaceholder: 'e.g. Blue Tokai Cafe',
+        examples: [
+          '450 coffee at Blue Tokai on UPI',
+          '1800 fuel yesterday via Card',
+          '1200 dinner split 2 ways',
+          '350 airport cab cash',
+        ],
+      };
+    case 'EUR':
+      return {
+        placeholder: 'e.g. 16 EUR lunch at Cafe Central on Card',
+        merchantPlaceholder: 'e.g. Cafe Central',
+        examples: [
+          '16 EUR lunch at Cafe Central on Card',
+          '32 EUR train ticket yesterday',
+          '48 EUR dinner split 2 ways',
+          '18 EUR museum ticket cash',
+        ],
+      };
+    case 'GBP':
+      return {
+        placeholder: 'e.g. 12 GBP coffee & pastry on Card',
+        merchantPlaceholder: 'e.g. Pret A Manger',
+        examples: [
+          '12 GBP coffee & pastry on Card',
+          '28 GBP rail ticket yesterday',
+          '54 GBP dinner split 2 ways',
+          '20 GBP taxi cash',
+        ],
+      };
+    case 'CHF':
+      return {
+        placeholder: 'e.g. 18 CHF coffee in Lucerne on Card',
+        merchantPlaceholder: 'e.g. Cafe Heini',
+        examples: [
+          '18 CHF coffee in Lucerne on Card',
+          '46 CHF train ticket yesterday',
+          '68 CHF fondue dinner split 2 ways',
+          '22 CHF cable car cash',
+        ],
+      };
+    case 'JPY':
+      return {
+        placeholder: 'e.g. 1200 JPY ramen in Kyoto cash',
+        merchantPlaceholder: 'e.g. Ichiran Ramen',
+        examples: [
+          '1200 JPY ramen in Kyoto cash',
+          '2400 JPY Shinkansen snack on Card',
+          '5600 JPY izakaya split 2 ways',
+          '800 JPY temple entry cash',
+        ],
+      };
+    case 'USD':
+    default:
+      return {
+        placeholder:
+          code === 'USD'
+            ? 'e.g. $14 coffee at Blue Bottle on Card'
+            : `e.g. 25 ${code} lunch at local cafe on Card`,
+        merchantPlaceholder: 'e.g. Blue Bottle Coffee',
+        examples:
+          code === 'USD'
+            ? [
+                '$14 coffee at Blue Bottle on Card',
+                '$42 gas yesterday via Card',
+                '$64 dinner split 2 ways',
+                '$28 airport cab cash',
+              ]
+            : [
+                `25 ${code} lunch at local cafe on Card`,
+                `45 ${code} fuel yesterday via Card`,
+                `80 ${code} dinner split 2 ways`,
+                `20 ${code} taxi cash`,
+              ],
+      };
+  }
+}
+
+/**
+ * Formats a mode-accurate leg summary badge for Studio trip cards
+ * (never renders an airplane icon for a car/train-only trip).
+ */
+export function formatStudioLegBadge(
+  flightsCount: number,
+  transports: Array<{ mode?: string }>
+): string {
+  const parts: string[] = [];
+  if (flightsCount > 0) parts.push(`✈️ ${flightsCount}`);
+  let railBus = 0;
+  let car = 0;
+  let ferry = 0;
+  for (const t of transports) {
+    if (t.mode === 'own_car' || t.mode === 'rental_car') car += 1;
+    else if (t.mode === 'ferry') ferry += 1;
+    else railBus += 1;
+  }
+  if (railBus > 0) parts.push(`🚆 ${railBus}`);
+  if (car > 0) parts.push(`🚗 ${car}`);
+  if (ferry > 0) parts.push(`⛴️ ${ferry}`);
+  return parts.join(' · ');
+}
+
+export interface MapLabelCandidate {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  priority?: number;
+}
+
+/**
+ * Greedy 2D viewBox-space label collision filter for WorldMapSvg.
+ * Prevents nearby city labels (e.g. Lucerne + Milan at world zoom) from overlapping,
+ * while revealing all labels cleanly as zoom increases (smaller `inv`).
+ */
+export function filterCollidingMapLabels<T extends MapLabelCandidate>(
+  candidates: T[],
+  inv: number,
+  fontSizeBase = 8.0
+): T[] {
+  const sorted = [...candidates].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const kept: T[] = [];
+  const charW = fontSizeBase * 0.56 * inv;
+  const labelH = fontSizeBase * 1.25 * inv;
+  const padX = 2.5 * inv;
+  const padY = 1.8 * inv;
+
+  for (const item of sorted) {
+    const clean = (item.text || '').trim();
+    if (!clean) continue;
+    const halfW = (clean.length * charW) / 2 + padX;
+    const box = {
+      x1: item.x - halfW,
+      x2: item.x + halfW,
+      y1: item.y - labelH - padY,
+      y2: item.y + padY,
+    };
+    const collides = placed.some(
+      (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
+    );
+    if (!collides) {
+      placed.push(box);
+      kept.push(item);
+    }
+  }
+  return kept;
+}
+

@@ -64,6 +64,7 @@ def find_node(
     *,
     text_contains: Optional[str] = None,
     desc_contains: Optional[str] = None,
+    min_x: int = 0,
     min_y: int = 0,
     max_y: int = 99999,
 ) -> Optional[Tuple[int, int, str]]:
@@ -79,7 +80,7 @@ def find_node(
         if not center:
             continue
         cx, cy = center
-        if cy < min_y or cy > max_y:
+        if cx < min_x or cy < min_y or cy > max_y:
             continue
         if t_needle and t_needle in txt.lower():
             return (cx, cy, f"text='{txt}'")
@@ -124,6 +125,7 @@ def tap_match(
     *,
     text: Optional[str] = None,
     desc: Optional[str] = None,
+    min_x: int = 0,
     min_y: int = 0,
     max_y: int = 99999,
     scroll_attempts: int = 0,
@@ -131,10 +133,24 @@ def tap_match(
 ) -> bool:
     for attempt in range(scroll_attempts + 1):
         root = dump_ui()
-        hit = find_node(root, text_contains=text, desc_contains=desc, min_y=min_y, max_y=max_y)
+        hit = find_node(
+            root,
+            text_contains=text,
+            desc_contains=desc,
+            min_x=min_x,
+            min_y=min_y,
+            max_y=max_y,
+        )
         if not hit and dismiss_any_system_dialog(log_lines):
             root = dump_ui()
-            hit = find_node(root, text_contains=text, desc_contains=desc, min_y=min_y, max_y=max_y)
+            hit = find_node(
+                root,
+                text_contains=text,
+                desc_contains=desc,
+                min_x=min_x,
+                min_y=min_y,
+                max_y=max_y,
+            )
         if hit:
             cx, cy, matched = hit
             log(f"TAP ({cx},{cy}) matched {matched}", log_lines)
@@ -278,8 +294,8 @@ def main() -> int:
         screencap(out_dir, "12_quick_add_spend.png", log_lines)
         press_back(wait_s=1.4)
 
-    # 13. Ask My Ledger 2.0 modal from Trips Hub search bar
-    if tap_match(log_lines, text="Ask", max_y=650, wait_s=2.0):
+    # 13. Ask My Ledger 2.0 modal from Trips Hub search bar (✨ Ask pill on right)
+    if tap_match(log_lines, text="Ask", min_x=650, max_y=650, wait_s=2.0):
         screencap(out_dir, "13_ask_ledger_modal.png", log_lines)
         press_back(wait_s=1.4)
 

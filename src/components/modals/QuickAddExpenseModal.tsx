@@ -16,6 +16,7 @@ import { generateId, getTripStatus } from '../../db/database';
 import { resolveTripCurrencies } from '../../services/currencyDirectory';
 import {
   computeSplitShare,
+  getQuickAddExamplesForCurrency,
   resolveQuickAddDefaultDate,
 } from '../../services/flightTimingUtils';
 import { convertCurrency } from '../../services/fxService';
@@ -50,12 +51,6 @@ const QUICK_CATEGORIES: ExpenseCategory[] = [
   'lodging',
   'flights',
   'other',
-];
-
-const EXAMPLE_CHIPS = [
-  '450 coffee at Rasta Cafe on UPI',
-  '1800 petrol yesterday via Card',
-  '32 CHF train ticket on Forex Card',
 ];
 
 /**
@@ -326,8 +321,13 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
             ]}
             activeOpacity={0.9}
           >
-            <Text style={styles.primaryBtnText}>
-              {parsing ? 'Parsing…' : '✨ Parse Expense'}
+            <Text
+              style={[
+                styles.primaryBtnText,
+                (!naturalText.trim() || parsing) && styles.primaryBtnTextDisabled,
+              ]}
+            >
+              {parsing ? 'Reading expense…' : '✨ Preview & Save'}
             </Text>
           </TouchableOpacity>
         )
@@ -378,55 +378,60 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
       )}
 
       {/* Natural Language Box */}
-      <View style={styles.nlCard}>
-        <Text style={styles.nlHeading}>Type or tap keyboard mic to speak</Text>
-        <View style={styles.nlInputRow}>
-          <TextInput
-            value={naturalText}
-            onChangeText={setNaturalText}
-            placeholder="e.g. 450 coffee at Rasta Cafe on UPI"
-            placeholderTextColor={colors.inkSoft}
-            returnKeyType="done"
-            onSubmitEditing={() => handleParse()}
-            multiline={false}
-            style={styles.nlInput}
-          />
-          <TouchableOpacity
-            onPress={() => handleParse()}
-            disabled={parsing || !naturalText.trim()}
-            style={[
-              styles.parseBtn,
-              (!naturalText.trim() || parsing) && styles.parseBtnDisabled,
-            ]}
-            activeOpacity={0.85}
-          >
-            {parsing ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <Text style={styles.parseBtnText}>✨ Fill</Text>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        {!parsedPreview && !showFullEditor && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={styles.examplesRow}
-          >
-            {EXAMPLE_CHIPS.map((ex) => (
+      {(() => {
+        const localeExamples = getQuickAddExamplesForCurrency(displayCurr || preferredCurrency);
+        return (
+          <View style={styles.nlCard}>
+            <Text style={styles.nlHeading}>Type or tap keyboard mic to speak</Text>
+            <View style={styles.nlInputRow}>
+              <TextInput
+                value={naturalText}
+                onChangeText={setNaturalText}
+                placeholder={localeExamples.placeholder}
+                placeholderTextColor={colors.inkSoft}
+                returnKeyType="done"
+                onSubmitEditing={() => handleParse()}
+                multiline={false}
+                style={styles.nlInput}
+              />
               <TouchableOpacity
-                key={ex}
-                onPress={() => handleParse(ex)}
-                style={styles.exampleChip}
+                onPress={() => handleParse()}
+                disabled={parsing || !naturalText.trim()}
+                style={[
+                  styles.parseBtn,
+                  (!naturalText.trim() || parsing) && styles.parseBtnDisabled,
+                ]}
+                activeOpacity={0.85}
               >
-                <Text style={styles.exampleChipText}>"{ex}"</Text>
+                {parsing ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.parseBtnText}>Auto-fill</Text>
+                )}
               </TouchableOpacity>
-            ))}
-          </ScrollView>
-        )}
-      </View>
+            </View>
+
+            {!parsedPreview && !showFullEditor && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.examplesRow}
+              >
+                {localeExamples.examples.map((ex) => (
+                  <TouchableOpacity
+                    key={ex}
+                    onPress={() => handleParse(ex)}
+                    style={styles.exampleChip}
+                  >
+                    <Text style={styles.exampleChipText}>&ldquo;{ex}&rdquo;</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        );
+      })()}
 
       {/* Compact Parsed Preview Card */}
       {parsedPreview && (
@@ -556,7 +561,7 @@ export const QuickAddExpenseModal: React.FC<QuickAddExpenseModalProps> = ({
           <TextInput
             value={merchant}
             onChangeText={setMerchant}
-            placeholder="e.g. Rasta Cafe"
+            placeholder={getQuickAddExamplesForCurrency(displayCurr || preferredCurrency).merchantPlaceholder}
             placeholderTextColor={colors.inkSoft}
             style={styles.input}
           />
@@ -738,6 +743,7 @@ const createStyles = (COLORS: ThemeColors) =>
     tripChipsRow: {
       gap: 8,
       paddingVertical: 2,
+      paddingRight: 20,
     },
     tripChip: {
       flexDirection: 'row',
@@ -749,7 +755,7 @@ const createStyles = (COLORS: ThemeColors) =>
       borderRadius: 999,
       paddingHorizontal: 11,
       paddingVertical: 6,
-      maxWidth: 190,
+      maxWidth: 185,
     },
     tripChipActive: {
       backgroundColor: COLORS.indigo,
@@ -803,22 +809,23 @@ const createStyles = (COLORS: ThemeColors) =>
     parseBtn: {
       backgroundColor: COLORS.indigo,
       borderRadius: 11,
-      paddingHorizontal: 14,
+      paddingHorizontal: 12,
       paddingVertical: 11,
-      minWidth: 68,
+      minWidth: 72,
       alignItems: 'center',
     },
     parseBtnDisabled: {
-      opacity: 0.45,
+      backgroundColor: COLORS.border,
     },
     parseBtnText: {
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: '800',
       color: '#FFFFFF',
     },
     examplesRow: {
       gap: 7,
       paddingTop: 2,
+      paddingRight: 20,
     },
     exampleChip: {
       backgroundColor: COLORS.card,
@@ -969,11 +976,16 @@ const createStyles = (COLORS: ThemeColors) =>
       alignItems: 'center',
     },
     primaryBtnDisabled: {
-      opacity: 0.45,
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
     },
     primaryBtnText: {
       fontSize: 15,
       fontWeight: '800',
       color: '#FFFFFF',
+    },
+    primaryBtnTextDisabled: {
+      color: COLORS.inkMuted,
     },
   });

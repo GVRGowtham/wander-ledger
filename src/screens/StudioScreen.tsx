@@ -25,6 +25,7 @@ import {
 } from '../components/keepsake/KeepsakeStudioModal';
 import { useApp } from '../context/AppContext';
 import { useTheme, useThemedStyles } from '../context/ThemeContext';
+import { formatStudioLegBadge } from '../services/flightTimingUtils';
 import { generateOfflineIgCaption } from '../services/igCaptionService';
 import {
   CollageLayoutId,
@@ -93,6 +94,7 @@ export const StudioScreen: React.FC<Props> = ({
     getStopsForTrip,
     getStaysForTrip,
     getMemoriesForTrip,
+    loadDemoTrips,
   } = useApp();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -368,6 +370,10 @@ export const StudioScreen: React.FC<Props> = ({
         <TouchableOpacity
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            if (wrappedPreview.tripsCount === 0) {
+              onNewTrip();
+              return;
+            }
             onOpenWrapped();
           }}
           activeOpacity={0.9}
@@ -385,7 +391,9 @@ export const StudioScreen: React.FC<Props> = ({
                   ✨ {wrappedPreview.periodLabel.toUpperCase()} YEAR IN REVIEW
                 </Text>
               </View>
-              <Text style={styles.wrappedHeroArrow}>Open 4 Slides →</Text>
+              <Text style={styles.wrappedHeroArrow}>
+                {wrappedPreview.tripsCount > 0 ? 'Open 4 Slides →' : 'Add a trip to unlock'}
+              </Text>
             </View>
             <Text style={styles.wrappedHeroTitle}>Wanderer&apos;s Wrapped</Text>
             <Text style={styles.wrappedHeroSub} numberOfLines={2}>
@@ -448,7 +456,13 @@ export const StudioScreen: React.FC<Props> = ({
             const stops = getStopsForTrip(trip.id);
             const memories = getMemoriesForTrip(trip.id);
             const photoCount = memories.filter((m) => Boolean(m.photoUri)).length;
-            const legsCount = flights.length + transports.length;
+            const mediaBadge =
+              photoCount > 0
+                ? `📸 ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`
+                : memories.length > 0
+                ? `📝 ${memories.length} ${memories.length === 1 ? 'memory' : 'memories'}`
+                : '📸 0 photos';
+            const legBadge = formatStudioLegBadge(flights.length, transports);
             const geo = deriveTripGeography(trip, flights, transports, stops);
             const flagsLabel =
               geo.visitedCountries.length > 0 ? geo.flagsLabel : trip.flagEmoji;
@@ -474,8 +488,8 @@ export const StudioScreen: React.FC<Props> = ({
                   <View style={styles.bannerTopRow}>
                     <View style={styles.statBadge}>
                       <Text style={styles.statBadgeText}>
-                        📸 {photoCount} {photoCount === 1 ? 'photo' : 'photos'}
-                        {legsCount > 0 ? ` • ✈️ ${legsCount}` : ''}
+                        {mediaBadge}
+                        {legBadge ? ` • ${legBadge}` : ''}
                       </Text>
                     </View>
                   </View>
@@ -577,6 +591,18 @@ export const StudioScreen: React.FC<Props> = ({
                 <Text style={styles.emptyCtaText}>✈️ Start Your First Trip</Text>
               </LinearGradient>
             </TouchableOpacity>
+            {trips.length === 0 && (
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                  loadDemoTrips();
+                }}
+                style={styles.emptyDemoBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.emptyDemoText}>🌍 Try 2 Demo Trips</Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
       </ScrollView>
@@ -840,6 +866,21 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       color: '#FFFFFF',
       fontWeight: '900',
       fontSize: 14.5,
+    },
+    emptyDemoBtn: {
+      width: '100%',
+      backgroundColor: COLORS.surfaceMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      borderRadius: 14,
+      paddingVertical: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptyDemoText: {
+      color: COLORS.inkMuted,
+      fontSize: 13,
+      fontWeight: '800',
     },
     offscreenPostcardHost: {
       position: 'absolute',

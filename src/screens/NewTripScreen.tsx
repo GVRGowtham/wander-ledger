@@ -573,13 +573,16 @@ export const NewTripScreen: React.FC<Props> = ({
 
       {/* Live Preview of Dynamic Destination Postcard */}
       <View style={styles.previewCard}>
-        <DestinationBanner vibe={vibe} height={112} />
-        <View style={styles.previewOverlay}>
+        <DestinationBanner vibe={vibe} height={116} />
+        <LinearGradient
+          colors={['rgba(15,23,42,0.02)', 'rgba(15,23,42,0.78)']}
+          style={styles.previewScrim}
+        >
           <Text style={styles.previewLabel}>POSTCARD PREVIEW</Text>
-          <Text style={styles.previewTitle}>
+          <Text style={styles.previewTitle} numberOfLines={1}>
             {title.trim() || destination.trim() || flightDraft.destInput.trim() || 'Your Adventure'} ✈️
           </Text>
-        </View>
+        </LinearGradient>
       </View>
 
       {/* Scan-to-Create Magic Shortcut */}
@@ -605,7 +608,7 @@ export const NewTripScreen: React.FC<Props> = ({
       <View style={styles.formCard}>
         <Text style={styles.sectionHead}>🗺️ Trip Basics</Text>
 
-        <Text style={styles.label}>Destination</Text>
+        <Text style={styles.label}>Destination (City or Region)</Text>
         <TextInput
           value={destination}
           onChangeText={handleDestinationChange}
@@ -614,11 +617,11 @@ export const NewTripScreen: React.FC<Props> = ({
           style={styles.input}
         />
 
-        <Text style={styles.label}>Trip Name (Optional)</Text>
+        <Text style={styles.label}>Trip Name (Optional — defaults to destination)</Text>
         <TextInput
           value={title}
           onChangeText={handleTitleChange}
-          placeholder="e.g. Swiss Alps Loop, Masinagudi Trip"
+          placeholder="e.g. Swiss Alps Loop, Summer Road Trip"
           placeholderTextColor={colors.inkSoft}
           style={styles.input}
         />
@@ -638,27 +641,46 @@ export const NewTripScreen: React.FC<Props> = ({
           style={styles.input}
         />
 
-        <Text style={styles.label}>When was / is this trip?</Text>
-        <View style={styles.presetRow}>
-          <TouchableOpacity
-            onPress={() => applyDatePreset(0, 5)}
-            style={styles.presetChip}
-          >
-            <Text style={styles.presetText}>☀️ Active Now</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => applyDatePreset(14, 21)}
-            style={styles.presetChip}
-          >
-            <Text style={styles.presetText}>🎟️ Upcoming</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => applyDatePreset(-35, -30)}
-            style={styles.presetChip}
-          >
-            <Text style={styles.presetText}>📖 Past Trip</Text>
-          </TouchableOpacity>
-        </View>
+        <Text style={styles.label}>Quick Date Presets</Text>
+        {(() => {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const s = startDate.slice(0, 10);
+          const e = endDate.slice(0, 10);
+          const timingState: 'active' | 'upcoming' | 'past' =
+            s && e && s <= todayIso && e >= todayIso
+              ? 'active'
+              : e && e < todayIso
+                ? 'past'
+                : 'upcoming';
+          return (
+            <View style={styles.presetRow}>
+              <TouchableOpacity
+                onPress={() => applyDatePreset(0, 5)}
+                style={[styles.presetChip, timingState === 'active' && styles.presetChipActive]}
+              >
+                <Text style={[styles.presetText, timingState === 'active' && styles.presetTextActive]}>
+                  ☀️ Active Now
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => applyDatePreset(14, 21)}
+                style={[styles.presetChip, timingState === 'upcoming' && styles.presetChipActive]}
+              >
+                <Text style={[styles.presetText, timingState === 'upcoming' && styles.presetTextActive]}>
+                  🎟️ Upcoming
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => applyDatePreset(-35, -30)}
+                style={[styles.presetChip, timingState === 'past' && styles.presetChipActive]}
+              >
+                <Text style={[styles.presetText, timingState === 'past' && styles.presetTextActive]}>
+                  📖 Past Trip
+                </Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })()}
 
         <View style={styles.twoCol}>
           <DatePickerField
@@ -944,15 +966,14 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows) =>
       position: 'relative',
       ...SHADOWS.card,
     },
-    previewOverlay: {
+    previewScrim: {
       position: 'absolute',
-      bottom: 10,
-      left: 14,
-      right: 14,
-      backgroundColor: 'rgba(28,25,23,0.52)',
-      borderRadius: 12,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      paddingHorizontal: 14,
+      paddingTop: 18,
+      paddingBottom: 10,
     },
     previewLabel: { fontSize: 9, fontWeight: '900', color: '#FDE68A', letterSpacing: 0.8 },
     previewTitle: { fontSize: 15, fontWeight: '900', color: '#FFFFFF' },
@@ -1009,6 +1030,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows) =>
     },
     presetChipActive: { backgroundColor: COLORS.coral, borderColor: COLORS.coral },
     presetText: { fontSize: 12, fontWeight: '800', color: COLORS.inkMuted },
+    presetTextActive: { color: '#FFFFFF' },
     vibeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     vibeChip: {
       width: '30.5%',

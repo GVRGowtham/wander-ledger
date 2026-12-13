@@ -533,7 +533,7 @@ const createStyles = (COLORS: ThemeColors) =>
       textAlign: 'right',
       opacity: 0.85,
     },
-    quickAmtRow: { gap: 6, paddingTop: 2 },
+    quickAmtRow: { gap: 6, paddingTop: 2, paddingRight: 20 },
     quickAmtChip: {
       backgroundColor: COLORS.card,
       paddingHorizontal: 11,
@@ -581,7 +581,7 @@ const createStyles = (COLORS: ThemeColors) =>
       textTransform: 'uppercase',
       letterSpacing: 0.4,
     },
-    quickCurrRow: { gap: 6, paddingBottom: 4 },
+    quickCurrRow: { gap: 6, paddingBottom: 4, paddingRight: 20 },
     quickCurrPill: {
       backgroundColor: COLORS.card,
       paddingHorizontal: 11,

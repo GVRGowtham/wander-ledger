@@ -1,6 +1,7 @@
 import {
   Expense,
   Flight,
+  LoyaltyAccount,
   Memory,
   PackingItem,
   Stay,
@@ -27,6 +28,7 @@ export interface DemoTripsBundle {
   expenses: Expense[];
   memories: Memory[];
   vaultDocs: VaultDocument[];
+  loyaltyAccounts: LoyaltyAccount[];
   planPlaces: TripPlanPlace[];
   packingItems: PackingItem[];
 }
@@ -158,8 +160,8 @@ export function buildDemoTripsBundle(options: {
       originCity: 'Milan',
       destIata: 'ZRH',
       destCity: 'Zurich',
-      departureTime: `${addDaysYmd(today, 1)}T15:20`,
-      arrivalTime: `${addDaysYmd(today, 1)}T16:15`,
+      departureTime: `${swissEnd}T15:20`,
+      arrivalTime: `${swissEnd}T16:15`,
       durationMinutes: 55,
       seat: '11F',
       cabinClass: 'Economy',
@@ -669,6 +671,35 @@ export function buildDemoTripsBundle(options: {
     },
   ];
 
+  const personalSampleVaultDocs: VaultDocument[] = [
+    {
+      id: 'sample_personal_vault_insurance',
+      tripId: undefined,
+      category: 'insurance',
+      title: 'Global Travel Insurance (Sample)',
+      referenceCode: 'WL-INS-90482',
+      expiryDate: addDaysYmd(today, 180),
+      notes: 'Emergency medical & trip delay policy stored offline in Personal Vault.',
+      pageUris: [],
+      isProtected: false,
+      isPinned: true,
+      createdAt: nowIso,
+    },
+  ];
+
+  const sampleLoyaltyAccounts: LoyaltyAccount[] = [
+    {
+      id: 'sample_loyalty_miles_and_more',
+      programName: 'Miles & More (Sample)',
+      category: 'airline',
+      memberNumber: '2220-8491-0042',
+      tier: 'Frequent Traveller',
+      balance: 5080,
+      unitLabel: 'mi',
+      updatedAt: nowIso,
+    },
+  ];
+
   return {
     trips: [swissTrip, roadTrip],
     flights: swissFlights,
@@ -677,7 +708,8 @@ export function buildDemoTripsBundle(options: {
     stays: [...swissStays, ...roadStays],
     expenses: [...swissExpenses, ...roadExpenses],
     memories: [...swissMemories, ...roadMemories],
-    vaultDocs: swissVaultDocs,
+    vaultDocs: [...swissVaultDocs, ...personalSampleVaultDocs],
+    loyaltyAccounts: sampleLoyaltyAccounts,
     planPlaces: [...swissPlanPlaces, ...roadPlanPlaces],
     packingItems: [...swissPackingItems, ...roadPackingItems],
   };

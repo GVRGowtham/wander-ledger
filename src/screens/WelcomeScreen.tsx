@@ -25,7 +25,7 @@ import { DriveBackupMetadata, formatBytes } from '../services/driveBackupHelpers
 import { ThemeColors, ThemeShadows } from '../theme/tokens';
 import { DistanceUnit, UserProfile } from '../types/models';
 
-const QUICK_CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'SGD'];
+const QUICK_CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'JPY', 'AUD'];
 
 const HOW_IT_WORKS = [
   {
@@ -49,7 +49,7 @@ const HOW_IT_WORKS = [
   {
     emoji: '🧾',
     title: 'Private Spend, Fuel & Miles',
-    desc: 'Multi-currency bills & petrol logs stay tucked privately in Spend while miles track automatically.',
+    desc: 'Multi-currency bills & fuel logs stay tucked privately in Spend while miles track automatically.',
     bg: '#ECFDF5',
     border: '#A7F3D0',
     darkBg: '#102B24',
@@ -336,7 +336,7 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
     >
       {/* Joyful Illustrated Welcome Postcard */}
       <View style={styles.heroCard}>
-        <DestinationBanner vibe="japan" height={158} />
+        <DestinationBanner vibe="japan" height={102} />
         <View style={styles.heroBody}>
           <View style={styles.logoBadge}>
             <Image
@@ -391,13 +391,6 @@ export const WelcomeScreen: React.FC<Props> = ({ isRevisit = false, onDone }) =>
               </TouchableOpacity>
             );
           })}
-          <TouchableOpacity
-            onPress={() => setCurrencyPickerOpen(true)}
-            style={styles.currChipMore}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.currTextMore}>+ More ▾</Text>
-          </TouchableOpacity>
         </View>
 
         <Text style={styles.fieldLabel}>Distance Unit 📏</Text>
@@ -579,33 +572,33 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       backgroundColor: COLORS.canvas,
     },
     content: {
-      padding: 18,
-      paddingTop: 16,
+      padding: 16,
+      paddingTop: 12,
       paddingBottom: 48,
-      gap: 16,
+      gap: 12,
     },
     heroCard: {
       backgroundColor: COLORS.card,
-      borderRadius: 28,
+      borderRadius: 24,
       overflow: 'hidden',
       borderWidth: 1.5,
       borderColor: COLORS.coralBorder,
       ...SHADOWS.card,
     },
     heroBody: {
-      paddingHorizontal: 20,
-      paddingBottom: 20,
+      paddingHorizontal: 16,
+      paddingBottom: 14,
       alignItems: 'center',
     },
     logoBadge: {
-      width: 72,
-      height: 72,
-      borderRadius: 22,
+      width: 58,
+      height: 58,
+      borderRadius: 18,
       overflow: 'hidden',
       alignItems: 'center',
       justifyContent: 'center',
-      marginTop: -36,
-      borderWidth: 4,
+      marginTop: -29,
+      borderWidth: 3.5,
       borderColor: COLORS.card,
       backgroundColor: '#0EA5E9',
       ...SHADOWS.fab,
@@ -615,28 +608,28 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       height: '100%',
     },
     brandTitle: {
-      fontSize: 22,
+      fontSize: 20,
       fontWeight: '900',
       color: COLORS.ink,
-      marginTop: 10,
+      marginTop: 7,
       letterSpacing: -0.3,
       textAlign: 'center',
     },
     tagline: {
-      fontSize: 13,
+      fontSize: 12.5,
       color: COLORS.inkMuted,
       textAlign: 'center',
-      lineHeight: 19,
-      marginTop: 6,
+      lineHeight: 17.5,
+      marginTop: 4,
     },
 
     authChoiceCard: {
       backgroundColor: COLORS.card,
-      borderRadius: 24,
-      padding: 16,
+      borderRadius: 22,
+      padding: 14,
       borderWidth: 1.5,
       borderColor: COLORS.coralBorder,
-      gap: 12,
+      gap: 10,
       ...SHADOWS.card,
     },
     googleBtn: {

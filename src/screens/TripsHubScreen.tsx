@@ -39,6 +39,7 @@ import {
   VAULT_CATEGORY_META,
 } from '../services/vaultService';
 import { FEATURE_FLAGS } from '../config/featureFlags';
+import { formatHumanDateRange, formatHumanMonthYear } from '../services/flightTimingUtils';
 import { formatTripTitleWithFlags } from '../services/placeLookupService';
 import { formatMoney, ThemeColors, ThemeShadows } from '../theme/tokens';
 import { DistanceUnit, Trip, VaultDocument } from '../types/models';
@@ -222,13 +223,13 @@ export const TripsHubScreen: React.FC<Props> = ({
           <LinearGradient colors={['#FBBF24', '#F43F5E']} style={styles.avatar}>
             <Text style={styles.avatarText}>{profile?.avatarInitials || 'WL'}</Text>
           </LinearGradient>
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.greeting} numberOfLines={1}>
-              Ready to wander, {firstName}? ✨
+              Hi, {firstName} ✨
             </Text>
             <Text style={styles.subGreeting} numberOfLines={1}>
               {uniqueCountries} {uniqueCountries === 1 ? 'country' : 'countries'} •{' '}
-              {formatDistance(totalDistanceKm, distanceUnit)} explored
+              {formatDistance(totalDistanceKm, distanceUnit)}
             </Text>
           </View>
         </TouchableOpacity>
@@ -277,7 +278,7 @@ export const TripsHubScreen: React.FC<Props> = ({
           <View style={{ flex: 1 }}>
             <Text style={styles.sampleBannerTitle}>✨ Viewing Sample Trips</Text>
             <Text style={styles.sampleBannerSub}>
-              Explore Today Mode, Day Plan, Road Telemetry & FX — never backed up to Drive.
+              Explore Today Mode, Day Plan, Road Trip Stats &amp; Currency — never backed up to Drive.
             </Text>
           </View>
           <TouchableOpacity
@@ -654,7 +655,7 @@ export const TripsHubScreen: React.FC<Props> = ({
                         {trip.title}
                       </Text>
                       <Text style={styles.upcomingSub} numberOfLines={1}>
-                        {trip.startDate} • {legsCount} {legsCount === 1 ? 'leg' : 'legs'}
+                        {formatHumanDateRange(trip.startDate, trip.endDate)} • {legsCount} {legsCount === 1 ? 'leg' : 'legs'}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -732,7 +733,7 @@ export const TripsHubScreen: React.FC<Props> = ({
                         {trip.title}
                       </Text>
                       <Text style={styles.pastSub} numberOfLines={1}>
-                        {trip.startDate.slice(0, 7)} • {formatMoney(stats.totalSpentHome, preferredCurrency)}
+                        {formatHumanMonthYear(trip.startDate)} • {formatMoney(stats.totalSpentHome, preferredCurrency)}
                       </Text>
                       <Text style={styles.pastMiles}>
                         🧭 {formatDistance(stats.totalDistanceKm, distanceUnit)}
@@ -876,8 +877,8 @@ const ActiveHeroCard: React.FC<{
             <Text style={styles.heroTitle}>
               {formatTripTitleWithFlags(trip.title, flagsLabel)}
             </Text>
-            <Text style={styles.heroSubtitle}>
-              {countriesLabel || trip.destinationCity} is treating you well! • {trip.startDate} → {trip.endDate}
+            <Text style={styles.heroSubtitle} numberOfLines={1}>
+              {countriesLabel || trip.destinationCity} • {formatHumanDateRange(trip.startDate, trip.endDate)}
             </Text>
           </View>
           <Text style={styles.openArrow}>Open →</Text>
@@ -916,7 +917,7 @@ const ActiveHeroCard: React.FC<{
               },
             ]}
           >
-            <Text style={styles.metricLabel}>Distance & Pts</Text>
+            <Text style={styles.metricLabel}>Distance &amp; Pts</Text>
             <Text style={[styles.metricValue, { color: isDark ? '#7DD3FC' : '#0369A1' }]}>
               {formatDistance(summary.totalDistanceKm, distanceUnit)}
             </Text>
@@ -947,7 +948,7 @@ const ActiveHeroCard: React.FC<{
               <Text style={styles.heroUpNextLine} numberOfLines={1}>
                 ✈️ {todaySummary.nextFlight.flightNumber} · {todaySummary.nextFlight.originIata} →{' '}
                 {todaySummary.nextFlight.destIata}
-                {todaySummary.nextFlight.pnr ? ` · PNR ${todaySummary.nextFlight.pnr}` : ''}
+                {todaySummary.nextFlight.pnr ? ` · Ref ${todaySummary.nextFlight.pnr}` : ''}
                 {todaySummary.nextFlight.seat ? ` · Seat ${todaySummary.nextFlight.seat}` : ''}
               </Text>
             )}
@@ -1580,6 +1581,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     heroVaultRow: {
       gap: 6,
       paddingTop: 4,
+      paddingRight: 16,
     },
     heroVaultChip: {
       backgroundColor: isDark ? '#0F172A' : COLORS.card,
@@ -1588,7 +1590,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderRadius: 99,
       paddingHorizontal: 10,
       paddingVertical: 5,
-      maxWidth: 190,
+      maxWidth: 185,
     },
     heroVaultChipText: {
       fontSize: 11.5,

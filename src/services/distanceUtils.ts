@@ -186,11 +186,48 @@ export function suggestStopsFromBookings(
   for (const t of transports) {
     register(t.destination, t.startDate, t.endDate, `${getTransportModeEmoji(t.mode)} ${t.title}`);
   }
+  const looksLikeStreetAddress = (seg: string): boolean => {
+    // Reject segments containing house numbers (e.g. "Schweizerhofquai 3", "123 Main St")
+    // or common street/road suffixes across English/European languages
+    if (/\d/.test(seg)) return true;
+    if (
+      /\b(st|street|rd|road|ave|avenue|blvd|boulevard|ln|lane|dr|drive|way|plaza|sq|square|quai|strasse|straße|platz|via|rue|corso|piazza|calle)\b/i.test(
+        seg
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   for (const s of stays) {
     if (s.address) {
-      const firstPart = s.address.split(',')[0]?.trim();
-      if (firstPart && firstPart.length >= 3 && firstPart.length <= 28 && !/\d{3,}/.test(firstPart)) {
-        register(firstPart, s.checkIn, s.checkOut, `🏨 ${s.name}`);
+      const parts = s.address
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      let candidateCity: string | undefined;
+      for (const part of parts) {
+        // Strip leading or trailing postal code (e.g. "6002 Luzern" -> "Luzern", "SW1A 1AA London")
+        const withoutPostal = part
+          .replace(/^\d{4,6}\s+/, '')
+          .replace(/\s+\d{4,6}$/, '')
+          .trim();
+        if (
+          withoutPostal.length >= 3 &&
+          withoutPostal.length <= 28 &&
+          !looksLikeStreetAddress(withoutPostal)
+        ) {
+          // If the raw part had a postal prefix ("6002 Luzern"), prefer it as the city;
+          // otherwise skip the first part if it looks like a street address and accept clean city segments.
+          if (/^\d{4,6}\s+/.test(part) || !looksLikeStreetAddress(part)) {
+            candidateCity = withoutPostal;
+            break;
+          }
+        }
+      }
+      if (candidateCity) {
+        register(candidateCity, s.checkIn, s.checkOut, `🏨 ${s.name}`);
       }
     }
   }

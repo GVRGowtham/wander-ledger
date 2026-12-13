@@ -426,10 +426,12 @@ const MainShell: React.FC = () => {
     overlay.name !== 'scanner' &&
     overlay.name !== 'ig_studio' &&
     overlay.name !== 'wrapped' &&
-    overlay.name !== 'welcome';
+    overlay.name !== 'welcome' &&
+    overlay.name !== 'new_trip' &&
+    overlay.name !== 'trip';
 
   const isTabHighlighted = (tab: MainTab) =>
-    activeTab === tab && (overlay.name === 'none' || overlay.name === 'trip');
+    activeTab === tab && overlay.name === 'none';
 
   return (
     <View style={styles.shell}>
@@ -468,9 +470,14 @@ const MainShell: React.FC = () => {
             }}
           />
 
-          {/* Center Glowing Smart Camera FAB */}
+          {/* Center Glowing Smart Camera FAB with explicit Scan label */}
           <View style={styles.fabSlot}>
-            <TouchableOpacity onPress={() => openScanner()} activeOpacity={0.9}>
+            <TouchableOpacity
+              onPress={() => openScanner()}
+              activeOpacity={0.9}
+              style={styles.fabTouch}
+              accessibilityLabel="Smart Scan ticket or bill"
+            >
               <LinearGradient
                 colors={['#FBBF24', '#F97316', '#F43F5E']}
                 start={{ x: 0, y: 0 }}
@@ -479,6 +486,9 @@ const MainShell: React.FC = () => {
               >
                 <Text style={styles.fabIcon}>📷</Text>
               </LinearGradient>
+              <Text style={styles.fabLabel} numberOfLines={1}>
+                Scan
+              </Text>
             </TouchableOpacity>
           </View>
 
@@ -643,17 +653,28 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     fabSlot: {
       flex: 1,
       alignItems: 'center',
-      marginTop: -26,
+      marginTop: -22,
+    },
+    fabTouch: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 2,
     },
     fab: {
-      width: 56,
-      height: 56,
-      borderRadius: 20,
+      width: 52,
+      height: 52,
+      borderRadius: 19,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 3,
       borderColor: COLORS.navBg,
       ...SHADOWS.fab,
     },
-    fabIcon: { fontSize: 24 },
+    fabIcon: { fontSize: 22 },
+    fabLabel: {
+      fontSize: 10.5,
+      fontWeight: '800',
+      color: COLORS.coralDark,
+      includeFontPadding: false,
+    },
   });

@@ -80,9 +80,7 @@ export const CountryMultiPicker: React.FC<CountryMultiPickerProps> = ({
       <View style={styles.headerRow}>
         <Text style={styles.label}>{label}</Text>
         {isEmpty ? (
-          <View style={styles.statusPillWarn}>
-            <Text style={styles.statusTextWarn}>Unsure — pick 1 or more</Text>
-          </View>
+          <Text style={styles.statusHintPlain}>Optional · pick 1 or more</Text>
         ) : autoDetected ? (
           <View style={styles.statusPillAuto}>
             <Text style={styles.statusTextAuto}>Auto-detected</Text>
@@ -259,6 +257,11 @@ const createStyles = (COLORS: ThemeColors) =>
       fontSize: 10,
       fontWeight: '700',
       color: COLORS.inkMuted,
+    },
+    statusHintPlain: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: COLORS.inkSoft,
     },
     statusPillWarn: {
       backgroundColor: COLORS.coralSoft,

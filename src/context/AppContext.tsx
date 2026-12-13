@@ -1546,6 +1546,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     for (const e of bundle.expenses) insertExpense(e, opts);
     for (const m of bundle.memories) insertMemory(m, opts);
     for (const d of bundle.vaultDocs) insertVaultDocument(d, opts);
+    for (const la of bundle.loyaltyAccounts) upsertLoyaltyAccount(la, opts);
     for (const p of bundle.planPlaces) insertPlanPlace(p, opts);
     for (const pi of bundle.packingItems) insertPackingItem(pi, opts);
     // Intentionally use loadLocalSnapshotIntoState (NOT refreshAll) so demo trips don't trigger cloud/Drive backup churn

@@ -32,6 +32,7 @@ import {
   panViewport,
   projectLatLng,
 } from '../../services/mapViewport';
+import { filterCollidingMapLabels } from '../../services/flightTimingUtils';
 import { GroundMapRoute } from '../../services/multimodalService';
 import { GeoPlace, TransitHubSummary } from '../../services/travelGeography';
 import { Flight, Trip } from '../../types/models';
@@ -592,64 +593,84 @@ export const WorldMapSvg: React.FC<Props> = ({
           );
         })}
 
-        {/* Tappable Visited Destination Pins */}
-        {effectivePins.map((pin, idx) => {
-          const pt = projectLatLng(pin.lat, pin.lng);
-          const isSelected = pin.tripId === selectedTripId;
-          const color = tripColorById.get(pin.tripId) ?? PIN_COLORS[idx % PIN_COLORS.length];
-          const pinOpacity = !selectedTripId || !hasMultipleTrips || isSelected ? 1 : 0.45;
-          return (
-            <G
-              key={`${pin.tripId}_${pin.countryCode}_${pin.city}_${idx}`}
-              opacity={pinOpacity}
-              onPress={() => onSelectTrip(pin.tripId)}
-            >
-              {isSelected && (
+        {/* Tappable Visited Destination Pins (with 2D label collision avoidance) */}
+        {(() => {
+          const pinItems = effectivePins.map((pin, idx) => ({
+            pin,
+            idx,
+            key: `${pin.tripId}_${pin.countryCode}_${pin.city}_${idx}`,
+            pt: projectLatLng(pin.lat, pin.lng),
+            isSelected: pin.tripId === selectedTripId,
+          }));
+          const labelCandidates = pinItems
+            .filter((item) => item.isSelected || viewport.zoom >= 3.2)
+            .map((item) => ({
+              id: item.key,
+              x: item.pt.x,
+              y: item.pt.y - 8.2 * inv,
+              text: item.pin.city,
+              priority: item.isSelected ? 100 - item.idx : 10 - item.idx,
+            }));
+          const visibleLabelIds = new Set(
+            filterCollidingMapLabels(labelCandidates, inv, 8.2).map((c) => c.id)
+          );
+          return pinItems.map(({ pin, idx, key, pt, isSelected }) => {
+            const color = tripColorById.get(pin.tripId) ?? PIN_COLORS[idx % PIN_COLORS.length];
+            const pinOpacity = !selectedTripId || !hasMultipleTrips || isSelected ? 1 : 0.45;
+            const showLabel = visibleLabelIds.has(key);
+            return (
+              <G
+                key={key}
+                opacity={pinOpacity}
+                onPress={() => onSelectTrip(pin.tripId)}
+              >
+                {isSelected && (
+                  <Circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={10.5 * inv}
+                    fill={color}
+                    opacity={0.24}
+                  />
+                )}
                 <Circle
                   cx={pt.x}
                   cy={pt.y}
-                  r={10.5 * inv}
+                  r={(isSelected ? 5.2 : 3.8) * inv}
                   fill={color}
-                  opacity={0.24}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.4 * strokeInv}
                 />
-              )}
-              <Circle
-                cx={pt.x}
-                cy={pt.y}
-                r={(isSelected ? 5.2 : 3.8) * inv}
-                fill={color}
-                stroke="#FFFFFF"
-                strokeWidth={1.4 * strokeInv}
-              />
-              {(isSelected || viewport.zoom >= 3.2) && (
-                <>
-                  <SvgText
-                    x={pt.x}
-                    y={pt.y - 8.2 * inv}
-                    fontSize={(isSelected ? 8.2 : 7) * inv}
-                    fontWeight="bold"
-                    fill="none"
-                    stroke={palette.labelHalo}
-                    strokeWidth={2.2 * strokeInv}
-                    textAnchor="middle"
-                  >
-                    {pin.city}
-                  </SvgText>
-                  <SvgText
-                    x={pt.x}
-                    y={pt.y - 8.2 * inv}
-                    fontSize={(isSelected ? 8.2 : 7) * inv}
-                    fontWeight="bold"
-                    fill={palette.labelFill}
-                    textAnchor="middle"
-                  >
-                    {pin.city}
-                  </SvgText>
-                </>
-              )}
-            </G>
-          );
-        })}
+                {showLabel && (
+                  <>
+                    <SvgText
+                      x={pt.x}
+                      y={pt.y - 8.2 * inv}
+                      fontSize={(isSelected ? 8.2 : 7) * inv}
+                      fontWeight="bold"
+                      fill="none"
+                      stroke={palette.labelHalo}
+                      strokeWidth={2.2 * strokeInv}
+                      textAnchor="middle"
+                    >
+                      {pin.city}
+                    </SvgText>
+                    <SvgText
+                      x={pt.x}
+                      y={pt.y - 8.2 * inv}
+                      fontSize={(isSelected ? 8.2 : 7) * inv}
+                      fontWeight="bold"
+                      fill={palette.labelFill}
+                      textAnchor="middle"
+                    >
+                      {pin.city}
+                    </SvgText>
+                  </>
+                )}
+              </G>
+            );
+          });
+        })()}
       </Svg>
 
       {/* Top-Left Zoom Indicator Pill (when zoomed in) */}
@@ -678,7 +699,7 @@ export const WorldMapSvg: React.FC<Props> = ({
             onPress={onFocusSelectedTrip}
             activeOpacity={0.82}
           >
-            <Text style={styles.ctrlFocusText}>🔍 Focus</Text>
+            <Text style={styles.ctrlFocusText}>🎯 Fit</Text>
           </TouchableOpacity>
         )}
         <View style={styles.zoomBtnPair}>

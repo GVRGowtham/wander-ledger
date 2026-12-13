@@ -13,6 +13,7 @@ import { useTheme, useThemedStyles } from '../context/ThemeContext';
 import { lookupAirport } from '../db/airportsData';
 import { getTripStatus } from '../db/database';
 import { formatDistance, formatDistanceValue, milesToKm } from '../services/distanceUtils';
+import { formatHumanDateRange } from '../services/flightTimingUtils';
 import {
   computeBoundingViewport,
   FULL_WORLD_VIEWPORT,
@@ -360,7 +361,9 @@ export const WorldMapScreen: React.FC<Props> = ({
           </Text>
         </View>
         <View style={styles.orbitBadge}>
-          <Text style={styles.orbitText}>{earthLaps}x Earth!</Text>
+          <Text style={styles.orbitText}>
+            {Number(earthLaps) > 0 ? `🌍 ${earthLaps}× around Earth` : '🌍 Scratch-Map'}
+          </Text>
         </View>
       </View>
 
@@ -631,7 +634,7 @@ export const WorldMapScreen: React.FC<Props> = ({
                   {selectedGeo && selectedGeo.visitedCountries.length > 0
                     ? `${selectedGeo.countriesLabel} • `
                     : ''}
-                  {selectedTrip.startDate} → {selectedTrip.endDate} •{' '}
+                  {formatHumanDateRange(selectedTrip.startDate, selectedTrip.endDate)} •{' '}
                   {getTripStatus(selectedTrip).toUpperCase()}
                 </Text>
               </View>
@@ -643,7 +646,7 @@ export const WorldMapScreen: React.FC<Props> = ({
                 style={styles.focusChipBtn}
                 activeOpacity={0.82}
               >
-                <Text style={styles.focusChipText}>🔍 Zoom</Text>
+                <Text style={styles.focusChipText}>📍 Show</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => onOpenTrip(selectedTrip.id)}
@@ -781,7 +784,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderColor: COLORS.amberBorder,
     },
     orbitText: { fontSize: 12, fontWeight: '900', color: COLORS.amberText },
-    modeFilterRow: { gap: 7, paddingVertical: 2 },
+    modeFilterRow: { gap: 7, paddingVertical: 2, paddingRight: 20 },
     modePill: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -811,7 +814,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     modePillTextActive: {
       color: '#FFFFFF',
     },
-    yearRow: { gap: 6, paddingVertical: 2 },
+    yearRow: { gap: 6, paddingVertical: 2, paddingRight: 20 },
     yearPill: {
       backgroundColor: COLORS.card,
       paddingHorizontal: 12,
@@ -831,7 +834,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       includeFontPadding: false,
     },
     yearTextActive: { color: '#FFFFFF' },
-    chipsRow: { gap: 8, paddingVertical: 2 },
+    chipsRow: { gap: 8, paddingVertical: 2, paddingRight: 20 },
     chip: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -927,7 +930,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       borderRadius: 99,
     },
     openBtnText: { fontSize: 11.5, fontWeight: '800', color: COLORS.coralDark },
-    routeLegsRow: { gap: 6, paddingVertical: 1 },
+    routeLegsRow: { gap: 6, paddingVertical: 1, paddingRight: 20 },
     routeLegChip: {
       backgroundColor: COLORS.surfaceMuted,
       paddingHorizontal: 10,

@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -73,6 +73,8 @@ import {
   computeLayoverInfo,
   computeSmartDefaultTripTab,
   computeSplitShare,
+  formatHumanDateRange,
+  formatTerminalBadge,
   resolveQuickAddDefaultDate,
 } from '../services/flightTimingUtils';
 import {
@@ -448,7 +450,12 @@ export const TripDetailScreen: React.FC<Props> = ({
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [editingVaultDoc, setEditingVaultDoc] = useState<VaultDocument | null>(null);
   const [viewingVaultDoc, setViewingVaultDoc] = useState<VaultDocument | null>(null);
-  const [todayCollapsed, setTodayCollapsed] = useState(false);
+  const [todayCollapsed, setTodayCollapsed] = useState(tab !== 'bookings');
+
+  // Auto-collapse Today Mode into a sleek 1-line strip on Plan, Spend & Memories so tab content stays immediately visible above the fold
+  useEffect(() => {
+    setTodayCollapsed(tab !== 'bookings');
+  }, [tab]);
   const [postcardRenderJob, setPostcardRenderJob] = useState<{
     jobKey: string;
     memories: Memory[];
@@ -2046,7 +2053,7 @@ export const TripDetailScreen: React.FC<Props> = ({
           </Text>
           <Text style={styles.tripDates} numberOfLines={1}>
             {tripGeo.visitedCountries.length > 0 ? `${tripGeo.countriesLabel} • ` : ''}
-            {trip.startDate} → {trip.endDate}
+            {formatHumanDateRange(trip.startDate, trip.endDate, true)}
             {!isViewer ? ` • ${formatMoney(fullSpendLedger.totalSpentPreferred, preferredCurrency)}` : ''} •{' '}
             {formatDistance(summary.totalDistanceKm, distanceUnit)}
           </Text>
@@ -2085,7 +2092,7 @@ export const TripDetailScreen: React.FC<Props> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* ACTIVE TRIP "TODAY / UP NEXT" MODE (scrollable inside content so it never eats half the viewport!) */}
+        {/* ACTIVE TRIP "TODAY / UP NEXT" MODE (expanded on Bookings, auto-collapsed 1-line strip on Plan/Spend/Memories) */}
         {todaySummary.shouldShow && (
           <View style={styles.todayCard}>
             <TouchableOpacity
@@ -2148,10 +2155,10 @@ export const TripDetailScreen: React.FC<Props> = ({
                       </Text>
                       <Text style={styles.todayItemSub} numberOfLines={1}>
                         {[
-                          todaySummary.nextFlight.pnr ? `PNR ${todaySummary.nextFlight.pnr}` : null,
+                          todaySummary.nextFlight.pnr ? `Ref ${todaySummary.nextFlight.pnr}` : null,
                           todaySummary.nextFlight.seat ? `Seat ${todaySummary.nextFlight.seat}` : null,
                           todaySummary.nextFlight.gate ? `Gate ${todaySummary.nextFlight.gate}` : null,
-                          todaySummary.nextFlight.terminal ? `T${todaySummary.nextFlight.terminal}` : null,
+                          formatTerminalBadge(todaySummary.nextFlight.terminal),
                         ]
                           .filter(Boolean)
                           .join(' · ') || todaySummary.nextFlight.airlineName}
@@ -2220,7 +2227,7 @@ export const TripDetailScreen: React.FC<Props> = ({
                           todaySummary.todayStay.confirmationCode
                             ? `#${todaySummary.todayStay.confirmationCode}`
                             : null,
-                          `${todaySummary.todayStay.checkIn} → ${todaySummary.todayStay.checkOut}`,
+                          formatHumanDateRange(todaySummary.todayStay.checkIn, todaySummary.todayStay.checkOut),
                         ]
                           .filter(Boolean)
                           .join(' · ')}
@@ -2251,11 +2258,13 @@ export const TripDetailScreen: React.FC<Props> = ({
                           ? '📍 Pinned Spots (Anytime)'
                           : `📍 Today’s Plan (Day ${todaySummary.dayNumber || 1})`}
                       </Text>
-                      <TouchableOpacity onPress={() => setTab('plan')}>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: colors.coral }}>
-                          Open Plan →
-                        </Text>
-                      </TouchableOpacity>
+                      {tab !== 'plan' && (
+                        <TouchableOpacity onPress={() => setTab('plan')}>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: colors.coral }}>
+                            Open Plan →
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
                     {todaySummary.todayPlaces.slice(0, 3).map((place) => {
                       const pMeta = PLAN_PLACE_CATEGORY_META[place.category] ?? PLAN_PLACE_CATEGORY_META.other;
@@ -3285,7 +3294,7 @@ export const TripDetailScreen: React.FC<Props> = ({
               >
                 <View style={styles.rowBetween}>
                   <Text style={{ fontSize: 13.5, fontWeight: '900', color: colors.amberText }}>
-                    🚗 Road Trip Telemetry
+                    🚗 Road Trip Stats
                   </Text>
                   <TouchableOpacity
                     onPress={() => openExpenseModal('fuel')}
@@ -5310,7 +5319,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
       flexShrink: 0,
     },
     subHeading: { fontSize: 15, fontWeight: '900', color: COLORS.ink },
-    tinyNote: { fontSize: 11, color: COLORS.emerald, fontWeight: '700', marginTop: 2 },
+    tinyNote: { fontSize: 11.5, color: COLORS.inkSoft, fontWeight: '600', marginTop: 2 },
     actionPill: {
       backgroundColor: COLORS.coral,
       paddingHorizontal: 13,
@@ -6563,6 +6572,7 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     todayPinnedRow: {
       gap: 7,
       paddingTop: 2,
+      paddingRight: 18,
     },
     todayDocChip: {
       backgroundColor: isDark ? '#1E293B' : COLORS.card,

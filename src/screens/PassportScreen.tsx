@@ -381,7 +381,9 @@ export const PassportScreen: React.FC<Props> = ({
     allFlights.reduce((acc, f) => acc + milesToKm(f.distanceMiles), 0) +
     allTransports.reduce((acc, t) => acc + (t.distanceKm ?? 0), 0);
   const totalDistanceDisplay = formatDistanceValue(totalDistanceKm, distanceUnit);
-  const totalPoints = loyaltyAccounts.reduce((acc, l) => acc + l.balance, 0);
+  const loyaltyBalanceTotal = loyaltyAccounts.reduce((acc, l) => acc + l.balance, 0);
+  const tripEarnedPoints = allFlights.reduce((acc, f) => acc + (f.milesEarned || 0), 0);
+  const totalPoints = loyaltyBalanceTotal > 0 ? loyaltyBalanceTotal : tripEarnedPoints;
 
   const openRename = () => {
     setDraftName(profile?.displayName === 'Wanderer' ? '' : profile?.displayName || '');
@@ -774,7 +776,9 @@ export const PassportScreen: React.FC<Props> = ({
             </View>
             <View style={styles.statBox}>
               <Text style={[styles.statVal, { color: colors.amberText }]} numberOfLines={1} adjustsFontSizeToFit>
-                {(totalPoints / 1000).toFixed(1)}k
+                {totalPoints >= 1000
+                  ? `${(totalPoints / 1000).toFixed(1)}k`
+                  : totalPoints.toLocaleString()}
               </Text>
               <Text style={styles.statLbl} numberOfLines={1}>Loyalty Pts</Text>
             </View>
@@ -1266,7 +1270,7 @@ export const PassportScreen: React.FC<Props> = ({
             <Text style={styles.allCurrLink}>All 44 ▾</Text>
           </TouchableOpacity>
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 2 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 2 }}>
           {(QUICK_CURRENCIES.includes(profile?.homeCurrency || 'USD')
             ? QUICK_CURRENCIES
             : [profile?.homeCurrency || 'USD', ...QUICK_CURRENCIES]
@@ -1289,7 +1293,7 @@ export const PassportScreen: React.FC<Props> = ({
           >
             <Text style={styles.currTextMore}>+ All 44 ▾</Text>
           </TouchableOpacity>
-        </ScrollView>
+        </View>
 
         <Text style={styles.prefSub}>Distance Unit 📏 (applies to trips, map, transport & IG Studio)</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>

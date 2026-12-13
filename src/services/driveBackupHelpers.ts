@@ -162,7 +162,15 @@ export function filterOutSampleTripsFromSnapshot(
   const sampleTripIds = new Set(
     snapshot.trips.filter((t) => Boolean(t.isSample)).map((t) => t.id)
   );
-  if (sampleTripIds.size === 0) return snapshot;
+  const hasSampleVaultDocs = Boolean(
+    snapshot.vaultDocuments?.some((doc) => doc.id.startsWith('sample_'))
+  );
+  const hasSampleLoyalty = Boolean(
+    snapshot.loyaltyAccounts?.some((acc) => acc.id.startsWith('sample_'))
+  );
+  if (sampleTripIds.size === 0 && !hasSampleVaultDocs && !hasSampleLoyalty) {
+    return snapshot;
+  }
 
   return {
     ...snapshot,
@@ -173,10 +181,15 @@ export function filterOutSampleTripsFromSnapshot(
     stays: snapshot.stays.filter((s) => !sampleTripIds.has(s.tripId)),
     expenses: snapshot.expenses.filter((e) => !sampleTripIds.has(e.tripId)),
     memories: snapshot.memories.filter((m) => !sampleTripIds.has(m.tripId)),
+    loyaltyAccounts: snapshot.loyaltyAccounts.filter(
+      (acc) => !acc.id.startsWith('sample_')
+    ),
     ...(snapshot.vaultDocuments
       ? {
           vaultDocuments: snapshot.vaultDocuments.filter(
-            (doc) => !doc.tripId || !sampleTripIds.has(doc.tripId)
+            (doc) =>
+              !doc.id.startsWith('sample_') &&
+              (!doc.tripId || !sampleTripIds.has(doc.tripId))
           ),
         }
       : {}),

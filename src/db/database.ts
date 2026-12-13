@@ -666,6 +666,9 @@ export function deleteSampleTrips(): string[] {
   for (const t of sampleTrips) {
     deleteTrip(t.id);
   }
+  const db = getDb();
+  db.runSync("DELETE FROM vault_documents WHERE id LIKE 'sample_%'");
+  db.runSync("DELETE FROM loyalty_accounts WHERE id LIKE 'sample_%'");
   return sampleTrips.map((t) => t.id);
 }
 
