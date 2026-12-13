@@ -3725,7 +3725,8 @@ export const TripDetailScreen: React.FC<Props> = ({
                 </Text>
               </View>
             ) : (
-              visibleSpendItems.map((item) => {
+              <View style={{ gap: 8 }}>
+              {visibleSpendItems.map((item) => {
                 const meta = categoryMeta[item.category] ?? categoryMeta.other;
                 const hasReceipt = Boolean(item.receiptUri || item.receiptRawText);
                 const drawerKey = `${item.source}_${item.id}`;
@@ -3740,6 +3741,15 @@ export const TripDetailScreen: React.FC<Props> = ({
                 );
                 const isOpen = expandedReceiptId === drawerKey;
                 const isFxConverted = item.originalCurrency !== preferredCurrency;
+                const hasExtraBadges =
+                  showExpenseFilter ||
+                  item.source !== 'expense' ||
+                  isFxConverted ||
+                  hasSplitBadge;
+                const inlinePaymentLabel =
+                  !hasExtraBadges && item.paymentMethod
+                    ? formatPaymentMethodBadge(item.paymentMethod)
+                    : '';
                 const openEditForItem = () => {
                   if (item.source === 'transport') {
                     const found = transports.find((tr) => tr.id === item.id);
@@ -3773,27 +3783,27 @@ export const TripDetailScreen: React.FC<Props> = ({
                     <View style={styles.rowBetween}>
                       <View style={[styles.expLeft, { minWidth: 0, marginRight: 10 }]}>
                         <View style={[styles.expIconBox, { backgroundColor: meta.bg }]}>
-                          <Text style={{ fontSize: 16 }}>{meta.emoji}</Text>
+                          <Text style={{ fontSize: 15 }}>{meta.emoji}</Text>
                         </View>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.expMerchant} numberOfLines={1}>
                             {item.title}
                           </Text>
-                          <Text style={styles.expSub} numberOfLines={2}>
+                          <Text style={styles.expSub} numberOfLines={1}>
                             {formatHumanDateRange(item.date, item.date) || item.date}
                             {isFxConverted
-                              ? ` • Paid ${formatMoney(item.originalAmount, item.originalCurrency)}`
-                              : ` • ${formatMoney(item.originalAmount, item.originalCurrency)}`}
-                            {item.subtitle ? ` • ${item.subtitle}` : ''}
-                            {hasReceipt ? ' • 🧾' : ''}
+                              ? ` · Paid ${formatMoney(item.originalAmount, item.originalCurrency)}`
+                              : ''}
+                            {inlinePaymentLabel ? ` · ${inlinePaymentLabel}` : ''}
+                            {item.subtitle ? ` · ${item.subtitle}` : ''}
                           </Text>
                         </View>
                       </View>
-                      <View style={{ alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+                      <View style={{ alignItems: 'flex-end', gap: 3, flexShrink: 0 }}>
                         <Text style={styles.expHome}>
                           {formatMoney(item.convertedAmount, preferredCurrency)}
                         </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                           {hasReceipt && (
                             <Text style={styles.peekLink}>
                               {isOpen ? 'Hide ▲' : 'Peek 🧾'}
@@ -3804,18 +3814,9 @@ export const TripDetailScreen: React.FC<Props> = ({
                               onPress={openEditForItem}
                               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                               accessibilityLabel={`Edit ${item.title}`}
-                              style={{
-                                width: 28,
-                                height: 28,
-                                borderRadius: 14,
-                                backgroundColor: colors.surfaceMuted,
-                                borderWidth: 1,
-                                borderColor: colors.border,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}
+                              style={{ padding: 2 }}
                             >
-                              <Ionicons name="create-outline" size={14} color={colors.ink} />
+                              <Ionicons name="create-outline" size={15} color={colors.inkMuted} />
                             </TouchableOpacity>
                           )}
                           <TouchableOpacity
@@ -3828,28 +3829,15 @@ export const TripDetailScreen: React.FC<Props> = ({
                             }
                             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                             accessibilityLabel={`More actions for ${item.title}`}
-                            style={{
-                              width: 28,
-                              height: 28,
-                              borderRadius: 14,
-                              backgroundColor: colors.surfaceMuted,
-                              borderWidth: 1,
-                              borderColor: colors.border,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
+                            style={{ padding: 2 }}
                           >
-                            <Ionicons name="ellipsis-horizontal" size={15} color={colors.inkMuted} />
+                            <Ionicons name="ellipsis-horizontal" size={16} color={colors.inkMuted} />
                           </TouchableOpacity>
                         </View>
                       </View>
                     </View>
-                    {(showExpenseFilter ||
-                      item.source !== 'expense' ||
-                      isFxConverted ||
-                      hasSplitBadge ||
-                      Boolean(item.paymentMethod)) && (
-                      <View style={[styles.expBadgeRow, { paddingLeft: 48, marginTop: 7 }]}>
+                    {hasExtraBadges && (
+                      <View style={[styles.expBadgeRow, { paddingLeft: 44, marginTop: 5 }]}>
                         {hasSplitBadge && matchedExpense ? (
                           <View style={styles.expSplitBadge}>
                             <Text style={styles.expSplitBadgeText}>
@@ -4005,7 +3993,8 @@ export const TripDetailScreen: React.FC<Props> = ({
                     )}
                   </TouchableOpacity>
                 );
-              })
+              })}
+              </View>
             )}
           </View>
         )}
@@ -5745,19 +5734,21 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
 
     expenseCard: {
       backgroundColor: COLORS.card,
-      borderRadius: 18,
+      borderRadius: 14,
       borderWidth: 1,
       borderColor: COLORS.borderSoft,
-      padding: 14,
-      gap: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      gap: 0,
     },
     expLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
-    expIconBox: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+    expIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
     expMerchant: { fontSize: 14, fontWeight: '800', color: COLORS.ink },
-    expSub: { fontSize: 11, color: COLORS.inkMuted, marginTop: 2 },
+    expSub: { fontSize: 11.5, color: COLORS.inkMuted, marginTop: 1.5 },
     expHome: { fontSize: 14, fontWeight: '900', color: COLORS.ink },
     peekLink: { fontSize: 11, fontWeight: '800', color: COLORS.coral },
     receiptDrawer: {
+      marginTop: 8,
       backgroundColor: isDark ? COLORS.surfaceMuted : '#FAFAF9',
       borderRadius: 12,
       borderWidth: 1,
@@ -6171,8 +6162,9 @@ const createStyles = (COLORS: ThemeColors, SHADOWS: ThemeShadows, isDark: boolea
     },
     expBadgeRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
-      gap: 6,
+      gap: 5,
       marginTop: 4,
     },
     expVisBadge: {
